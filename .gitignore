@@ -6,3 +6,11 @@ out/
 *.suo
 *.pdb
 *.ilk
+
+# local scratch
+.runs.json
+.jobs.json
+.checks.json
+.ann.json
+.job.log
+.hdr.txt
