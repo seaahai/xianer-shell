@@ -30,7 +30,8 @@
 ## M3 — Launchpad + dynamic island
 
 - [x] Native launchpad grid with live search, keyboard/wheel paging, click/Enter launch
-- [ ] Launchpad: disk-cached icon atlas across runs; compositor paging transition
+- [x] Launchpad: disk-cached icons across runs (`cache\launchpad\icons\<key>.bin`, source-stamp validation, stale-file pruning, neighbour prefetch)
+- [x] Launchpad: compositor paging transition (220 ms ease-out slide of two full-window page surfaces via `SetTransform` + `Commit`, no rasterization mid-slide)
 - [x] Dynamic island: sliver (168×36) / capsule (360×56) / expanded (440×172) shapes, hover and click transitions, rounded hit test
 - [x] Media info via SMTC (`GlobalSystemMediaTransportControlsSessionManager`): title/artist, playing state, previous / play-pause / next commands
 

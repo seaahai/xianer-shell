@@ -205,3 +205,41 @@ What `island_e2e.py` verifies on the real binary:
 - Tray command 1014 hides the island, stops both workers, persists `island.visible = false`; toggling again shows it, restarts the spectrum worker and persists `true`; app exit logs `Spectrum: capture stopped`, `Island: hidden` and returns 0.
 
 Regressions run after this slice (all pass): `XianerSettingsTests` (including `MediaTruncate`, `SpectrumFft` / `SpectrumComputeBands`, `FormatNetRate` / `SystemMonitor::Sample`, `IslandFormatClock/Date/StatsLine`, island settings round-trip, auto-start registry round-trip), `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `panel_e2e.py`, `launchpad_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py` and `live_panel_e2e.py`.
+
+## M3/M4 follow-up — launchpad disk icon cache and compositor paging transition
+
+Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build 26300, 95 Start-menu apps, 4 pages of 28/28/28/11, dock + island visible as baseline), local Release build, 10 s CPU window (`.workbuddy/tmp/measure_launchpad.py`):
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 800,256 bytes (781.5 KB) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 381,099 bytes (372 KB) | ≤ 3 MB |
+| Baseline before opening the launchpad (dock + island) | WS 73.8 MB, private 63.8 MB, 33 threads | — |
+| Launchpad open, cold run (95 icons extracted + prefetched, 3 surfaces) | WS 86.9 MB (+13.1), private 73.8 MB (+10.0), 35 threads, 845 handles | — |
+| Launchpad open, warm process (reopen after hide) | WS 20.6 MB, private 74.3 MB | — |
+| Launchpad open in a new process (all icons from disk cache) | WS 80.7 MB (+6.9), private 71.4 MB, 34 threads | — |
+| Working set after hiding the launchpad | 6.2 MB (cold) / 3.0 MB (warm), trimmed; private stays bounded at 73.7 MB | handed back |
+| Idle CPU over 10 s with the launchpad open (static) | 0.016 s (0.16% of one core — one process-CPU tick of noise; no timer runs) | ≤ 0.3% |
+| Cold icon load, scanned → all 95 icons ready | 2,202 ms (one STA worker, `IShellItemImageFactory`) | — |
+| New process icon load from disk cache (95 hits, 0 extracted) | 100 ms | — |
+| Same-process reopen (95 memory hits) | no extraction, no disk reads | — |
+| Disk cache footprint (95 apps) | 95 files, 2.3 MB (~20.9 KB each incl. header + path) | — |
+
+Notes:
+
+- **Where the memory goes**: the launchpad now owns three composition surfaces (one chrome + two full-window transparent page surfaces, 1860×1200 px each) plus D2D bitmaps for all 95 icons (72×72 BGRA each, prefetched so a page slide never shows empty icon boxes). The cold open therefore adds ≈ 13 MB working set over the dock+island baseline (≈ 10 MB private: renderer context, D2D bitmaps, worker thread); a warm process reopen costs ≈ 6.9 MB. Hiding releases the surfaces, clears the D2D bitmaps and trims the working set to 3–6 MB while private bytes stay bounded (73.7 → 74.3 MB across reopen, no growth with cycles) — the same high-water behaviour as the panel and island.
+- **Icon pipeline**: each job is resolved memory cache (path + source stamp) → disk cache → shell extraction. The worker logs one summary line per drained queue: `Launchpad: icon worker (0 memory hit(s), 0 disk hit(s), 95 extracted)` on the first run, `(95 memory hit(s), 0 disk hit(s), 0 extracted)` on a same-process reopen and `(0 memory hit(s), 95 disk hit(s), 0 extracted)` in a new process. A stamp change (shortcut replaced) invalidates the entry and re-extracts. Pruning runs on the worker thread at open and deletes `*.bin` files whose keys are not in the current Start menu.
+- **Paging transition**: 220 ms cubic ease-out (`LaunchpadEaseOutCubic`), ticked by a 15 ms timer that is killed when the slide finishes. Each tick only calls `SetTransform` on two visuals and `Commit` — zero rasterization mid-slide. Clicks are ignored while `animating_`; a page request during a slide snaps the current one and starts the next.
+- **Why the surfaces were reordered**: DirectComposition stacked the chrome surface above the page surfaces when it was created first (page tiles rendered but blended under the 98.5% opaque panel, measurable as a 1.5% bleed in screenshots). Creating the two page surfaces before the chrome surface fixed it; this is documented in `docs/ARCHITECTURE.md` so future multi-surface windows do not repeat the mistake.
+
+What `launchpad_anim_e2e.py` verifies on the real binary:
+
+- Cold run: 95 icons extracted from the shell, 95 cache files written to `cache\launchpad\icons`, no disk hits; page 1 screenshot shows the full 7×4 grid.
+- Slide 1 → 2 (`next`): a 376 px difference would mean only the pager dots moved; the real page change is 237,868 px. Screenshots captured during the slide at t ≈ 90 ms and 164 ms differ from *both* settled pages by > 350,000 px (intermediate positions are actually composited), the frame at t ≈ 246 ms matches settled page 2 pixel-for-pixel (0 px, all icons already prefetched), and two grabs 0.8 s apart are identical (no residual motion).
+- Clicking a tile during a slide is ignored (no `Launchpad: launch`, launchpad stays open); the slide still lands on page 1 and renders pixel-identical to the original page 1 (0 px).
+- Wrap-around: `←` on page 1 logs `page slide 1 -> 4 (prev)`, `→` then logs `page slide 4 -> 1 (next)`.
+- Same-process reopen: `95 memory hit(s), 0 disk hit(s), 0 extracted`.
+- New process with a planted stale cache file: `Launchpad: icon cache pruned 1 stale file(s)` and the file is gone; icons come from `95 disk hit(s), 0 extracted`; page 1 renders pixel-identical to run 1 (0 px).
+- Screenshots kept for review: `lpa_1_page1.png`, `lpa_3_mid_slide.png` (old page leaving left, fully populated page 2 arriving from the right), `lpa_2_page2.png`, `lpa_4_run2_page1.png`.
+
+Regressions run after this change (all pass): `XianerSettingsTests` (new `TestLaunchpadAnim`, `TestIconCache`: easing bounds/monotonicity, slide offsets at both ends + adjacency invariant, cache key normalisation, encode/decode round-trip, rejection of bad magic/version/dimensions/truncated/trailing bytes, stamp/path mismatch misses, corrupt-file miss, atomic store, prune), `launchpad_e2e.py`, `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `panel_e2e.py` and `island_e2e.py`.

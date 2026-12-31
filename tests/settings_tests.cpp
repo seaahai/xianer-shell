@@ -13,6 +13,7 @@
 #include "services/account.h"
 #include "services/app_index.h"
 #include "services/autostart.h"
+#include "services/icon_cache.h"
 #include "services/media_session.h"
 #include "services/online_library.h"
 #include "services/settings.h"
@@ -21,6 +22,7 @@
 #include "services/taskbar_mirror.h"
 #include "services/wallpaper.h"
 #include "shell/island_window.h"
+#include "shell/launchpad_window.h"
 
 namespace {
 
@@ -869,6 +871,196 @@ void TestSettingsIslandRoundTrip() {
     CHECK(bad.islandVisible);
 }
 
+void TestLaunchpadAnim() {
+    using xs::LaunchpadEaseOutCubic;
+    using xs::LaunchpadSlideOffsets;
+
+    CHECK(LaunchpadEaseOutCubic(-1.0f) == 0.0f);
+    CHECK(LaunchpadEaseOutCubic(0.0f) == 0.0f);
+    CHECK(LaunchpadEaseOutCubic(1.0f) == 1.0f);
+    CHECK(LaunchpadEaseOutCubic(2.0f) == 1.0f);
+    CHECK(std::fabs(LaunchpadEaseOutCubic(0.5f) - 0.875f) < 1e-6f);  // 1 - 0.5^3
+    float prev = -1.0f;
+    for (int i = 0; i <= 20; ++i) {
+        const float e = LaunchpadEaseOutCubic(static_cast<float>(i) / 20.0f);
+        CHECK(e >= prev && e >= 0.0f && e <= 1.0f);
+        prev = e;
+    }
+
+    // 下一页（dir=+1）：旧页从 0 向左滑出，新页从 +W 滑入到 0，两页始终相邻
+    float fromX = 0.0f;
+    float toX = 0.0f;
+    LaunchpadSlideOffsets(0.0f, 1, 1240.0f, &fromX, &toX);
+    CHECK(fromX == 0.0f && toX == 1240.0f);
+    LaunchpadSlideOffsets(1.0f, 1, 1240.0f, &fromX, &toX);
+    CHECK(fromX == -1240.0f && toX == 0.0f);
+    LaunchpadSlideOffsets(0.3f, 1, 1240.0f, &fromX, &toX);
+    CHECK(std::fabs(fromX + 0.3f * 1240.0f) < 0.01f);
+    CHECK(std::fabs(toX - 0.7f * 1240.0f) < 0.01f);
+    CHECK(std::fabs((toX - fromX) - 1240.0f) < 0.01f);
+
+    // 上一页（dir=-1）：方向相反，两页仍相邻
+    LaunchpadSlideOffsets(0.0f, -1, 1240.0f, &fromX, &toX);
+    CHECK(fromX == 0.0f && toX == -1240.0f);
+    LaunchpadSlideOffsets(1.0f, -1, 1240.0f, &fromX, &toX);
+    CHECK(fromX == 1240.0f && toX == 0.0f);
+    LaunchpadSlideOffsets(0.5f, -1, 1240.0f, &fromX, &toX);
+    CHECK(std::fabs((toX - fromX) + 1240.0f) < 0.01f);
+    LaunchpadSlideOffsets(0.5f, 1, 1240.0f, nullptr, nullptr);  // 允许空输出指针
+}
+
+void TestIconCache() {
+    using xs::IconCacheDecode;
+    using xs::IconCacheEncode;
+    using xs::IconCacheKey;
+    using xs::IconCacheRecord;
+    using xs::IconCacheStamp;
+    using xs::IconDiskCache;
+    using xs::IconPixels;
+
+    // key：大小写与斜杠归一，固定 16 位十六进制，不同路径不同
+    const std::wstring k1 = IconCacheKey(L"C:\\Apps\\Foo.lnk");
+    const std::wstring k2 = IconCacheKey(L"c:/apps/foo.LNK");
+    CHECK(k1.size() == 16);
+    CHECK(k1 == k2);
+    CHECK(k1 != IconCacheKey(L"C:\\Apps\\Bar.lnk"));
+    for (wchar_t c : k1) CHECK((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F'));
+
+    wchar_t tmp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring base = std::wstring(tmp) + L"xianer_iconcache_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring srcDir = base + L"\\src";
+    const std::wstring cacheDir = base + L"\\cache\\icons";
+    CreateDirectoryW(base.c_str(), nullptr);
+    CreateDirectoryW(srcDir.c_str(), nullptr);
+    const std::wstring src = srcDir + L"\\Fake App.lnk";
+    {
+        HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            const char text[] = "shortcut-v1";
+            WriteFile(h, text, sizeof(text) - 1, &w, nullptr);
+            CloseHandle(h);
+        }
+    }
+    const uint64_t stamp1 = IconCacheStamp(src);
+    CHECK(stamp1 != 0);
+    CHECK(IconCacheStamp(srcDir + L"\\missing.lnk") == 0);
+    CHECK(IconCacheStamp(L"") == 0);
+
+    // encode / decode 往返
+    IconPixels px;
+    px.width = 4;
+    px.height = 3;
+    px.bgra.assign(static_cast<size_t>(4 * 3 * 4), 0);
+    for (size_t i = 0; i < px.bgra.size(); ++i) px.bgra[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+    std::vector<uint8_t> bytes;
+    CHECK(IconCacheEncode(src, stamp1, px, bytes));
+    CHECK(bytes.size() > px.bgra.size());
+    IconCacheRecord rec;
+    CHECK(IconCacheDecode(bytes.data(), bytes.size(), rec));
+    CHECK(rec.width == 4 && rec.height == 3 && rec.stamp == stamp1);
+    CHECK(rec.sourcePath == src);
+    CHECK(rec.bgra == px.bgra);
+
+    // 非法输入（编码侧）
+    CHECK(!IconCacheEncode(src, 0, px, bytes));
+    CHECK(!IconCacheEncode(L"", stamp1, px, bytes));
+    IconPixels bad = px;
+    bad.bgra.pop_back();
+    CHECK(!IconCacheEncode(src, stamp1, bad, bytes));
+    IconPixels huge;
+    huge.width = 600;
+    huge.height = 600;
+    huge.bgra.assign(static_cast<size_t>(600 * 600 * 4), 0);
+    CHECK(!IconCacheEncode(src, stamp1, huge, bytes));
+    IconPixels emptyPx;
+    CHECK(!IconCacheEncode(src, stamp1, emptyPx, bytes));
+
+    // 非法输入（解码侧）
+    IconCacheEncode(src, stamp1, px, bytes);
+    CHECK(!IconCacheDecode(nullptr, 0, rec) && rec.bgra.empty());
+    CHECK(!IconCacheDecode(bytes.data(), bytes.size() - 1, rec));
+    std::vector<uint8_t> longer = bytes;
+    longer.push_back(0);
+    CHECK(!IconCacheDecode(longer.data(), longer.size(), rec));
+    std::vector<uint8_t> corrupt = bytes;
+    corrupt[0] = 'Y';
+    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+    corrupt = bytes;
+    corrupt[4] = 2;  // version
+    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+    corrupt = bytes;
+    corrupt[8] = corrupt[9] = corrupt[10] = corrupt[11] = 0;  // width = 0
+    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+
+    // 磁盘缓存：未写盘 → miss；写盘 → 命中；指纹/路径/文件内容异常 → miss
+    IconDiskCache cache(cacheDir);
+    IconPixels out;
+    CHECK(!cache.Load(src, stamp1, out));
+    CHECK(cache.Store(src, stamp1, px));
+    CHECK(FileExists(cache.FileFor(src)));
+    CHECK(cache.Load(src, stamp1, out));
+    CHECK(out.width == 4 && out.height == 3 && out.bgra == px.bgra);
+    CHECK(!cache.Load(src, stamp1 ^ 1, out));
+    CHECK(out.empty());
+    CHECK(!cache.Load(srcDir + L"\\other.lnk", stamp1, out));
+    {
+        HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            const char t2[] = "shortcut-v2-longer";
+            WriteFile(h, t2, sizeof(t2) - 1, &w, nullptr);
+            CloseHandle(h);
+        }
+    }
+    const uint64_t stamp2 = IconCacheStamp(src);
+    CHECK(stamp2 != 0 && stamp2 != stamp1);
+    CHECK(!cache.Load(src, stamp2, out));
+    CHECK(cache.Store(src, stamp2, px));
+    CHECK(cache.Load(src, stamp2, out));
+    {
+        HANDLE h =
+            CreateFileW(cache.FileFor(src).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            const char junk[] = "XLICbroken";
+            WriteFile(h, junk, sizeof(junk) - 1, &w, nullptr);
+            CloseHandle(h);
+        }
+    }
+    CHECK(!cache.Load(src, stamp2, out));
+
+    // Prune：保留仍在用的，删掉其它 *.bin
+    const std::wstring other = srcDir + L"\\Other.lnk";
+    {
+        HANDLE h = CreateFileW(other.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    CHECK(cache.Store(other, IconCacheStamp(other), px));
+    CHECK(FileExists(cache.FileFor(other)));
+    CHECK(cache.Prune({src}) == 1);
+    CHECK(FileExists(cache.FileFor(src)));
+    CHECK(!FileExists(cache.FileFor(other)));
+    CHECK(cache.Prune({src}) == 0);
+
+    IconDiskCache none(L"");
+    CHECK(!none.Load(src, stamp1, out));
+    CHECK(!none.Store(src, stamp1, px));
+    CHECK(none.Prune({src}) == 0);
+
+    // 清理
+    DeleteFileW(src.c_str());
+    DeleteFileW(other.c_str());
+    DeleteFileW(cache.FileFor(src).c_str());
+    DeleteFileW(cache.FileFor(other).c_str());
+    RemoveDirectoryW(cacheDir.c_str());
+    RemoveDirectoryW((base + L"\\cache").c_str());
+    RemoveDirectoryW(srcDir.c_str());
+    RemoveDirectoryW(base.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -892,6 +1084,8 @@ int main() {
     TestSysMonitor();
     TestIslandFormat();
     TestSettingsIslandRoundTrip();
+    TestLaunchpadAnim();
+    TestIconCache();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

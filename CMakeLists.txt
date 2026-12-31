@@ -48,6 +48,7 @@ set(XIANER_CORE_SOURCES
   src/services/app_index.cpp
   src/services/autostart.cpp
   src/services/http.cpp
+  src/services/icon_cache.cpp
   src/services/media_session.cpp
   src/services/online_library.cpp
   src/services/settings.cpp

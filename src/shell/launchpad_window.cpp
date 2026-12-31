@@ -31,6 +31,7 @@ constexpr float kIconArt = 64.0f;
 constexpr float kTileHoverH = 132.0f;
 constexpr int kIconPixels = 72;
 constexpr UINT kMsgIconReady = WM_APP + 400;
+constexpr UINT_PTR kTimerAnim = 1;
 constexpr ULONGLONG kAppsCacheMs = 30000;
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
@@ -45,9 +46,15 @@ std::wstring Lower(std::wstring s) {
     return s;
 }
 
+D2D1_RECT_F TileRect(int slot) {
+    const float x = kGridX + static_cast<float>(slot % kCols) * kCellW;
+    const float y = kGridY + static_cast<float>(slot / kCols) * kCellH;
+    return D2D1::RectF(x, y, x + kCellW, y + kTileHoverH);
+}
+
 }  // namespace
 
-LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst) : hinst_(hinst) {}
+LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst) : hinst_(hinst), diskCache_(IconCacheDir()) {}
 
 LaunchpadWindow::~LaunchpadWindow() {
     StopWorker();
@@ -107,20 +114,45 @@ bool LaunchpadWindow::EnsureRenderer() {
 bool LaunchpadWindow::RecreateSurface() {
     if (!renderer_ || !hwnd_) return false;
     surface_.Destroy();
+    pages_[0].Destroy();
+    pages_[1].Destroy();
     const float s = DpiScale();
     const UINT w = static_cast<UINT>(std::lround(kWidth * s));
     const UINT h = static_cast<UINT>(std::lround(kHeight * s));
+    // 视觉层级：DirectComposition 中先 AddVisual 的子视觉叠在上面，所以先建两块页面表面，
+    // 最后建外框表面（外框在最底层，页面磁贴显示在其上方）。
+    for (int i = 0; i < 2; ++i) {
+        if (!pages_[i].Create(*renderer_, w, h)) {
+            log::Line(L"Launchpad: page surface %d create failed (%ux%u)", i, w, h);
+            pages_[0].Destroy();
+            pages_[1].Destroy();
+            return false;
+        }
+        // 两块页面表面创建后先停在右侧屏外，由 ResetPageView/翻页动画摆位
+        pages_[i].visual()->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(w), 0.0f));
+    }
     if (!surface_.Create(*renderer_, w, h)) {
         log::Line(L"Launchpad: surface create failed (%ux%u)", w, h);
+        pages_[0].Destroy();
+        pages_[1].Destroy();
         return false;
     }
+    curSlot_ = 0;
     return true;
 }
 
 void LaunchpadWindow::ReleaseRenderer() {
+    if (hwnd_ && animating_) KillTimer(hwnd_, kTimerAnim);
+    animating_ = false;
+    animDir_ = 0;
+    iconsDirty_ = false;
     icons_.clear();
+    pages_[0].Destroy();
+    pages_[1].Destroy();
     surface_.Destroy();
     renderer_.reset();
+    chromeHots_.clear();
+    hots_.clear();
 }
 
 void LaunchpadWindow::PlaceWindow() {
@@ -175,30 +207,58 @@ void LaunchpadWindow::SetPage(int page) {
     if (page < 0) page = pages - 1;
     if (page >= pages) page = 0;
     if (page == page_) return;
+    if (!renderer_) {
+        page_ = page;
+        hovered_ = -1;
+        return;
+    }
+    if (animating_) FinishPageSlide();
+    const int oldPage = page_;
+    int dir = page > oldPage ? 1 : -1;
+    if (oldPage == pages - 1 && page == 0) dir = 1;
+    if (oldPage == 0 && page == pages - 1) dir = -1;
+
     page_ = page;
     hovered_ = -1;
+    // 新页先完整渲染到目标槽位（此时它在屏外），然后只移动视觉做过渡
+    const int toSlot = 1 - curSlot_;
+    if (pages_[toSlot].valid()) RenderPage(pages_[toSlot], page_);
+    RenderChrome();
+    RebuildHots();
     EnsurePageIcons();
-    Render();
+    StartPageSlide(dir);
+    log::Line(L"Launchpad: page slide %d -> %d (%ls)", oldPage + 1, page_ + 1, dir > 0 ? L"next" : L"prev");
 }
 
 void LaunchpadWindow::EnsurePageIcons() {
     if (!renderer_ || !visible_) return;
-    const int begin = page_ * kPerPage;
-    const int end = std::min<int>(begin + kPerPage, static_cast<int>(order_.size()));
-    for (int pos = begin; pos < end; ++pos) {
-        const int appIndex = order_[static_cast<size_t>(pos)];
-        if (icons_.find(appIndex) != icons_.end()) continue;
-        if (!requested_.insert(appIndex).second) continue;
-        IconJob job;
-        job.generation = iconGen_;
-        job.index = appIndex;
-        job.path = apps_[static_cast<size_t>(appIndex)].path;
-        {
-            std::lock_guard lk(iconMutex_);
-            jobs_.push_back(std::move(job));
+    const int total = static_cast<int>(order_.size());
+    const int pages = PageCount();
+    if (total == 0) return;
+    std::vector<IconJob> batch;
+    // 当前页优先排队，随后按「下一页、再下一页……」预取其余页面的图标：
+    // 翻页过渡时新页已经带图标，不会一边滑动一边补图。
+    for (int step = 0; step < pages; ++step) {
+        const int p = (page_ + step) % pages;
+        const int begin = p * kPerPage;
+        const int end = std::min<int>(begin + kPerPage, total);
+        for (int pos = begin; pos < end; ++pos) {
+            const int appIndex = order_[static_cast<size_t>(pos)];
+            if (icons_.find(appIndex) != icons_.end()) continue;
+            if (!requested_.insert(appIndex).second) continue;
+            IconJob job;
+            job.generation = iconGen_;
+            job.index = appIndex;
+            job.path = apps_[static_cast<size_t>(appIndex)].path;
+            batch.push_back(std::move(job));
         }
-        iconCv_.notify_one();
     }
+    if (batch.empty()) return;
+    {
+        std::lock_guard lk(iconMutex_);
+        for (IconJob& job : batch) jobs_.push_back(std::move(job));
+    }
+    iconCv_.notify_one();
 }
 
 void LaunchpadWindow::HandleQueryChar(wchar_t ch) {
@@ -209,7 +269,7 @@ void LaunchpadWindow::HandleQueryChar(wchar_t ch) {
     hovered_ = -1;
     ApplyFilter();
     EnsurePageIcons();
-    Render();
+    ResetPageView();
 }
 
 void LaunchpadWindow::HandleQueryBackspace() {
@@ -224,7 +284,7 @@ void LaunchpadWindow::HandleQueryBackspace() {
     hovered_ = -1;
     ApplyFilter();
     EnsurePageIcons();
-    Render();
+    ResetPageView();
 }
 
 void LaunchpadWindow::Launch(int itemIndex) {
@@ -233,6 +293,92 @@ void LaunchpadWindow::Launch(int itemIndex) {
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", app.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     log::Line(L"Launchpad: launch '%ls' -> %lld", app.path.c_str(), static_cast<long long>(reinterpret_cast<INT_PTR>(r)));
     Hide();
+}
+
+// ---------------------------------------------------------------------------
+// 翻页过渡（合成器位移）
+// ---------------------------------------------------------------------------
+
+void LaunchpadWindow::ApplyPageOffsets(float fromXLogical, float toXLogical) {
+    if (!renderer_) return;
+    const float s = DpiScale();
+    if (pages_[curSlot_].valid())
+        pages_[curSlot_].visual()->SetTransform(D2D1::Matrix3x2F::Translation(fromXLogical * s, 0.0f));
+    if (pages_[1 - curSlot_].valid())
+        pages_[1 - curSlot_].visual()->SetTransform(D2D1::Matrix3x2F::Translation(toXLogical * s, 0.0f));
+}
+
+void LaunchpadWindow::ResetPageView() {
+    if (hwnd_ && animating_) KillTimer(hwnd_, kTimerAnim);
+    animating_ = false;
+    animDir_ = 0;
+    iconsDirty_ = false;
+    curSlot_ = 0;
+    if (!renderer_) return;
+    RenderPage(pages_[0], page_);
+    ApplyPageOffsets(0.0f, kWidth);  // 备用页停在右侧屏外
+    RenderChrome();
+    RebuildHots();
+    renderer_->Commit();
+}
+
+void LaunchpadWindow::StartPageSlide(int dir) {
+    if (!renderer_ || !pages_[0].valid() || !pages_[1].valid()) {
+        ResetPageView();
+        return;
+    }
+    animating_ = true;
+    animDir_ = dir;
+    animStartMs_ = NowTick();
+    iconsDirty_ = false;
+    ApplyPageOffsets(0.0f, static_cast<float>(dir) * kWidth);
+    renderer_->Commit();
+    SetTimer(hwnd_, kTimerAnim, 15, nullptr);
+}
+
+void LaunchpadWindow::OnAnimTick() {
+    if (!animating_ || !renderer_) {
+        FinishPageSlide();
+        return;
+    }
+    const float t = static_cast<float>(NowTick() - animStartMs_) / static_cast<float>(kPageAnimMs);
+    if (t >= 1.0f) {
+        FinishPageSlide();
+        return;
+    }
+    const float eased = LaunchpadEaseOutCubic(t);
+    float fromX = 0.0f;
+    float toX = 0.0f;
+    LaunchpadSlideOffsets(eased, animDir_, kWidth, &fromX, &toX);
+    ApplyPageOffsets(fromX, toX);
+    renderer_->Commit();
+}
+
+void LaunchpadWindow::FinishPageSlide() {
+    if (!animating_) return;
+    animating_ = false;
+    animDir_ = 0;
+    if (hwnd_) KillTimer(hwnd_, kTimerAnim);
+    curSlot_ = 1 - curSlot_;
+    const bool redraw = iconsDirty_ || hovered_ >= 0;  // 动画期间到位的图标 / 悬停高亮补画到新页
+    iconsDirty_ = false;
+    if (!renderer_) return;
+    ApplyPageOffsets(0.0f, kWidth);
+    if (redraw) RenderPage(pages_[curSlot_], page_);
+    renderer_->Commit();
+}
+
+void LaunchpadWindow::ApplyHover(int found) {
+    if (found == hovered_) return;
+    const int prev = hovered_;
+    hovered_ = found;
+    if (animating_ || !renderer_) return;
+    const int chromeCount = static_cast<int>(chromeHots_.size());
+    const bool chromeChanged = (prev >= 0 && prev < chromeCount) || (found >= 0 && found < chromeCount);
+    const bool pageChanged = prev >= chromeCount || found >= chromeCount;
+    if (chromeChanged) RenderChrome();
+    if (pageChanged) RenderPage(pages_[curSlot_], page_);
+    if (chromeChanged || pageChanged) renderer_->Commit();
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +399,7 @@ void LaunchpadWindow::StopWorker() {
         std::lock_guard lk(iconMutex_);
         workerStop_ = true;
         jobs_.clear();
+        prunePending_ = false;
     }
     iconCv_.notify_all();
     if (workerThread_.joinable()) workerThread_.join();
@@ -262,22 +409,60 @@ void LaunchpadWindow::StopWorker() {
 
 void LaunchpadWindow::WorkerMain() {
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int memHits = 0;
+    int diskHits = 0;
+    int extracted = 0;
+    auto flushStats = [&]() {
+        if (memHits || diskHits || extracted) {
+            log::Line(L"Launchpad: icon worker (%d memory hit(s), %d disk hit(s), %d extracted)", memHits, diskHits,
+                      extracted);
+            memHits = diskHits = extracted = 0;
+        }
+    };
     for (;;) {
+        // 已卸载应用留下的缓存文件在图标线程清理（文件 I/O 不留在 UI 线程）
+        bool doPrune = false;
+        std::vector<std::wstring> keep;
+        {
+            std::lock_guard lk(iconMutex_);
+            if (prunePending_) {
+                prunePending_ = false;
+                doPrune = true;
+                keep.swap(prunePaths_);
+            }
+        }
+        if (doPrune) {
+            const size_t removed = diskCache_.Prune(keep);
+            if (removed > 0) log::Line(L"Launchpad: icon cache pruned %zu stale file(s)", removed);
+        }
+
         IconJob job;
         {
             std::unique_lock lk(iconMutex_);
-            iconCv_.wait(lk, [this]() { return workerStop_ || !jobs_.empty(); });
+            if (jobs_.empty()) flushStats();
+            iconCv_.wait(lk, [this]() { return workerStop_ || !jobs_.empty() || prunePending_; });
             if (workerStop_) break;
+            if (jobs_.empty()) continue;  // 只有清理请求
             job = std::move(jobs_.front());
             jobs_.pop_front();
         }
+
         IconPixels px;
+        const uint64_t stamp = IconCacheStamp(job.path);
         auto cached = iconCache_.find(job.path);
-        if (cached != iconCache_.end()) {
-            px = cached->second;
+        if (cached != iconCache_.end() && cached->second.stamp == stamp && !cached->second.px.empty()) {
+            px = cached->second.px;
+            ++memHits;
+        } else if (stamp != 0 && diskCache_.Load(job.path, stamp, px)) {
+            iconCache_[job.path] = MemIcon{stamp, px};  // 命中磁盘缓存：不再调用 IShellItemImageFactory
+            ++diskHits;
         } else {
             ExtractShellIcon(job.path, kIconPixels, px);
-            if (!px.empty()) iconCache_[job.path] = px;  // 进程内缓存，重开启动台不再提取
+            ++extracted;
+            if (!px.empty()) {
+                iconCache_[job.path] = MemIcon{stamp, px};
+                if (stamp != 0) diskCache_.Store(job.path, stamp, px);
+            }
         }
         IconReady readyItem;
         readyItem.generation = job.generation;
@@ -293,6 +478,7 @@ void LaunchpadWindow::WorkerMain() {
         }
         if (post && hwnd_) PostMessageW(hwnd_, kMsgIconReady, 0, 0);
     }
+    flushStats();
     if (SUCCEEDED(hr)) CoUninitialize();
 }
 
@@ -303,7 +489,16 @@ void LaunchpadWindow::OnIconReady() {
         batch.swap(ready_);
     }
     if (!renderer_) return;
-    bool needRender = false;
+    const int pageBegin = page_ * kPerPage;
+    const int pageEnd = std::min<int>(pageBegin + kPerPage, static_cast<int>(order_.size()));
+    auto onCurrentPage = [&](int appIndex) {
+        for (int pos = pageBegin; pos < pageEnd; ++pos) {
+            if (order_[static_cast<size_t>(pos)] == appIndex) return true;
+        }
+        return false;
+    };
+    bool currentPageChanged = false;
+    bool dirtyDuringAnim = false;
     for (IconReady& r : batch) {
         if (r.generation != iconGen_) continue;  // 窗口已关闭/重开，旧结果丢弃
         if (r.px.empty()) continue;
@@ -315,9 +510,22 @@ void LaunchpadWindow::OnIconReady() {
             static_cast<UINT32>(r.px.width) * 4, &props, bmp.Put());
         if (FAILED(hr)) continue;
         icons_[r.index] = std::move(bmp);
-        needRender = true;
+        // 预取其它页的图标只更新缓存，不触发当前页重画
+        if (onCurrentPage(r.index)) {
+            if (animating_) {
+                dirtyDuringAnim = true;
+            } else {
+                currentPageChanged = true;
+            }
+        }
     }
-    if (needRender) Render();
+    if (animating_) {
+        if (dirtyDuringAnim) iconsDirty_ = true;  // 动画结束后补画到新页
+        return;
+    }
+    if (!currentPageChanged) return;
+    RenderPage(pages_[curSlot_], page_);
+    renderer_->Commit();
 }
 
 // ---------------------------------------------------------------------------
@@ -328,6 +536,27 @@ void LaunchpadWindow::Show() {
     if (!EnsureWindow()) return;
     PlaceWindow();
     if (!EnsureRenderer()) return;
+    query_.clear();
+    page_ = 0;
+    hovered_ = -1;
+    ++iconGen_;
+    requested_.clear();
+    animating_ = false;
+    {
+        std::lock_guard lk(iconMutex_);
+        jobs_.clear();
+        ready_.clear();
+        prunePending_ = false;
+    }
+    EnsureApps();
+    // 把当前应用清单交给图标线程做缓存清理
+    {
+        std::lock_guard lk(iconMutex_);
+        prunePaths_.clear();
+        prunePaths_.reserve(apps_.size());
+        for (const AppEntry& a : apps_) prunePaths_.push_back(a.path);
+        prunePending_ = true;
+    }
     StartWorker();
     if (!visible_) {
         ShowWindow(hwnd_, SW_SHOW);
@@ -335,20 +564,8 @@ void LaunchpadWindow::Show() {
     }
     SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
-
-    query_.clear();
-    page_ = 0;
-    hovered_ = -1;
-    ++iconGen_;
-    requested_.clear();
-    {
-        std::lock_guard lk(iconMutex_);
-        jobs_.clear();
-        ready_.clear();
-    }
-    EnsureApps();
     ApplyFilter();
-    Render();
+    ResetPageView();
     EnsurePageIcons();
 }
 
@@ -360,6 +577,7 @@ void LaunchpadWindow::Hide() {
     {
         std::lock_guard lk(iconMutex_);
         jobs_.clear();
+        prunePending_ = false;
     }
     ReleaseRenderer();
     ShowWindow(hwnd_, SW_HIDE);
@@ -406,9 +624,9 @@ void LaunchpadWindow::Label(ID2D1DeviceContext* dc, const std::wstring& text, co
     text_.Draw(dc, text, rect, fmt, color);
 }
 
-int LaunchpadWindow::AddHot(const D2D1_RECT_F& rect, int kind, int index) {
-    hots_.push_back(Hot{rect, kind, index});
-    return static_cast<int>(hots_.size()) - 1;
+int LaunchpadWindow::AddChromeHot(const D2D1_RECT_F& rect, int kind, int index) {
+    chromeHots_.push_back(Hot{rect, kind, index});
+    return static_cast<int>(chromeHots_.size()) - 1;
 }
 
 int LaunchpadWindow::HitTest(float lx, float ly) const {
@@ -421,15 +639,27 @@ int LaunchpadWindow::HitTest(float lx, float ly) const {
     return -1;
 }
 
-void LaunchpadWindow::Render() {
+void LaunchpadWindow::RebuildHots() {
+    hots_ = chromeHots_;
+    if (order_.empty()) return;
+    const int begin = page_ * kPerPage;
+    const int end = std::min<int>(begin + kPerPage, static_cast<int>(order_.size()));
+    for (int pos = begin; pos < end; ++pos) {
+        const int slot = pos - begin;
+        hots_.push_back(Hot{TileRect(slot), HotLaunch, order_[static_cast<size_t>(pos)]});
+    }
+}
+
+void LaunchpadWindow::RenderChrome() {
     if (!renderer_ || !surface_.valid()) return;
     if (!surface_.BeginDraw()) return;
     ID2D1DeviceContext* dc = surface_.dc();
     const float s = DpiScale();
     dc->SetDpi(96.0f * s, 96.0f * s);
 
-    hots_.clear();
-    FillRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 18.0f, Rgba(0.055f, 0.063f, 0.086f, 0.985f));
+    chromeHots_.clear();
+    FillRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 18.0f,
+              Rgba(0.055f, 0.063f, 0.086f, 0.985f));
     StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 18.0f, White(0.10f), 1.0f);
 
     const D2D1_COLOR_F text = Rgba(0.92f, 0.94f, 0.98f, 1.0f);
@@ -454,47 +684,17 @@ void LaunchpadWindow::Render() {
 
     // 关闭按钮
     const D2D1_RECT_F close = D2D1::RectF(kWidth - 64.0f, 20.0f, kWidth - 28.0f, 56.0f);
-    const int hClose = AddHot(close, HotClose, 0);
+    const int hClose = AddChromeHot(close, HotClose, 0);
     FillRound(dc, close, 8.0f, hClose == hovered_ ? White(0.14f) : White(0.07f));
     Label(dc, L"×", close, 18.0f, 400, White(0.86f), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    // 内容
+    // 空状态提示（磁贴区域由页面表面负责，这里只画文字）
     if (apps_.empty()) {
         Label(dc, L"没有在开始菜单里找到应用快捷方式", D2D1::RectF(0.0f, 320.0f, kWidth, 380.0f), 16.0f, 500, muted,
               DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (order_.empty()) {
         Label(dc, L"没有匹配“" + query_ + L"”的应用", D2D1::RectF(0.0f, 320.0f, kWidth, 380.0f), 16.0f, 500, muted,
               DWRITE_TEXT_ALIGNMENT_CENTER);
-    } else {
-        const int begin = page_ * kPerPage;
-        const int end = std::min<int>(begin + kPerPage, static_cast<int>(order_.size()));
-        for (int pos = begin; pos < end; ++pos) {
-            const int slot = pos - begin;
-            const int col = slot % kCols;
-            const int row = slot / kCols;
-            const float x = kGridX + static_cast<float>(col) * kCellW;
-            const float y = kGridY + static_cast<float>(row) * kCellH;
-            const D2D1_RECT_F tile = D2D1::RectF(x, y, x + kCellW, y + kTileHoverH);
-            const int h = AddHot(tile, HotLaunch, order_[static_cast<size_t>(pos)]);
-            const bool hov = h == hovered_;
-            if (hov) FillRound(dc, tile, 16.0f, White(0.06f));
-
-            const D2D1_RECT_F box = D2D1::RectF(x + (kCellW - kIconBox) * 0.5f, y + 6.0f,
-                                               x + (kCellW + kIconBox) * 0.5f, y + 6.0f + kIconBox);
-            FillRound(dc, box, 20.0f, hov ? White(0.13f) : White(0.07f));
-
-            const int appIndex = order_[static_cast<size_t>(pos)];
-            auto it = icons_.find(appIndex);
-            if (it != icons_.end() && it->second) {
-                const float ix = x + (kCellW - kIconArt) * 0.5f;
-                const float iy = y + 6.0f + (kIconBox - kIconArt) * 0.5f;
-                dc->DrawBitmap(it->second.Get(), D2D1::RectF(ix, iy, ix + kIconArt, iy + kIconArt), 1.0f,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-            }
-            const std::wstring& name = apps_[static_cast<size_t>(appIndex)].name;
-            Label(dc, name, D2D1::RectF(x + 6.0f, y + 106.0f, x + kCellW - 6.0f, y + 130.0f), 12.0f, 400,
-                  hov ? White(0.96f) : Rgba(0.82f, 0.86f, 0.93f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-        }
     }
 
     // 分页圆点
@@ -505,7 +705,7 @@ void LaunchpadWindow::Render() {
         for (int i = 0; i < pages; ++i) {
             const float cx = startX + static_cast<float>(i) * 22.0f;
             const D2D1_RECT_F dot = D2D1::RectF(cx - 10.0f, cy - 10.0f, cx + 10.0f, cy + 10.0f);
-            const int h = AddHot(dot, HotPage, i);
+            const int h = AddChromeHot(dot, HotPage, i);
             const bool active = i == page_;
             ComPtr<ID2D1SolidColorBrush> brush;
             const D2D1_COLOR_F color = active ? accent : (h == hovered_ ? White(0.55f) : White(0.22f));
@@ -520,7 +720,51 @@ void LaunchpadWindow::Render() {
           DWRITE_TEXT_ALIGNMENT_CENTER);
 
     surface_.EndDraw();
-    renderer_->Commit();
+}
+
+bool LaunchpadWindow::RenderPage(Surface& surf, int pageIndex) {
+    if (!renderer_ || !surf.valid()) return false;
+    if (!surf.BeginDraw()) return false;
+    ID2D1DeviceContext* dc = surf.dc();
+    const float s = DpiScale();
+    dc->SetDpi(96.0f * s, 96.0f * s);
+
+    if (!order_.empty() && pageIndex >= 0) {
+        int hoveredApp = -1;
+        if (pageIndex == page_ && hovered_ >= 0 && hovered_ < static_cast<int>(hots_.size())) {
+            const Hot& hh = hots_[static_cast<size_t>(hovered_)];
+            if (hh.kind == HotLaunch) hoveredApp = hh.index;
+        }
+        const int begin = pageIndex * kPerPage;
+        const int end = std::min<int>(begin + kPerPage, static_cast<int>(order_.size()));
+        for (int pos = begin; pos < end; ++pos) {
+            const int slot = pos - begin;
+            const int col = slot % kCols;
+            const int row = slot / kCols;
+            const float x = kGridX + static_cast<float>(col) * kCellW;
+            const float y = kGridY + static_cast<float>(row) * kCellH;
+            const int appIndex = order_[static_cast<size_t>(pos)];
+            const bool hov = appIndex == hoveredApp;
+            const D2D1_RECT_F tile = TileRect(slot);
+            if (hov) FillRound(dc, tile, 16.0f, White(0.06f));
+
+            const D2D1_RECT_F box = D2D1::RectF(x + (kCellW - kIconBox) * 0.5f, y + 6.0f,
+                                               x + (kCellW + kIconBox) * 0.5f, y + 6.0f + kIconBox);
+            FillRound(dc, box, 20.0f, hov ? White(0.13f) : White(0.07f));
+
+            auto it = icons_.find(appIndex);
+            if (it != icons_.end() && it->second) {
+                const float ix = x + (kCellW - kIconArt) * 0.5f;
+                const float iy = y + 6.0f + (kIconBox - kIconArt) * 0.5f;
+                dc->DrawBitmap(it->second.Get(), D2D1::RectF(ix, iy, ix + kIconArt, iy + kIconArt), 1.0f,
+                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            }
+            const std::wstring& name = apps_[static_cast<size_t>(appIndex)].name;
+            Label(dc, name, D2D1::RectF(x + 6.0f, y + 106.0f, x + kCellW - 6.0f, y + 130.0f), 12.0f, 400,
+                  hov ? White(0.96f) : Rgba(0.82f, 0.86f, 0.93f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    }
+    return surf.EndDraw();
 }
 
 // ---------------------------------------------------------------------------
@@ -549,6 +793,12 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_TIMER:
+            if (wp == kTimerAnim) {
+                OnAnimTick();
+                return 0;
+            }
+            break;
         case kMsgIconReady:
             OnIconReady();
             return 0;
@@ -562,21 +812,15 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 trackingMouse_ = true;
             }
             const float s = DpiScale();
-            const int found = HitTest(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s);
-            if (found != hovered_) {
-                hovered_ = found;
-                Render();
-            }
+            ApplyHover(HitTest(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s));
             return 0;
         }
         case WM_MOUSELEAVE:
             trackingMouse_ = false;
-            if (hovered_ != -1) {
-                hovered_ = -1;
-                Render();
-            }
+            ApplyHover(-1);
             return 0;
         case WM_LBUTTONUP: {
+            if (animating_) return 0;  // 翻页过渡期间不接受点击
             const float s = DpiScale();
             const int idx = HitTest(static_cast<float>(GET_X_LPARAM(lp)) / s, static_cast<float>(GET_Y_LPARAM(lp)) / s);
             if (idx >= 0 && idx < static_cast<int>(hots_.size())) {
@@ -615,7 +859,7 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     hovered_ = -1;
                     ApplyFilter();
                     EnsurePageIcons();
-                    Render();
+                    ResetPageView();
                 } else {
                     Hide();
                 }
@@ -658,7 +902,8 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (RecreateSurface()) {
                     icons_.clear();
                     requested_.clear();
-                    Render();
+                    hovered_ = -1;
+                    ResetPageView();
                     EnsurePageIcons();
                 }
             }

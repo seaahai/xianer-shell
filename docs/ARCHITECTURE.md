@@ -26,7 +26,7 @@ Single process `XianerShell.exe`:
 | Panel worker (MTA, process-lifetime) | Wallpaper library HTTP, thumbnail decode (WIC), original download; starts with the first panel, parked (not joined) on hide, tasks invalidated by generation counters |
 | UIA thread (STA, taskbar mirror) | Owns every UI Automation object; scans the system taskbar, diffs snapshots, invokes buttons on click; runs only while the Dock is visible |
 | Dock icon worker (STA) | `IShellItemImageFactory` extraction for pinned and mirrored tiles; persistent, token-based job queue so list changes never restart the thread |
-| Launchpad icon worker (STA) | Start-menu icon extraction into an in-process pixel cache |
+| Launchpad icon worker (STA) | Start-menu icon extraction into an in-process pixel cache and a per-app disk cache (`cache\launchpad\icons`, atomic writes, prune of stale entries) |
 | Wallpaper thread (STA) | Static wallpaper apply via `IDesktopWallpaper` |
 | Media session monitor (MTA) | WinRT `GlobalSystemMediaTransportControlsSessionManager`; 1 Hz poll of the current session, posts only on change; handles previous / play-pause / next commands; runs only while the island is shown |
 | Audio spectrum thread (MTA) | WASAPI loopback capture on the default render endpoint (event-driven), 1024-point FFT → 20 bands, posts only when bands change; runs only while the island is shown |
@@ -52,6 +52,7 @@ Shared GpuCore (one per process, created lazily on the UI thread)
 - App icons are extracted with `IShellItemImageFactory` on a worker STA thread and uploaded to a D2D bitmap on the UI thread via a posted message.
 - Glass: Win11 uses DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`); Win10 uses a translucent solid tint. No screen-grab blur.
 - Frame loop: a timer-driven scheduler (`SetTimer` ~16 ms) that only runs while an animation or a live widget (e.g. spectrum) is active and kills itself when settled. It moves transforms, never re-rasterizes.
+- **DirectComposition stacking gotcha**: `IDCompositionVisual::AddVisual(visual, insertAbove, nullptr)` — as observed on this stack, the visual added *earlier* ends up on top (a later `AddVisual(..., TRUE, nullptr)` is drawn behind it). The launchpad therefore creates its two page surfaces before the chrome surface so tiles render above the panel background; the dock explicitly re-inserts its background with `AddVisual(bg, FALSE, nullptr)` after rebuilding it.
 
 ## Feature designs
 
@@ -107,10 +108,14 @@ The expensive part in naive shells is polling UI Automation on the UI thread eve
 
 ### Launchpad
 
-- `src/shell/launchpad_window.{h,cpp}`: `XianerShell.Launchpad`, `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, 1240×800 logical px, 7×4 grid (156×150 cells, 96 px icon box, 72 px icons), pager dots and a search hint. Window and renderer are created once and kept hidden; hiding releases surfaces, clears the pixel cache's D2D side and calls `SetProcessWorkingSetSize(-1, -1)`.
+- `src/shell/launchpad_window.{h,cpp}`: `XianerShell.Launchpad`, `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, 1240×800 logical px, 7×4 grid (156×150 cells, 96 px icon box, 72 px icons), pager dots and a search hint. The window is created lazily and kept hidden; the renderer, surfaces and D2D bitmaps only exist while the launchpad is open — hiding releases them and calls `SetProcessWorkingSetSize(-1, -1)`.
 - Apps come from `src/services/app_index`: Start-menu `.lnk` scan (`FOLDERID_Programs` + `FOLDERID_CommonPrograms`, depth ≤ 4, Startup folders skipped, uninstall/help/readme/update keywords filtered, case-insensitive de-duplication, sorted, capped at 240; `XIANER_START_MENU_DIR` overrides the directories for tests). Scans run when the launchpad is opened and are cached for 30 s.
-- Typing filters in place (`WM_CHAR`, case-insensitive substring), ←/→/PageUp/PageDown/wheel page by 28 tiles, Enter launches the first match, Esc clears the query first and hides on the second press, clicking a tile launches via `ShellExecute` and hides. Icons are extracted on a persistent STA thread (generation-tagged, pixel cache keyed by path) and uploaded as `ID2D1Bitmap`s on `WM_APP+400`.
-- Hover and paging are compositor transforms; idle = no timer, no redraw. Not yet: an on-disk icon cache across runs and a paging transition animation.
+- Typing filters in place (`WM_CHAR`, case-insensitive substring), ←/→/PageUp/PageDown/wheel page by 28 tiles (wrapping at both ends), Enter launches the first match, Esc clears the query first and hides on the second press, clicking a tile launches via `ShellExecute` and hides.
+- **Surfaces**: one chrome surface (rounded panel, title, app count, search box, close button, pager dots, footer, empty-state text) and two full-window transparent page surfaces that draw only the 28 tiles of one page each. Because of the DirectComposition stacking order noted above, the two page surfaces are created before the chrome surface so tiles appear above the panel background (verified by pixel probes: a debug fill in a page surface shows full-bright only in that order). Hovering a tile repaints only the current page surface; hovering the close button or a dot repaints only the chrome surface.
+- **Paging transition**: `SetPage` pre-renders the incoming page into the idle page surface off-screen, updates `page_`/hots/chrome, then `StartPageSlide(dir)` parks the incoming surface at `dir × 1240` logical px and arms a 15 ms timer for `kPageAnimMs = 220`. Each tick computes the eased progress (`LaunchpadEaseOutCubic`) and sets both surfaces' translation with `SetTransform` + one `Commit` — the slide is pure compositor work, zero rasterization. `dir = +1` (next, including last→first) slides the old page left and the new page in from the right; `dir = -1` mirrors it. Input is ignored while `animating_`; a new page request finishes the current slide instantly and starts the next. The pure helpers `LaunchpadEaseOutCubic` and `LaunchpadSlideOffsets` are unit-tested.
+- **Icons**: a persistent STA worker (`XianerShell`-owned, started on first open, parked when idle) resolves each job in order: in-memory cache (keyed by path + source stamp) → disk cache → `ExtractShellItemImageFactory` via `ExtractShellIcon`; results are posted back on `WM_APP+400` and uploaded as `ID2D1Bitmap`s. `EnsurePageIcons` queues the current page first and then prefetches every other page (in next-page order), so a page slide always shows a fully populated incoming page; `OnIconReady` repaints the current page only when one of its own icons arrived (icons for other pages just fill the cache). `LaunchpadWindow::SetPage`/query changes bump `iconGen_` where needed so stale results are dropped.
+- **Disk cache** (`src/services/icon_cache.{h,cpp}`): `%LOCALAPPDATA%\XianerShell\cache\launchpad\icons\<key>.bin`, key = FNV-1a 64 of the lower-cased source path (16 hex chars). File layout: magic `XLIC`, version, width, height, 64-bit source stamp (file size + last-write time mixed with FNV), path length + UTF-16 path, pixel byte count, BGRA premultiplied pixels. `Load` rejects wrong magic/version/size/stamp/path and treats corruption as a miss; `Store` writes a same-directory temp file, `FlushFileBuffers`, then `MoveFileEx(REPLACE_EXISTING)`; directories are created on demand. On every launchpad open the UI thread hands the current app list to the worker, which runs `Prune` to delete `*.bin` files whose keys are no longer in the Start menu. All file I/O stays on the worker thread. The worker logs one summary line whenever its queue drains: `Launchpad: icon worker (N memory hit(s), N disk hit(s), N extracted)`.
+- Idle = no timer, no redraw; the only animation timer is the 220 ms page slide. Not yet: multi-monitor placement (the launchpad centres on the primary monitor's work area).
 
 ### Dynamic island
 
@@ -135,8 +140,8 @@ src/platform   Win32 wrappers: log, paths, tray, file dialog, image decode, shel
 src/core       shared GPU device + per-window renderer, DirectWrite text cache, JSON DOM, UTF-8 helpers
 src/shell      Dock, dynamic island, settings panel, wallpaper browser, launchpad
 src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror,
-               start-menu index, auto-start, media session (SMTC), audio spectrum (WASAPI loopback + FFT),
-               system monitor (CPU / RAM / network)
+               start-menu index, launchpad icon disk cache, auto-start, media session (SMTC),
+               audio spectrum (WASAPI loopback + FFT), system monitor (CPU / RAM / network)
 res            manifest, icon, version info
 ```
 

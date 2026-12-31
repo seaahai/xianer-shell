@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -18,17 +19,40 @@
 #include "core/text.h"
 #include "platform/shell_icon.h"
 #include "services/app_index.h"
+#include "services/icon_cache.h"
 
 namespace xs {
+
+// 翻页缓动（三次缓出）：t ∈ [0,1] → [0,1]。
+inline float LaunchpadEaseOutCubic(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+// 翻页位移（逻辑像素）：dir=+1 下一页（新页从右滑入、旧页向左滑出），dir=-1 上一页。
+// eased=0 时旧页在 0、新页在 dir*pageWidth；两页始终相邻（toX - fromX == dir*pageWidth）。
+inline void LaunchpadSlideOffsets(float eased, int dir, float pageWidth, float* fromX, float* toX) {
+    const float d = static_cast<float>(dir);
+    if (fromX) *fromX = -d * eased * pageWidth;
+    if (toX) *toX = d * (1.0f - eased) * pageWidth;
+}
 
 // 启动台：居中弹出的全屏级应用网格（1240×800 逻辑像素），DirectComposition 绘制。
 // - 应用列表来自开始菜单快捷方式（services/app_index），按名称排序、同名去重
 // - 7×4 网格分页；直接打字搜索（不区分大小写的子串匹配），左右键/滚轮/圆点翻页，回车启动第一个结果
+// - 渲染拆成「外框表面」（背景/标题/搜索框/圆点/页脚，悬停外框控件才重画）+ 两块整窗大小的
+//   「页面表面」（只画磁贴）。翻页时旧页与新页各自渲染一次，随后只用 SetOffset + Commit 做
+//   合成器位移动画（220 ms 三次缓出），动画期间不重新光栅化
 // - 图标在独立 STA 线程用 IShellItemImageFactory 提取，结果 PostMessage 回 UI 线程；
-//   像素缓存在进程内（按路径），关掉再开不用重新提取
+//   像素缓存在进程内（按路径 + 源文件指纹），并落盘到
+//   %LOCALAPPDATA%\XianerShell\cache\launchpad\icons\<key>.bin，下次启动直接命中磁盘缓存
 // - 打开时才建渲染器/表面，关闭即释放并归还工作集；静止不重绘
 class LaunchpadWindow {
 public:
+    static constexpr ULONGLONG kPageAnimMs = 220;
+
     explicit LaunchpadWindow(HINSTANCE hinst);
     ~LaunchpadWindow();
 
@@ -62,6 +86,11 @@ private:
         IconPixels px;
     };
 
+    struct MemIcon {
+        uint64_t stamp = 0;
+        IconPixels px;
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -79,25 +108,40 @@ private:
     void EnsurePageIcons();
     void HandleQueryChar(wchar_t ch);
     void HandleQueryBackspace();
+    void ResetPageView();
+    void StartPageSlide(int dir);
+    void OnAnimTick();
+    void FinishPageSlide();
+    void ApplyPageOffsets(float fromXLogical, float toXLogical);
+    void ApplyHover(int found);
     void Launch(int itemIndex);
     void StartWorker();
     void StopWorker();
     void WorkerMain();
     void OnIconReady();
-    void Render();
+
+    void RenderChrome();
+    bool RenderPage(Surface& surface, int pageIndex);
+    void RebuildHots();
 
     void FillRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
     void StrokeRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color,
                      float width);
     void Label(ID2D1DeviceContext* dc, const std::wstring& text, const D2D1_RECT_F& rect, float size, int weight,
                const D2D1_COLOR_F& color, DWRITE_TEXT_ALIGNMENT align);
-    int AddHot(const D2D1_RECT_F& rect, int kind, int index);
+    int AddChromeHot(const D2D1_RECT_F& rect, int kind, int index);
     int HitTest(float lx, float ly) const;
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
     std::unique_ptr<Renderer> renderer_;
-    Surface surface_;
+    Surface surface_;        // 外框：背景、标题、搜索框、关闭按钮、分页圆点、页脚
+    Surface pages_[2];       // 页面磁贴：静止时 curSlot_ 在 (0,0)，另一块停在右侧屏外
+    int curSlot_ = 0;        // 静止时持有当前页；动画中为即将滑出的旧页
+    bool animating_ = false;
+    int animDir_ = 0;        // +1 下一页（新页从右滑入），-1 上一页
+    ULONGLONG animStartMs_ = 0;
+    bool iconsDirty_ = false;  // 动画期间到位的图标需要在动画结束后补画当前页
     TextRenderer text_;
     bool visible_ = false;
 
@@ -107,7 +151,8 @@ private:
     std::wstring query_;
     int page_ = 0;
 
-    std::vector<Hot> hots_;
+    std::vector<Hot> hots_;        // chromeHots_ 在前，当前页磁贴在后
+    std::vector<Hot> chromeHots_;  // 关闭按钮 + 分页圆点
     int hovered_ = -1;
     bool trackingMouse_ = false;
 
@@ -120,9 +165,12 @@ private:
     std::mutex iconMutex_;
     std::condition_variable iconCv_;
     bool workerStop_ = true;
+    bool prunePending_ = false;
+    std::vector<std::wstring> prunePaths_;
     std::deque<IconJob> jobs_;
     std::deque<IconReady> ready_;
-    std::unordered_map<std::wstring, IconPixels> iconCache_;  // 只由图标线程访问
+    std::unordered_map<std::wstring, MemIcon> iconCache_;  // 只由图标线程访问
+    IconDiskCache diskCache_;
 };
 
 }  // namespace xs
