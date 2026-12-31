@@ -14,7 +14,7 @@
 - [x] Settings store: JSON, atomic replace, corrupt-file backup, debounced save (dock visibility/pins + wallpaper fields)
 - [ ] Settings panel and DirectWrite text rendering (toggles, Dock item management, wallpaper picker)
 - [ ] Generic icon/thumbnail atlas cache
-- [ ] Static wallpaper: local file to desktop via `IDesktopWallpaper`
+- [x] Static wallpaper: local file to desktop via `IDesktopWallpaper`, tray picker and fit presets, applied on a worker thread
 - [ ] Online library backed by xianer.vip REST API, thumbnail cache
 
 ## M2 — Account + Dock + taskbar mirroring

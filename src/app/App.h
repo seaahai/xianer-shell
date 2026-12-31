@@ -3,14 +3,16 @@
 #include <windows.h>
 
 #include <memory>
+#include <string>
 
 #include "platform/tray.h"
 #include "services/settings.h"
+#include "services/wallpaper.h"
 #include "shell/dock_window.h"
 
 namespace xs {
 
-// 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，并持有设置存储。
+// 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，持有设置存储与壁纸后台线程。
 class App {
 public:
     explicit App(HINSTANCE hinst);
@@ -31,6 +33,11 @@ private:
     void InitSettings();
     void MarkSettingsDirty();
     void FlushSettings();
+    void ApplyStartupWallpaper();
+    void PickLocalWallpaper();
+    void SetWallpaperFit(WallpaperFit fit);
+    void ApplyWallpaperRequest(const std::wstring& path, const std::wstring& source, WallpaperFit fit);
+    void OnWallpaperDone();
     void Shutdown();
 
     HINSTANCE hinst_ = nullptr;
@@ -42,6 +49,10 @@ private:
     UINT_PTR saveTimer_ = 0;
     std::unique_ptr<DockWindow> dock_;
     UINT taskbarCreatedMsg_ = 0;
+
+    WallpaperWorker wallpaperWorker_;
+    std::wstring applyingSource_;
+    WallpaperFit applyingFit_ = WallpaperFit::Fill;
 };
 
 int RunApp(HINSTANCE hinst, int showCmd);

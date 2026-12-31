@@ -69,8 +69,8 @@ DirectComposition visual tree
 
 ### Wallpaper
 
-- Static: download/cached original, `IDesktopWallpaper` COM to set per-monitor wallpaper.
-- Online library: paginated REST from xianer.vip; thumbnails decoded on the worker pool into a bounded LRU bitmap cache (GPU textures, released on memory pressure).
+- Static: `services/wallpaper` runs `IDesktopWallpaper` (`SetPosition` + `SetWallpaper(nullptr, path)`) on a single background worker thread; the UI thread only posts the latest request (older pending ones are dropped). The tray menu offers "选择本地壁纸…" (system `IFileOpenDialog`) and a five-way fit submenu (fill / fit / stretch / center / tile); the applied `{ source, path, fit }` is written back to settings through the debounced store, and tray notifications report success or the failure reason. On startup a saved local wallpaper is re-applied in the background only when the OS reports a different current wallpaper.
+- Online library: paginated REST from xianer.vip (`/wp-json/xianer/v1/wallpapers`, added in the site theme); thumbnails decoded on the worker pool into a bounded LRU bitmap cache (GPU textures, released on memory pressure), originals downloaded to `%LOCALAPPDATA%\XianerShell\cache\wallpapers` before being applied.
 - Dynamic wallpaper is a post-v0.1 item; when added it decodes through Media Foundation into a D3D11 texture rendered behind desktop icons — no bundled player binary.
 
 ### Taskbar mirroring (UIA)

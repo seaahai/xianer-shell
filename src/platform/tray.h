@@ -16,6 +16,8 @@ public:
 
     bool Add(HWND owner, UINT callbackMsg, HICON icon, const wchar_t* tip);
     void Remove();
+    // 气泡提示（标题 / 正文均截断到系统上限）
+    void Notify(const wchar_t* title, const wchar_t* text);
 
 private:
     NOTIFYICONDATAW nid_{};

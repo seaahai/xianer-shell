@@ -9,6 +9,7 @@
 
 #include "core/json.h"
 #include "services/settings.h"
+#include "services/wallpaper.h"
 
 namespace {
 
@@ -387,6 +388,35 @@ void TestStoreOversize() {
     CHECK(FileExists(path + L".bak"));
 }
 
+void TestWallpaperHelpers() {
+    using xs::WallpaperFit;
+    // 五种填充方式与设置文件里的字符串一一对应
+    CHECK(std::wstring(xs::WallpaperFitToString(WallpaperFit::Fill)) == L"fill");
+    CHECK(std::wstring(xs::WallpaperFitToString(WallpaperFit::Fit)) == L"fit");
+    CHECK(std::wstring(xs::WallpaperFitToString(WallpaperFit::Stretch)) == L"stretch");
+    CHECK(std::wstring(xs::WallpaperFitToString(WallpaperFit::Center)) == L"center");
+    CHECK(std::wstring(xs::WallpaperFitToString(WallpaperFit::Tile)) == L"tile");
+    for (const WallpaperFit fit : {WallpaperFit::Fill, WallpaperFit::Fit, WallpaperFit::Stretch, WallpaperFit::Center,
+                                   WallpaperFit::Tile}) {
+        CHECK(xs::WallpaperFitFromString(xs::WallpaperFitToString(fit)) == fit);
+        CHECK(xs::WallpaperFitLabel(fit)[0] != 0);
+    }
+    CHECK(xs::WallpaperFitFromString(L"zoom") == WallpaperFit::Fill);
+    CHECK(xs::WallpaperFitFromString(L"") == WallpaperFit::Fill);
+
+    // 扩展名白名单不区分大小写
+    CHECK(xs::IsSupportedWallpaperFile(L"C:\\pics\\a.jpg"));
+    CHECK(xs::IsSupportedWallpaperFile(L"C:\\pics\\a.JPEG"));
+    CHECK(xs::IsSupportedWallpaperFile(L"C:\\pics\\a.PNG"));
+    CHECK(xs::IsSupportedWallpaperFile(L"C:\\pics\\a.bmp"));
+    CHECK(xs::IsSupportedWallpaperFile(L"C:\\pics\\a.gif"));
+    CHECK(xs::IsSupportedWallpaperFile(L"D:\\壁纸\\山景.tiff"));
+    CHECK(!xs::IsSupportedWallpaperFile(L"C:\\pics\\a.webp"));
+    CHECK(!xs::IsSupportedWallpaperFile(L"C:\\pics\\a.mp4"));
+    CHECK(!xs::IsSupportedWallpaperFile(L"C:\\pics\\jpg"));
+    CHECK(!xs::IsSupportedWallpaperFile(L""));
+}
+
 }  // namespace
 
 int main() {
@@ -399,6 +429,7 @@ int main() {
     TestStoreMissing();
     TestStoreCorrupt();
     TestStoreOversize();
+    TestWallpaperHelpers();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

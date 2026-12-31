@@ -44,6 +44,7 @@ set(XIANER_CORE_SOURCES
   src/platform/log.cpp
   src/platform/paths.cpp
   src/services/settings.cpp
+  src/services/wallpaper.cpp
 )
 
 add_executable(XianerShell WIN32
@@ -51,6 +52,7 @@ add_executable(XianerShell WIN32
   src/app/App.cpp
   src/core/renderer.cpp
   src/core/surface.cpp
+  src/platform/file_dialog.cpp
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
   src/shell/dock_window.cpp

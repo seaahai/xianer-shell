@@ -30,4 +30,15 @@ void TrayIcon::Remove() {
     present_ = false;
 }
 
+void TrayIcon::Notify(const wchar_t* title, const wchar_t* text) {
+    if (!present_) return;
+    NOTIFYICONDATAW nid = nid_;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    nid.uTimeout = 4000;
+    lstrcpynW(nid.szInfoTitle, title ? title : L"", ARRAYSIZE(nid.szInfoTitle));
+    lstrcpynW(nid.szInfo, text ? text : L"", ARRAYSIZE(nid.szInfo));
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 }  // namespace xs
