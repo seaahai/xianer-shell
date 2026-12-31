@@ -44,6 +44,7 @@ set(XIANER_CORE_SOURCES
   src/platform/log.cpp
   src/platform/paths.cpp
   src/services/account.cpp
+  src/services/app_index.cpp
   src/services/http.cpp
   src/services/online_library.cpp
   src/services/settings.cpp
@@ -61,6 +62,7 @@ add_executable(XianerShell WIN32
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
   src/shell/dock_window.cpp
+  src/shell/launchpad_window.cpp
   src/shell/panel_window.cpp
   ${XIANER_CORE_SOURCES}
   res/app.rc

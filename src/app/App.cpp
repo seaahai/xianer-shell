@@ -9,6 +9,7 @@
 #include "platform/file_dialog.h"
 #include "platform/log.h"
 #include "services/account.h"
+#include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
 
 namespace xs {
@@ -21,6 +22,7 @@ constexpr UINT kMsgWallpaperDone = WM_APP + 2;
 constexpr UINT kCmdExit = 1001;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
+constexpr UINT kCmdOpenLaunchpad = 1012;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
 constexpr UINT_PTR kSaveTimerId = 1;
@@ -157,6 +159,11 @@ void App::InitPanel() {
         if (panel_) panel_->Refresh();
     };
     panel_ = std::make_unique<PanelWindow>(hinst_, &settingsData_, std::move(actions));
+    launchpad_ = std::make_unique<LaunchpadWindow>(hinst_);
+}
+
+void App::ShowLaunchpad() {
+    if (launchpad_) launchpad_->Show();
 }
 
 void App::ShowSettings() {
@@ -265,6 +272,7 @@ void App::ShowTrayMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
+    AppendMenuW(menu, MF_STRING, kCmdOpenLaunchpad, L"打开启动台");
     AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开设置…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdPickWallpaper, L"选择本地壁纸…");
@@ -294,6 +302,7 @@ void App::ShowTrayMenu() {
 
 void App::Shutdown() {
     panel_.reset();
+    launchpad_.reset();
     wallpaperWorker_.Stop();
     FlushSettings();
     settings_.reset();
@@ -349,6 +358,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd == kCmdOpenSettings) {
                 ShowSettings();
+                return 0;
+            }
+            if (cmd == kCmdOpenLaunchpad) {
+                ShowLaunchpad();
                 return 0;
             }
             if (cmd == kCmdToggleDock) {

@@ -23,6 +23,14 @@ std::wstring LocalAppData() {
     return {};
 }
 
+std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+    PWSTR raw = nullptr;
+    if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &raw)) || !raw) return {};
+    std::wstring out = raw;
+    CoTaskMemFree(raw);
+    return out;
+}
+
 }  // namespace
 
 std::wstring AppDataDir() {
@@ -36,6 +44,18 @@ bool EnsureAppDataDir() {
     if (dir.empty()) return false;
     if (CreateDirectoryW(dir.c_str(), nullptr)) return true;
     return GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+std::vector<std::wstring> StartMenuProgramsDirs() {
+    std::vector<std::wstring> dirs;
+    for (const KNOWNFOLDERID* id : {&FOLDERID_Programs, &FOLDERID_CommonPrograms}) {
+        const std::wstring dir = KnownFolder(*id);
+        if (dir.empty()) continue;
+        const DWORD attr = GetFileAttributesW(dir.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        dirs.push_back(dir);
+    }
+    return dirs;
 }
 
 }  // namespace xs::paths

@@ -9,6 +9,7 @@
 
 #include "core/json.h"
 #include "services/account.h"
+#include "services/app_index.h"
 #include "services/online_library.h"
 #include "services/settings.h"
 #include "services/wallpaper.h"
@@ -534,6 +535,75 @@ void TestAccountHelpers() {
     CHECK(!c.account.linked && c.account.name.empty() && c.account.vipLevel == 0 && c.account.vipExpire == 0);
 }
 
+void TestAppIndex() {
+    // 快捷方式名清洗
+    CHECK(xs::CleanShortcutName(L"Google Chrome.lnk") == L"Google Chrome");
+    CHECK(xs::CleanShortcutName(L"Calculator.LNK") == L"Calculator");
+    CHECK(xs::CleanShortcutName(L"  Visual   Studio  Code .lnk") == L"Visual Studio Code");
+    CHECK(xs::CleanShortcutName(L"notepad.exe.lnk") == L"notepad.exe");
+    CHECK(xs::CleanShortcutName(L"no-extension") == L"no-extension");
+    CHECK(xs::CleanShortcutName(L"Site.url") == L"Site");
+    CHECK(xs::CleanShortcutName(L".lnk").empty());
+
+    // 不想看到的快捷方式
+    CHECK(xs::IsUnwantedShortcut(L"卸载 微信"));
+    CHECK(xs::IsUnwantedShortcut(L"Uninstall Foo"));
+    CHECK(xs::IsUnwantedShortcut(L"帮助文档"));
+    CHECK(xs::IsUnwantedShortcut(L"Readme"));
+    CHECK(xs::IsUnwantedShortcut(L"检查更新"));
+    CHECK(!xs::IsUnwantedShortcut(L"Google Chrome"));
+    CHECK(!xs::IsUnwantedShortcut(L"计算器"));
+    CHECK(!xs::IsUnwantedShortcut(L"Visual Studio Code"));
+
+    // 目录扫描：递归、跳过 Startup、过滤、同名去重、排序、上限
+    wchar_t tmp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring root = std::wstring(tmp) + L"xianer_appindex_" + std::to_wstring(GetCurrentProcessId());
+    auto mkdir = [](const std::wstring& d) { CreateDirectoryW(d.c_str(), nullptr); };
+    auto mkfile = [](const std::wstring& f) {
+        HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    };
+    mkdir(root);
+    mkdir(root + L"\\Sub");
+    mkdir(root + L"\\Startup");
+    mkdir(root + L"\\启动");
+    mkfile(root + L"\\B.lnk");
+    mkfile(root + L"\\A.lnk");
+    mkfile(root + L"\\readme.lnk");
+    mkfile(root + L"\\notes.txt");
+    mkfile(root + L"\\Startup\\boot.lnk");
+    mkfile(root + L"\\启动\\开机.lnk");
+    mkfile(root + L"\\Sub\\a.lnk");  // 与根目录 A.lnk 同名（不区分大小写），应被去重
+    mkfile(root + L"\\Sub\\C.lnk");
+    mkfile(root + L"\\Sub\\卸载工具.lnk");
+
+    std::vector<xs::AppEntry> apps = xs::ScanShortcutDirs({root}, 240);
+    CHECK(apps.size() == 3);
+    if (apps.size() == 3) {
+        CHECK(apps[0].name == L"A" && apps[1].name == L"B" && apps[2].name == L"C");
+        CHECK(apps[2].path == root + L"\\Sub\\C.lnk");
+    }
+    CHECK(xs::ScanShortcutDirs({root}, 2).size() == 2);
+    CHECK(xs::ScanShortcutDirs({root + L"\\missing"}, 10).empty());
+    CHECK(xs::ScanShortcutDirs({}, 10).empty());
+
+    // 清理
+    DeleteFileW((root + L"\\B.lnk").c_str());
+    DeleteFileW((root + L"\\A.lnk").c_str());
+    DeleteFileW((root + L"\\readme.lnk").c_str());
+    DeleteFileW((root + L"\\notes.txt").c_str());
+    DeleteFileW((root + L"\\Startup\\boot.lnk").c_str());
+    DeleteFileW((root + L"\\启动\\开机.lnk").c_str());
+    DeleteFileW((root + L"\\Sub\\a.lnk").c_str());
+    DeleteFileW((root + L"\\Sub\\C.lnk").c_str());
+    DeleteFileW((root + L"\\Sub\\卸载工具.lnk").c_str());
+    RemoveDirectoryW((root + L"\\Startup").c_str());
+    RemoveDirectoryW((root + L"\\启动").c_str());
+    RemoveDirectoryW((root + L"\\Sub").c_str());
+    RemoveDirectoryW(root.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -549,6 +619,7 @@ int main() {
     TestWallpaperHelpers();
     TestOnlineLibraryHelpers();
     TestAccountHelpers();
+    TestAppIndex();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");
