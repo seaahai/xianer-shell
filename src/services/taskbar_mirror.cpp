@@ -6,6 +6,10 @@
 #include <objbase.h>
 #include <ole2.h>
 #include <oleauto.h>
+#include <propkey.h>
+#include <propsys.h>
+#include <shellapi.h>
+#include <shobjidl.h>
 #include <uiautomation.h>
 
 #include <algorithm>
@@ -27,6 +31,7 @@ constexpr wchar_t kTaskListButtonClass[] = L"Taskbar.TaskListButtonAutomationPee
 // 镜像线程隐藏窗口的私有消息（和它自己的窗口类绑定，不会和 App 的消息冲突）
 constexpr UINT kMsgRebuild = WM_APP + 11;
 constexpr UINT kMsgActivate = WM_APP + 12;
+constexpr UINT kMsgClose = WM_APP + 13;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -136,6 +141,8 @@ struct TaskbarMirror::Impl {
     MirrorSnapshot snapshot;
     std::wstring pendingActivate;
     bool hasPendingActivate = false;
+    std::wstring pendingClose;
+    bool hasPendingClose = false;
 
     // 以下只在镜像线程（STA）访问
     ComPtr<IUIAutomation> uia;
@@ -155,6 +162,7 @@ struct TaskbarMirror::Impl {
     static void ScanWindows(std::vector<MirrorItem>& out);
     void Scan(bool force);
     void ActivateOnThread(const std::wstring& id);
+    void CloseOnThread(const std::wstring& id);
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -487,6 +495,146 @@ void TaskbarMirror::Impl::ActivateOnThread(const std::wstring& id) {
     Scan(true);
 }
 
+static bool IsCloakedWindow(HWND hwnd) {
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;
+}
+
+// 按 AppUserModelID 找该任务栏按钮对应的顶层主窗口。
+// Win11 的 XAML 任务栏按钮元素既没有窗口句柄，ProcessId 也是 explorer 的，
+// 只能通过窗口自身的 AppUserModelID 属性反查（EnumWindows 按 Z 序，第一个匹配即最上层窗口）。
+static HWND FindWindowForAumid(const std::wstring& aumid) {
+    if (aumid.empty()) return nullptr;
+    struct Ctx {
+        const std::wstring* aumid = nullptr;
+        HWND found = nullptr;
+    } ctx;
+    ctx.aumid = &aumid;
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+            if (!IsWindowVisible(h)) return TRUE;
+            wchar_t title[256]{};
+            if (GetWindowTextW(h, title, 256) <= 0) return TRUE;
+            if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+            if (IsCloakedWindow(h)) return TRUE;
+            ComPtr<IPropertyStore> store;
+            if (FAILED(SHGetPropertyStoreForWindow(h, IID_PPV_ARGS(store.Put())))) return TRUE;
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            bool match = false;
+            if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+                match = _wcsicmp(pv.pwszVal, c->aumid->c_str()) == 0;
+            }
+            PropVariantClear(&pv);
+            if (!match) return TRUE;
+            c->found = h;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+static std::wstring WindowExePath(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!pid) return {};
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return {};
+    wchar_t buf[1024]{};
+    DWORD n = static_cast<DWORD>(std::size(buf));
+    std::wstring out;
+    if (QueryFullProcessImageNameW(proc, 0, buf, &n)) out.assign(buf, n);
+    CloseHandle(proc);
+    return out;
+}
+
+// 打包应用：AUMID 形如 "<PackageFamilyName>!<AppId>"，家族名是 "<Name>_<PublisherId>"，
+// 而进程映像位于 WindowsApps\<Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>\...
+// （目录名不等于家族名，需要按 Name 前缀与 PublisherId 后缀匹配）。
+static HWND FindWindowForPackagedApp(const std::wstring& aumid) {
+    const size_t bang = aumid.find(L'!');
+    if (bang == std::wstring::npos) return nullptr;
+    const std::wstring family = aumid.substr(0, bang);
+    // 家族名 = <Name>_<PublisherId>（通常只有一个下划线；名字本身也可能含下划线，PublisherId 取最后一段）
+    const size_t us = family.find(L'_');
+    const size_t lastUs = family.rfind(L'_');
+    if (us == std::wstring::npos) return nullptr;
+    std::wstring namePart = L"\\windowsapps\\" + family.substr(0, us) + L"_";
+    std::wstring pubPart = L"_" + family.substr(lastUs + 1);
+    for (auto& ch : namePart) ch = static_cast<wchar_t>(towlower(ch));
+    for (auto& ch : pubPart) ch = static_cast<wchar_t>(towlower(ch));
+    struct Ctx {
+        const std::wstring* namePart = nullptr;
+        const std::wstring* pubPart = nullptr;
+        HWND found = nullptr;
+    } ctx;
+    ctx.namePart = &namePart;
+    ctx.pubPart = &pubPart;
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+            if (!IsWindowVisible(h)) return TRUE;
+            wchar_t title[256]{};
+            if (GetWindowTextW(h, title, 256) <= 0) return TRUE;
+            if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+            if (IsCloakedWindow(h)) return TRUE;
+            std::wstring path = WindowExePath(h);
+            if (path.empty()) return TRUE;
+            for (auto& ch : path) ch = static_cast<wchar_t>(towlower(ch));
+            if (path.find(*c->namePart) == std::wstring::npos) return TRUE;
+            if (path.find(*c->pubPart) == std::wstring::npos) return TRUE;
+            c->found = h;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+void TaskbarMirror::Impl::CloseOnThread(const std::wstring& id) {
+    HWND target = nullptr;
+    if (id.rfind(L"hwnd:", 0) == 0) {
+        target = reinterpret_cast<HWND>(static_cast<uintptr_t>(wcstoull(id.c_str() + 5, nullptr, 16)));
+    } else {
+        // UIA 模式：先取按钮元素自带的窗口句柄；Win11 的 XAML 任务栏按钮通常返回 0，
+        // 再按窗口的 AppUserModelID / 打包应用进程路径反查，最后退回「先激活、再关前台窗口」。
+        for (size_t i = 0; i < elementIds.size() && i < elements.size(); ++i) {
+            if (elementIds[i] != id || !elements[i]) continue;
+            UIA_HWND h = 0;
+            if (SUCCEEDED(elements[i]->get_CurrentNativeWindowHandle(&h))) {
+                target = reinterpret_cast<HWND>(h);
+            }
+            break;
+        }
+        if (!target || !IsWindow(target)) target = FindWindowForAumid(id);
+        if (!target || !IsWindow(target)) target = FindWindowForPackagedApp(id);
+        if (!target || !IsWindow(target)) {
+            const HWND before = GetForegroundWindow();
+            ActivateOnThread(id);
+            Sleep(180);
+            const HWND now = GetForegroundWindow();
+            if (before && IsWindow(before) && IsIconic(before)) {
+                target = before;  // 原本就是该应用在前台，点击按钮把它最小化了
+            } else if (now && now != before) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(now, &pid);
+                if (pid != GetCurrentProcessId()) target = now;
+            }
+        }
+    }
+    if (!target || !IsWindow(target)) {
+        log::Line(L"Mirror: close '%ls' -> window not found", id.c_str());
+        return;
+    }
+    // 有些应用的窗口属于子窗口/隐藏宿主，向上找到顶层窗口再发 WM_CLOSE
+    const HWND top = GetAncestor(target, GA_ROOT);
+    if (top) target = top;
+    const BOOL ok = PostMessageW(target, WM_CLOSE, 0, 0);
+    log::Line(L"Mirror: close '%ls' -> hwnd %p %ls", id.c_str(), static_cast<void*>(target), ok ? L"posted" : L"failed");
+}
+
 LRESULT CALLBACK TaskbarMirror::Impl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Impl* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -532,6 +680,18 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 hasPendingActivate = false;
             }
             ActivateOnThread(id);
+            return 0;
+        }
+        case kMsgClose: {
+            std::wstring id;
+            {
+                std::lock_guard lk(mutex);
+                if (!hasPendingClose) return 0;
+                id = std::move(pendingClose);
+                pendingClose.clear();
+                hasPendingClose = false;
+            }
+            CloseOnThread(id);
             return 0;
         }
         case WM_CLOSE:
@@ -635,6 +795,8 @@ bool TaskbarMirror::Start(HWND notifyWnd, UINT notifyMsg) {
         std::lock_guard lk(impl_->mutex);
         impl_->hasPendingActivate = false;
         impl_->pendingActivate.clear();
+        impl_->hasPendingClose = false;
+        impl_->pendingClose.clear();
     }
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl]() { impl->ThreadMain(); });
@@ -673,6 +835,17 @@ void TaskbarMirror::Activate(const std::wstring& id) {
     }
     const HWND w = impl_->threadWndAtomic.load();
     if (w) PostMessageW(w, kMsgActivate, 0, 0);
+}
+
+void TaskbarMirror::Close(const std::wstring& id) {
+    if (!impl_ || id.empty()) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->pendingClose = id;
+        impl_->hasPendingClose = true;
+    }
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w) PostMessageW(w, kMsgClose, 0, 0);
 }
 
 unsigned long long TaskbarMirror::lastScanMs() const noexcept {

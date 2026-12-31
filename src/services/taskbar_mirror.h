@@ -66,6 +66,8 @@ public:
     void RequestRebuild();
     // 激活某个镜像项（点击 Dock 上的镜像图标后由 UI 线程调用）。
     void Activate(const std::wstring& id);
+    // 关闭某个镜像项对应的窗口（Dock 右键菜单「关闭窗口」）：对其顶层窗口 PostMessage(WM_CLOSE)。
+    void Close(const std::wstring& id);
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。
     unsigned long long lastScanMs() const noexcept;

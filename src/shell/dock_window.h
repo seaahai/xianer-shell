@@ -28,6 +28,14 @@ struct DockRunningItem {
     std::wstring iconSource;  // 图标解析名（shell:AppsFolder\<aumid> 或 exe 路径）
 };
 
+// Dock 上右键点击某一项时交给 App 的上下文信息。
+struct DockContextTarget {
+    bool running = false;
+    std::wstring name;
+    std::wstring id;    // 镜像项 id
+    std::wstring path;  // 固定项启动目标
+};
+
 // 屏幕底部的 Dock：纯 GPU 合成、无重定向位图、不可激活。
 // 背景与每个图标各占一块独立 Surface，只光栅化一次；悬停放大只改视觉的变换矩阵并 Commit，
 // 不重绘、不重排版。图标由后台 STA 线程（常驻任务队列）用 IShellItemImageFactory 提取后回投 UI 线程。
@@ -50,6 +58,12 @@ public:
     void SetRunningItems(std::vector<DockRunningItem> items);
     // 点击镜像项时的回调（App 转发给 TaskbarMirror::Activate）。
     void SetRunningActivateHandler(std::function<void(const std::wstring&)> handler);
+    // 右键某一项时的回调（App 负责弹出菜单并执行动作）。
+    void SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler);
+    // explorer 重启（TaskbarCreated）后重新注册 AppBar 并重新占位。
+    void OnTaskbarCreated();
+    // 当前是否已注册为 AppBar（预留工作区），诊断/测试用。
+    bool appBarActive() const noexcept { return appBarRegistered_; }
     bool visible() const noexcept { return visible_; }
     // 当前显示项数（含镜像项），诊断/测试用。
     size_t itemCount() const noexcept { return items_.size(); }
@@ -87,7 +101,11 @@ private:
     bool RenderItemTile(size_t index);
     void ApplyTransforms();
 
+    int HitTest(int clientX, int clientY) const;
     void UpdateHover(int clientX, int clientY);
+    void RegisterAppBar();
+    void UnregisterAppBar();
+    void UpdateAppBarPos();
     void SetHover(int index);
     void StartAnimation();
     void StopAnimation();
@@ -109,6 +127,11 @@ private:
     std::vector<DockItem> configuredItems_;
     std::vector<DockRunningItem> runningItems_;
     std::function<void(const std::wstring&)> runningActivate_;
+    std::function<void(const DockContextTarget&)> contextMenu_;
+    bool appBarRegistered_ = false;
+    bool autoHidden_ = false;   // 全屏应用出现时临时隐藏
+    bool inAppBarUpdate_ = false;
+    RECT appBarRect_{};
     std::unique_ptr<Renderer> renderer_;
     Surface background_;
     std::vector<Item> items_;

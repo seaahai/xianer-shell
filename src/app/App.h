@@ -50,6 +50,8 @@ private:
     void ShowSettings();
     void ShowLaunchpad();
     void OnMirrorSnapshot();
+    void ShowDockContextMenu(const DockContextTarget& target);
+    void RemovePinnedItem(const DockContextTarget& target);
     void SetDockVisible(bool visible);
     void SetDockItems(std::vector<DockItem> items);
     void AddDockApp();

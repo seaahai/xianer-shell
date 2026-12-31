@@ -39,6 +39,7 @@ constexpr float kIconFill = 0.72f;  // 图标在方块内的占比
 constexpr UINT_PTR kAnimTimerId = 1;
 constexpr UINT kAnimIntervalMs = 16;
 constexpr UINT kMsgIconReady = WM_APP + 100;
+constexpr UINT kMsgAppBar = WM_APP + 101;
 
 // 指数平滑的时间常数（秒）：60fps 下约 4 帧收敛 60%
 constexpr float kSmoothTau = 0.045f;
@@ -75,6 +76,7 @@ DockWindow::~DockWindow() {
     renderer_.reset();
 
     if (hwnd_) {
+        UnregisterAppBar();
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
@@ -229,24 +231,42 @@ void DockWindow::Layout() {
     const float s = DpiScale();
     const UINT winW = static_cast<UINT>(std::lround(LogicalWidth() * s));
     const UINT winH = static_cast<UINT>(std::lround(LogicalHeight() * s));
-
-    RECT wa{};
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    }
     const int margin = static_cast<int>(std::lround(kBottomMargin * s));
-    const int x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
-    const int y = wa.bottom - static_cast<int>(winH) - margin;
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(winW), static_cast<int>(winH), SWP_NOACTIVATE);
 
-    // 背景表面重画后要回到视觉树最底层，否则会盖住保留下来（未重建）的图标表面
-    background_.Destroy();
-    if (background_.Create(*renderer_, winW, winH)) {
-        renderer_->root()->RemoveVisual(background_.visual());
-        renderer_->root()->AddVisual(background_.visual(), FALSE, nullptr);
-        RenderBackground();
+    int x = 0;
+    int y = 0;
+    if (appBarRegistered_ && appBarRect_.right > appBarRect_.left && appBarRect_.bottom > appBarRect_.top) {
+        // AppBar 模式：预留条带就是 appBarRect_（底边 = 预留后的工作区底边），胶囊贴在条带底部上方 margin 处
+        const int stripBottom = appBarRect_.bottom;
+        x = appBarRect_.left + ((appBarRect_.right - appBarRect_.left) - static_cast<int>(winW)) / 2;
+        y = stripBottom - margin - static_cast<int>(winH);
     } else {
-        log::Line(L"Dock: background surface create failed (%ux%u)", winW, winH);
+        RECT wa{};
+        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+            wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
+        x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
+        y = wa.bottom - static_cast<int>(winH) - margin;
+    }
+
+    RECT cur{};
+    const bool samePlace = GetWindowRect(hwnd_, &cur) && cur.left == x && cur.top == y &&
+                           (cur.right - cur.left) == static_cast<int>(winW) &&
+                           (cur.bottom - cur.top) == static_cast<int>(winH);
+    if (!samePlace) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(winW), static_cast<int>(winH), SWP_NOACTIVATE);
+    }
+
+    // 背景只在尺寸变化时重画；重画后要回到视觉树最底层，否则会盖住保留下来（未重建）的图标表面
+    if (!background_.valid() || background_.width() != winW || background_.height() != winH) {
+        background_.Destroy();
+        if (background_.Create(*renderer_, winW, winH)) {
+            renderer_->root()->RemoveVisual(background_.visual());
+            renderer_->root()->AddVisual(background_.visual(), FALSE, nullptr);
+            RenderBackground();
+        } else {
+            log::Line(L"Dock: background surface create failed (%ux%u)", winW, winH);
+        }
     }
 
     const UINT tilePx = static_cast<UINT>(std::lround(kTile * s * kRenderScale));
@@ -263,6 +283,69 @@ void DockWindow::Layout() {
     }
     ApplyTransforms();
     EnsureIconJobs();
+}
+
+void DockWindow::RegisterAppBar() {
+    if (!hwnd_ || appBarRegistered_) return;
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = hwnd_;
+    abd.uCallbackMessage = kMsgAppBar;
+    if (SHAppBarMessage(ABM_NEW, &abd)) {
+        appBarRegistered_ = true;
+        log::Line(L"Dock: appbar registered");
+    } else {
+        log::Line(L"Dock: appbar register failed: %lu", GetLastError());
+    }
+}
+
+void DockWindow::UnregisterAppBar() {
+    if (!appBarRegistered_) return;
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = hwnd_;
+    SHAppBarMessage(ABM_REMOVE, &abd);
+    appBarRegistered_ = false;
+    appBarRect_ = {};
+    log::Line(L"Dock: appbar removed");
+}
+
+void DockWindow::UpdateAppBarPos() {
+    if (!hwnd_ || !appBarRegistered_ || inAppBarUpdate_) return;
+    inAppBarUpdate_ = true;
+
+    const float s = DpiScale();
+    const LONG strip = static_cast<LONG>(std::lround((kBarHeight + kBottomMargin) * s));
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        inAppBarUpdate_ = false;
+        return;
+    }
+
+    APPBARDATA abd{};
+    abd.cbSize = sizeof(abd);
+    abd.hWnd = hwnd_;
+    abd.uEdge = ABE_BOTTOM;
+    abd.rc = {mi.rcMonitor.left, mi.rcMonitor.bottom - strip, mi.rcMonitor.right, mi.rcMonitor.bottom};
+    SHAppBarMessage(ABM_QUERYPOS, &abd);
+    // QUERYPOS 会避开任务栏/其它 appbar；保持自己的条带高度，贴着调整后的底边往上放
+    abd.rc.top = abd.rc.bottom - strip;
+    if (abd.rc.top < mi.rcMonitor.top) abd.rc.top = mi.rcMonitor.top;
+    if (!EqualRect(&abd.rc, &appBarRect_)) {
+        const RECT want = abd.rc;
+        SHAppBarMessage(ABM_SETPOS, &abd);
+        appBarRect_ = abd.rc;
+        inAppBarUpdate_ = false;
+        if (!EqualRect(&want, &appBarRect_)) {
+            // SETPOS 返回的是系统最终采纳的矩形，后续定位以它为准
+        }
+        log::Line(L"Dock: appbar rect %ld,%ld,%ld,%ld", appBarRect_.left, appBarRect_.top, appBarRect_.right,
+                  appBarRect_.bottom);
+        return;
+    }
+    inAppBarUpdate_ = false;
 }
 
 bool DockWindow::RenderBackground() {
@@ -353,27 +436,28 @@ void DockWindow::ApplyTransforms() {
     renderer_->Commit();
 }
 
-void DockWindow::UpdateHover(int clientX, int clientY) {
+int DockWindow::HitTest(int clientX, int clientY) const {
     int idx = -1;
-    if (!items_.empty()) {
-        const float s = DpiScale();
-        const float lx = static_cast<float>(clientX) / s;
-        const float ly = static_cast<float>(clientY) / s;
-        if (ly >= kHeadroom - 8.0f && ly <= LogicalHeight() + 2.0f) {
-            const float reach = kTile * 0.5f + kGap;
-            float best = reach;
-            for (size_t i = 0; i < items_.size(); ++i) {
-                const float cx = items_[i].x + kTile * 0.5f;
-                const float d = std::fabs(lx - cx);
-                if (d < best) {
-                    best = d;
-                    idx = static_cast<int>(i);
-                }
+    if (items_.empty()) return idx;
+    const float s = DpiScale();
+    const float lx = static_cast<float>(clientX) / s;
+    const float ly = static_cast<float>(clientY) / s;
+    if (ly >= kHeadroom - 8.0f && ly <= LogicalHeight() + 2.0f) {
+        const float reach = kTile * 0.5f + kGap;
+        float best = reach;
+        for (size_t i = 0; i < items_.size(); ++i) {
+            const float cx = items_[i].x + kTile * 0.5f;
+            const float d = std::fabs(lx - cx);
+            if (d < best) {
+                best = d;
+                idx = static_cast<int>(i);
             }
         }
     }
-    SetHover(idx);
+    return idx;
 }
+
+void DockWindow::UpdateHover(int clientX, int clientY) { SetHover(HitTest(clientX, clientY)); }
 
 void DockWindow::SetHover(int index) {
     if (index == hovered_) return;
@@ -549,6 +633,10 @@ void DockWindow::OnIconReady(uint64_t token) {
 
 void DockWindow::Show() {
     if (!hwnd_) return;
+    autoHidden_ = false;
+    RegisterAppBar();
+    if (appBarRegistered_) UpdateAppBarPos();
+    Layout();
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     visible_ = true;
 }
@@ -559,6 +647,8 @@ void DockWindow::Hide() {
     if (hovered_ != -1) SetHover(-1);
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
+    autoHidden_ = false;
+    UnregisterAppBar();
 }
 
 void DockWindow::Toggle() {
@@ -604,6 +694,25 @@ void DockWindow::SetRunningItems(std::vector<DockRunningItem> items) {
 
 void DockWindow::SetRunningActivateHandler(std::function<void(const std::wstring&)> handler) {
     runningActivate_ = std::move(handler);
+}
+
+void DockWindow::SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler) {
+    contextMenu_ = std::move(handler);
+}
+
+void DockWindow::OnTaskbarCreated() {
+    if (!hwnd_ || !visible_) return;
+    if (appBarRegistered_) {
+        APPBARDATA abd{};
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = hwnd_;
+        SHAppBarMessage(ABM_REMOVE, &abd);
+        appBarRegistered_ = false;
+    }
+    appBarRect_ = {};
+    RegisterAppBar();
+    if (appBarRegistered_) UpdateAppBarPos();
+    Layout();
 }
 
 LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -657,6 +766,40 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LaunchItem(static_cast<size_t>(hovered_));
             }
             return 0;
+        case WM_RBUTTONUP: {
+            const int idx = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (idx >= 0 && idx < static_cast<int>(items_.size()) && contextMenu_) {
+                const Item& it = items_[static_cast<size_t>(idx)];
+                DockContextTarget t;
+                t.running = it.running;
+                t.name = it.name;
+                t.id = it.id;
+                t.path = it.path;
+                contextMenu_(t);
+            }
+            return 0;
+        }
+        case kMsgAppBar: {
+            const UINT code = static_cast<UINT>(LOWORD(wp));
+            if (code == ABN_POSCHANGED) {
+                UpdateAppBarPos();
+                Layout();
+            } else if (code == ABN_FULLSCREENAPP) {
+                // 全屏应用（视频/游戏）出现时临时藏起 Dock；退出全屏后恢复
+                if (lp) {
+                    if (visible_ && !autoHidden_) {
+                        ShowWindow(hwnd_, SW_HIDE);
+                        autoHidden_ = true;
+                        log::Line(L"Dock: hidden for fullscreen app");
+                    }
+                } else if (autoHidden_) {
+                    autoHidden_ = false;
+                    if (visible_) ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+                    log::Line(L"Dock: restored after fullscreen app");
+                }
+            }
+            return 0;
+        }
         case WM_NCHITTEST: {
             // 只有胶囊区域（以及图标放大后伸出的区域）接收鼠标，其余穿透到桌面
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -672,14 +815,19 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_DPICHANGED:
+            UpdateAppBarPos();
             Layout();
             return 0;
         case WM_DISPLAYCHANGE:
+            UpdateAppBarPos();
             Layout();
             return 0;
         case WM_SETTINGCHANGE:
             if (wp == SPI_SETWORKAREA) {
-                Layout();
+                if (!inAppBarUpdate_) {
+                    UpdateAppBarPos();
+                    Layout();
+                }
                 return 0;
             }
             break;

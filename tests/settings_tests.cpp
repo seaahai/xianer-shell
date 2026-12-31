@@ -10,6 +10,7 @@
 #include "core/json.h"
 #include "services/account.h"
 #include "services/app_index.h"
+#include "services/autostart.h"
 #include "services/online_library.h"
 #include "services/settings.h"
 #include "services/taskbar_mirror.h"
@@ -653,6 +654,41 @@ void TestTaskbarMirrorHelpers() {
     CHECK(!MirrorItemsEqual(a, b));
     CHECK(MirrorItemsEqual(b, {}));
 }
+
+void TestAutoStartHelpers() {
+    using xs::AutoStartCommandLine;
+    using xs::AutoStartMatchesExe;
+    using xs::IsAutoStartEnabled;
+    using xs::SetAutoStartEnabled;
+
+    // 命令行格式与比较
+    CHECK(AutoStartCommandLine(L"C:\\Apps\\Xianer Shell.exe") == L"\"C:\\Apps\\Xianer Shell.exe\"");
+    CHECK(AutoStartCommandLine(L"\"C:\\Apps\\a.exe\"") == L"\"C:\\Apps\\a.exe\"");
+    CHECK(AutoStartCommandLine(L"").empty());
+    CHECK(AutoStartMatchesExe(L"\"C:\\Apps\\Xianer Shell.exe\"", L"C:\\Apps\\Xianer Shell.exe"));
+    CHECK(AutoStartMatchesExe(L"  \"c:\\apps\\xianer shell.EXE\"  ", L"C:\\Apps\\Xianer Shell.exe"));
+    CHECK(AutoStartMatchesExe(L"C:\\Apps\\Xianer.exe --tray", L"C:\\Apps\\Xianer.exe"));
+    CHECK(AutoStartMatchesExe(L"C:\\Apps\\Xianer.exe", L"C:\\Apps\\Xianer.exe"));
+    CHECK(!AutoStartMatchesExe(L"\"C:\\Apps\\Other.exe\"", L"C:\\Apps\\Xianer.exe"));
+    CHECK(!AutoStartMatchesExe(L"", L"C:\\Apps\\Xianer.exe"));
+    CHECK(!AutoStartMatchesExe(L"\"C:\\Apps\\Xianer.exe\"", L""));
+
+    // 注册表往返：用临时值名，测试后清理，不碰真正的自启项
+    const std::wstring valueName = L"XianerShellTest_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring exe = L"C:\\Program Files\\Xianer Shell\\XianerShell.exe";
+    CHECK(SetAutoStartEnabled(false, exe, valueName));
+    CHECK(!IsAutoStartEnabled(L"", valueName));
+    CHECK(!IsAutoStartEnabled(exe, valueName));
+    CHECK(SetAutoStartEnabled(true, exe, valueName));
+    CHECK(IsAutoStartEnabled(exe, valueName));
+    CHECK(IsAutoStartEnabled(L"", valueName));
+    CHECK(!IsAutoStartEnabled(L"D:\\other\\XianerShell.exe", valueName));
+    CHECK(SetAutoStartEnabled(false, exe, valueName));
+    CHECK(!IsAutoStartEnabled(exe, valueName));
+    CHECK(!IsAutoStartEnabled(L"", valueName));
+    CHECK(SetAutoStartEnabled(false, exe, valueName));  // 重复删除是 no-op
+}
+
 }  // namespace
 
 int main() {
@@ -670,6 +706,7 @@ int main() {
     TestAccountHelpers();
     TestAppIndex();
     TestTaskbarMirrorHelpers();
+    TestAutoStartHelpers();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

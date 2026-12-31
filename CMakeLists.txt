@@ -45,6 +45,7 @@ set(XIANER_CORE_SOURCES
   src/platform/paths.cpp
   src/services/account.cpp
   src/services/app_index.cpp
+  src/services/autostart.cpp
   src/services/http.cpp
   src/services/online_library.cpp
   src/services/settings.cpp

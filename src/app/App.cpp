@@ -3,12 +3,15 @@
 #include <windows.h>
 
 #include <objbase.h>
+#include <shellapi.h>
 
+#include <algorithm>
 #include <utility>
 
 #include "platform/file_dialog.h"
 #include "platform/log.h"
 #include "services/account.h"
+#include "services/autostart.h"
 #include "services/taskbar_mirror.h"
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
@@ -25,8 +28,13 @@ constexpr UINT kCmdExit = 1001;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
 constexpr UINT kCmdOpenLaunchpad = 1012;
+constexpr UINT kCmdAutoStart = 1013;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
+constexpr UINT kCmdDockActivate = 1030;
+constexpr UINT kCmdDockClose = 1031;
+constexpr UINT kCmdDockOpen = 1032;
+constexpr UINT kCmdDockUnpin = 1033;
 constexpr UINT_PTR kSaveTimerId = 1;
 constexpr UINT kSaveDelayMs = 300;
 
@@ -71,6 +79,7 @@ int App::Run(int showCmd) {
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
             });
+            dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
             mirror_ = std::make_unique<TaskbarMirror>();
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
         } else {
@@ -193,6 +202,56 @@ void App::OnMirrorSnapshot() {
     dock_->SetRunningItems(std::move(running));
     log::Line(L"Mirror: applied generation %llu (%ls, %zu items)", snap.generation,
               snap.fromUia ? L"UIA" : L"windows", snap.items.size());
+}
+
+void App::ShowDockContextMenu(const DockContextTarget& target) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    if (target.running) {
+        AppendMenuW(menu, MF_STRING, kCmdDockActivate, L"切换到窗口");
+        AppendMenuW(menu, MF_STRING, kCmdDockClose, L"关闭窗口");
+    } else {
+        AppendMenuW(menu, MF_STRING, kCmdDockOpen, L"打开");
+        AppendMenuW(menu, MF_STRING, kCmdDockUnpin, L"从 Dock 移除");
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"设置…");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd_);
+    const int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    log::Line(L"Dock: context menu '%ls' -> cmd %d", target.name.c_str(), cmd);
+    if (cmd == kCmdDockActivate) {
+        if (mirror_) mirror_->Activate(target.id);
+    } else if (cmd == kCmdDockClose) {
+        if (mirror_) mirror_->Close(target.id);
+    } else if (cmd == kCmdDockOpen) {
+        if (!target.path.empty()) ShellExecuteW(nullptr, L"open", target.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (cmd == kCmdDockUnpin) {
+        RemovePinnedItem(target);
+    } else if (cmd == kCmdOpenSettings) {
+        ShowSettings();
+    }
+}
+
+void App::RemovePinnedItem(const DockContextTarget& target) {
+    // 设置里为空时 Dock 用的是内置默认项，移除时要先落成显式列表
+    std::vector<DockItem> items = settingsData_.dockItems.empty() ? DefaultDockItems() : settingsData_.dockItems;
+    const size_t before = items.size();
+    items.erase(std::remove_if(items.begin(), items.end(),
+                               [&target](const DockItem& it) {
+                                   if (!target.path.empty()) return _wcsicmp(it.target.c_str(), target.path.c_str()) == 0;
+                                   return _wcsicmp(it.name.c_str(), target.name.c_str()) == 0;
+                               }),
+                items.end());
+    if (items.size() == before) return;
+    log::Line(L"Dock: unpin '%ls' (%zu -> %zu)", target.name.c_str(), before, items.size());
+    // 列表移空时 Dock 会回退到内置默认项（至少保留「文件资源管理器」），不会出现空 Dock
+    SetDockItems(std::move(items));
 }
 
 void App::SetDockVisible(bool visible) {
@@ -321,6 +380,9 @@ void App::ShowTrayMenu() {
 
     if (dock_) {
         AppendMenuW(menu, MF_STRING, kCmdToggleDock, dock_->visible() ? L"隐藏 Dock" : L"显示 Dock");
+        const std::wstring exe = CurrentExePath();
+        const bool autoStart = IsAutoStartEnabled(exe);
+        AppendMenuW(menu, MF_STRING | (autoStart ? MF_CHECKED : 0), kCmdAutoStart, L"开机自启");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer Shell");
@@ -369,10 +431,11 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == taskbarCreatedMsg_ && taskbarCreatedMsg_ != 0) {
-        // explorer 重启后托盘图标会消失，重新挂上；镜像线程丢弃缓存重建
+        // explorer 重启后托盘图标会消失，重新挂上；镜像线程丢弃缓存重建；AppBar 重新注册
         if (tray_) tray_->Remove();
         EnsureTray();
         if (mirror_) mirror_->RequestRebuild();
+        if (dock_) dock_->OnTaskbarCreated();
         return 0;
     }
     if (msg == kMsgWallpaperDone) {
@@ -408,6 +471,14 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd == kCmdToggleDock) {
                 if (dock_) SetDockVisible(!dock_->visible());
+                return 0;
+            }
+            if (cmd == kCmdAutoStart) {
+                const std::wstring exe = CurrentExePath();
+                const bool want = !IsAutoStartEnabled(exe);
+                const bool ok = SetAutoStartEnabled(want, exe);
+                log::Line(L"AutoStart: %ls -> %ls", want ? L"enable" : L"disable", ok ? L"ok" : L"failed");
+                if (tray_) tray_->Notify(L"羡儿桌面", ok ? (want ? L"已开启开机自启" : L"已关闭开机自启") : L"修改开机自启失败");
                 return 0;
             }
             if (cmd == kCmdPickWallpaper) {
