@@ -8,6 +8,15 @@
       "generator": "Visual Studio 17 2022",
       "architecture": { "value": "x64", "strategy": "set" },
       "binaryDir": "${sourceDir}/build/vs2022-x64"
+    },
+    {
+      "name": "ci-x64",
+      "displayName": "Ninja x64 (CI)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ci-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -22,6 +31,11 @@
       "displayName": "RelWithDebInfo",
       "configurePreset": "vs2022-x64",
       "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "ci-release",
+      "displayName": "Release (Ninja)",
+      "configurePreset": "ci-x64"
     }
   ]
 }

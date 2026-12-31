@@ -14,10 +14,12 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    $exe = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "XianerShell.exe" |
-        Where-Object { $_.FullName -match "\\$Configuration\\" } |
-        Select-Object -First 1
-    if (-not $exe) { throw "未找到 $Configuration\XianerShell.exe，请先运行 scripts\build.ps1" }
+    # 兼容 VS 多配置（build\...\Release\）与 Ninja 单配置（build\ci-x64\）
+    $candidates = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "XianerShell.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch "\\package\\" }
+    $exe = $candidates | Where-Object { $_.FullName -match "\\$Configuration\\" } | Select-Object -First 1
+    if (-not $exe) { $exe = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
+    if (-not $exe) { throw "未找到 XianerShell.exe，请先运行构建脚本（scripts\build.ps1 或 CI）" }
 
     $version = "0.1.0"
     if (Test-Path (Join-Path $root "CMakeLists.txt")) {
