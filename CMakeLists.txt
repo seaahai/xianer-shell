@@ -21,7 +21,7 @@ add_executable(XianerShell WIN32
   res/app.rc
 )
 
-target_include_directories(XianerShell PRIVATE src)
+target_include_directories(XianerShell PRIVATE src res)
 
 target_compile_definitions(XianerShell PRIVATE
   UNICODE
