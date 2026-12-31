@@ -37,3 +37,18 @@ Measured on the first green CI build (run [52970687641](https://github.com/seaah
 | Runtime dependencies | none (user32, shell32 only) |
 
 The exe includes its manifest (PerMonitorV2 DPI, Common Controls v6) and is a single Win32 GUI binary; there is no runtime to install. Working-set numbers for the tray host will be recorded once measured on real hardware.
+
+## M1 first slice — GPU renderer + dock placeholder
+
+Measured on Windows with the CI artifact (`ae381f9`, run 52971960645), 3840×2160 @ 150% scaling, dock 520×88 logical px:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 175,616 bytes (171.5 KB) | ≤ 5 MB |
+| Working set (tray + GPU dock) | 47.3 MB | ≤ 60 MB full, ~40 MB baseline |
+| Private bytes | 55 MB | — |
+| Threads / handles | 21 / ~370 | — |
+| Idle CPU over 10 s | 0.00 s (0%) | ≤ 0.3% |
+| Frames rendered while idle | 0 (paint-driven only, no timer) | 0 |
+
+The dock is a `WS_EX_NOREDIRECTIONBITMAP` top-level window whose content is an `IDXGISwapChain1` (`FLIP_SEQUENTIAL`, `PREMULTIPLIED`) attached to a DirectComposition visual; Direct2D draws into the swap-chain back buffer and `Present(1, 0)` submits one frame per invalidation. No GDI/GDI+ drawing, no screen-grab blur, no polling timer.

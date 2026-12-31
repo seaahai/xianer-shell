@@ -14,3 +14,6 @@ out/
 .ann.json
 .job.log
 .hdr.txt
+.runid
+.artifact.zip
+.commitmsg.tmp

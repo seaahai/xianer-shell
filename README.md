@@ -6,7 +6,9 @@ A lightweight, GPU-composited Windows desktop shell — Dock, Dynamic Island, wi
 
 ## Status
 
-**M0 — skeleton** (in progress). The repository currently builds a single-process Win32 host with single-instance guard, hidden host window, tray icon and an event-driven message loop.
+**M0 done / M1 in progress.** The repository builds a single-process Win32 host with single-instance guard, tray icon, and a GPU-composited dock placeholder: a `WS_EX_NOREDIRECTIONBITMAP` window whose content is a premultiplied `IDXGISwapChain1` attached to a DirectComposition visual, drawn with Direct2D. The dock can be shown/hidden from the tray menu and renders only when invalidated (0% idle CPU).
+
+Measured: `XianerShell.exe` ≈ 172 KB, working set ≈ 47 MB with the dock visible, zero runtime dependencies.
 
 ## Performance targets
 
