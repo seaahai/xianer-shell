@@ -233,9 +233,9 @@ bool Renderer::Render() {
     const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(
         D2D1::RectF(stroke * 0.5f, stroke * 0.5f, w - stroke * 0.5f, h - stroke * 0.5f), radius, radius);
     brush_->SetColor(D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.66f));
-    dc_->FillRoundedRectangle(&body, brush_);
+    dc_->FillRoundedRectangle(&body, brush_.Get());
     brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-    dc_->DrawRoundedRectangle(&body, brush_, stroke);
+    dc_->DrawRoundedRectangle(&body, brush_.Get(), stroke);
 
     // 5 个图标占位块（M2 换成真实图标）
     const int count = 5;
@@ -247,7 +247,7 @@ bool Renderer::Render() {
         const float r = size * 0.28f;
         const D2D1_ROUNDED_RECT tile = D2D1::RoundedRect(D2D1::RectF(x, y, x + size, y + size), r, r);
         brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, i == 0 ? 0.32f : 0.16f));
-        dc_->FillRoundedRectangle(&tile, brush_);
+        dc_->FillRoundedRectangle(&tile, brush_.Get());
     }
 
     const HRESULT hr = dc_->EndDraw();
