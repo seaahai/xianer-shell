@@ -43,6 +43,7 @@ set(XIANER_CORE_SOURCES
   src/core/json.cpp
   src/platform/log.cpp
   src/platform/paths.cpp
+  src/services/online_library.cpp
   src/services/settings.cpp
   src/services/wallpaper.cpp
 )
@@ -52,10 +53,14 @@ add_executable(XianerShell WIN32
   src/app/App.cpp
   src/core/renderer.cpp
   src/core/surface.cpp
+  src/core/text.cpp
   src/platform/file_dialog.cpp
+  src/platform/image_decode.cpp
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
+  src/services/http.cpp
   src/shell/dock_window.cpp
+  src/shell/panel_window.cpp
   ${XIANER_CORE_SOURCES}
   res/app.rc
 )
@@ -76,6 +81,9 @@ target_link_libraries(XianerShell PRIVATE
   dxgi
   d2d1
   dcomp
+  dwrite
+  windowscodecs
+  winhttp
 )
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "XianerShell"

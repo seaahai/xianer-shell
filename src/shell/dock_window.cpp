@@ -424,6 +424,20 @@ void DockWindow::Toggle() {
     }
 }
 
+void DockWindow::SetItems(std::vector<DockItem> items) {
+    if (!hwnd_ || !renderer_) return;
+    // 重新走一遍：停图标线程 → 清旧表面 → 重建列表与布局 → 重新提取图标
+    StopIconLoader();
+    StopAnimation();
+    hovered_ = -1;
+    for (auto& it : items_) it.surface.Destroy();
+    items_.clear();
+    configuredItems_ = std::move(items);
+    BuildItems();
+    Layout();
+    StartIconLoader();
+}
+
 LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     DockWindow* self = nullptr;
     if (msg == WM_NCCREATE) {

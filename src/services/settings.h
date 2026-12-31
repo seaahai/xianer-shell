@@ -27,6 +27,9 @@ struct Settings {
 // 内置默认 Dock 项：只在 settings.json 的 dock.items 为空时使用。
 std::vector<DockItem> DefaultDockItems();
 
+// 从 target 推出显示名："C:\Windows\System32\notepad.exe" → "notepad"；shell:/ms- 目标原样返回。
+std::wstring DockDisplayNameFromTarget(const std::wstring& target);
+
 // 设置存储：%LOCALAPPDATA%\XianerShell\settings.json（UTF-8、无 BOM）。
 // - Load 只读：文件缺失 → 默认值；内容损坏/超限 → 原文件改名为 settings.json.bak 后回退默认值
 // - Save 原子写：同目录临时文件 → FlushFileBuffers → MoveFileEx 替换

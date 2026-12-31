@@ -1,0 +1,100 @@
+#include "services/online_library.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+
+#include "core/json.h"
+#include "core/utf.h"
+
+namespace xs {
+namespace {
+
+constexpr wchar_t kDefaultBase[] = L"https://xianer.vip";
+constexpr wchar_t kEndpoint[] = L"/wp-json/xianer/v1/wallpapers";
+
+std::wstring UrlEncodeAscii(const std::wstring& value) {
+    // sort 等参数都是白名单小写字母，这里只做保守转义
+    std::wstring out;
+    for (const wchar_t c : value) {
+        if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') || c == L'_' ||
+            c == L'-') {
+            out.push_back(c);
+        } else {
+            wchar_t buf[8]{};
+            _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%%%02X", static_cast<unsigned>(c) & 0xFF);
+            out += buf;
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::wstring LibraryBaseUrl() {
+    wchar_t buf[512]{};
+    const DWORD n = GetEnvironmentVariableW(L"XIANER_LIBRARY_BASE", buf, ARRAYSIZE(buf));
+    std::wstring base = (n > 0 && n < ARRAYSIZE(buf)) ? std::wstring(buf, n) : std::wstring(kDefaultBase);
+    while (!base.empty() && base.back() == L'/') base.pop_back();
+    return base;
+}
+
+std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort) {
+    std::wstring url = baseUrl + kEndpoint;
+    wchar_t query[160]{};
+    _snwprintf_s(query, _countof(query), _TRUNCATE, L"?page=%d&per=%d&sort=", page < 1 ? 1 : page, perPage);
+    url += query;
+    url += UrlEncodeAscii(sort);
+    url += L"&orientation=landscape";
+    return url;
+}
+
+bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* error) {
+    std::string parseError;
+    JsonValue root;
+    if (!JsonValue::Parse(json, root, &parseError)) {
+        if (error) *error = L"返回内容不是合法 JSON";
+        return false;
+    }
+    if (!root.is_object()) {
+        if (error) *error = L"返回内容格式不正确";
+        return false;
+    }
+
+    LibraryPage page;
+    if (const JsonValue* v = root.Find("page"); v && v->is_number()) page.page = static_cast<int>(v->as_number());
+    if (const JsonValue* v = root.Find("pages"); v && v->is_number()) page.pages = static_cast<int>(v->as_number());
+    if (const JsonValue* v = root.Find("total"); v && v->is_number()) page.total = static_cast<int>(v->as_number());
+    if (page.page < 1) page.page = 1;
+    if (page.pages < 1) page.pages = 1;
+
+    if (const JsonValue* items = root.Find("items"); items && items->is_array()) {
+        for (const JsonValue& entry : items->items()) {
+            if (!entry.is_object()) continue;
+            const JsonValue* id = entry.Find("id");
+            const JsonValue* full = entry.Find("full");
+            if (!id || !id->is_number() || !full || !full->is_string() || full->as_string().empty()) continue;
+
+            OnlineWallpaper w;
+            w.id = static_cast<long long>(id->as_number());
+            w.fullUrl = WideFromUtf8(full->as_string());
+            if (const JsonValue* title = entry.Find("title"); title && title->is_string()) {
+                w.title = WideFromUtf8(title->as_string());
+            }
+            if (const JsonValue* thumb = entry.Find("thumb"); thumb && thumb->is_string() && !thumb->as_string().empty()) {
+                w.thumbUrl = WideFromUtf8(thumb->as_string());
+            } else {
+                w.thumbUrl = w.fullUrl;
+            }
+            if (const JsonValue* v = entry.Find("width"); v && v->is_number()) w.width = static_cast<int>(v->as_number());
+            if (const JsonValue* v = entry.Find("height"); v && v->is_number()) w.height = static_cast<int>(v->as_number());
+            page.items.push_back(std::move(w));
+        }
+    }
+
+    out = std::move(page);
+    return true;
+}
+
+}  // namespace xs

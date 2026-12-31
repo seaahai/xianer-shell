@@ -15,6 +15,9 @@ enum class WallpaperFit { Fill, Fit, Stretch, Center, Tile };
 WallpaperFit WallpaperFitFromString(const std::wstring& value);
 const wchar_t* WallpaperFitToString(WallpaperFit fit);
 const wchar_t* WallpaperFitLabel(WallpaperFit fit);
+// 固定顺序：Fill, Fit, Stretch, Center, Tile（设置面板与托盘菜单共用）
+int WallpaperFitCount();
+WallpaperFit WallpaperFitAt(int index);
 
 // 扩展名白名单：.jpg .jpeg .png .bmp .gif .tif .tiff
 bool IsSupportedWallpaperFile(const std::wstring& path);

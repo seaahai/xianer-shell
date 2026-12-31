@@ -1,0 +1,1073 @@
+#include "shell/panel_window.h"
+
+#include <windows.h>
+#include <windowsx.h>
+
+#include <d2d1_1helper.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cwchar>
+#include <utility>
+
+#include "core/utf.h"
+#include "platform/log.h"
+#include "platform/paths.h"
+#include "services/http.h"
+
+namespace xs {
+namespace {
+
+constexpr wchar_t kPanelClass[] = L"XianerShell.Panel";
+constexpr float kWidth = 780.0f;
+constexpr float kHeight = 700.0f;
+constexpr int kMaxVisibleDockItems = 5;
+constexpr int kCols = 4;
+constexpr int kRows = 3;
+constexpr int kMaxCards = kCols * kRows;
+constexpr size_t kMaxThumbBitmaps = 36;
+constexpr UINT kMsgWorker = WM_APP + 300;
+
+constexpr size_t kMaxPageBytes = 512 * 1024;
+constexpr size_t kMaxThumbBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxDownloadBytes = 48 * 1024 * 1024;
+
+const wchar_t* const kSortIds[] = {L"yesterday", L"newest", L"favs"};
+const wchar_t* const kSortLabels[] = {L"热门", L"最新", L"收藏"};
+
+D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
+D2D1_COLOR_F White(float a) { return D2D1::ColorF(1.0f, 1.0f, 1.0f, a); }
+
+std::wstring FileNameOf(const std::wstring& path) {
+    const size_t pos = path.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
+std::wstring ThumbCacheDir() {
+    const std::wstring base = paths::AppDataDir();
+    if (base.empty()) return {};
+    const std::wstring cache = base + L"\\cache";
+    const std::wstring dir = cache + L"\\thumbs";
+    CreateDirectoryW(cache.c_str(), nullptr);
+    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return {};
+    return dir;
+}
+
+bool ReadWholeFile(const std::wstring& path, std::string& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) != FALSE && size.QuadPart > 0 &&
+              size.QuadPart <= static_cast<LONGLONG>(kMaxDownloadBytes);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        size_t total = 0;
+        while (total < out.size()) {
+            DWORD got = 0;
+            const DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - total, 1u << 20));
+            if (!ReadFile(h, out.data() + total, want, &got, nullptr) || got == 0) break;
+            total += got;
+        }
+        out.resize(total);
+        ok = total > 0;
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+bool WriteWholeFile(const std::wstring& path, const std::string& bytes) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(h);
+    return ok && written == static_cast<DWORD>(bytes.size());
+}
+
+bool FileNonEmpty(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) && data.nFileSizeHigh == 0 &&
+           data.nFileSizeLow > 0;
+}
+
+std::wstring LowerAscii(std::wstring s) {
+    for (auto& c : s) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return s;
+}
+
+}  // namespace
+
+PanelWindow::PanelWindow(HINSTANCE hinst, Settings* model, PanelActions actions)
+    : hinst_(hinst), model_(model), actions_(std::move(actions)) {}
+
+PanelWindow::~PanelWindow() {
+    StopWorker();
+    ReleaseRenderer();
+    if (hwnd_) {
+        DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    }
+    if (hinst_) UnregisterClassW(kPanelClass, hinst_);
+}
+
+float PanelWindow::DpiScale() const {
+    UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
+    if (dpi == 0) dpi = 96;
+    return static_cast<float>(dpi) / 96.0f;
+}
+
+bool PanelWindow::EnsureWindow() {
+    if (hwnd_) return true;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &PanelWindow::WndProc;
+    wc.hInstance = hinst_;
+    wc.lpszClassName = kPanelClass;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        log::Line(L"Panel: RegisterClassEx failed: %lu", GetLastError());
+        return false;
+    }
+    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    hwnd_ = CreateWindowExW(exStyle, kPanelClass, L"Xianer Panel", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr,
+                            hinst_, this);
+    if (!hwnd_) log::Line(L"Panel: CreateWindowEx failed: %lu", GetLastError());
+    return hwnd_ != nullptr;
+}
+
+bool PanelWindow::EnsureRenderer() {
+    if (renderer_ && surface_.valid()) return true;
+    ReleaseRenderer();
+    auto renderer = std::make_unique<Renderer>();
+    if (!renderer->Init(hwnd_)) {
+        log::Line(L"Panel: renderer init failed");
+        return false;
+    }
+    if (!text_.Init()) {
+        log::Line(L"Panel: DirectWrite init failed");
+        return false;
+    }
+    renderer_ = std::move(renderer);
+    if (!RecreateSurface()) {
+        ReleaseRenderer();
+        return false;
+    }
+    return true;
+}
+
+bool PanelWindow::RecreateSurface() {
+    if (!renderer_ || !hwnd_) return false;
+    surface_.Destroy();
+    const float s = DpiScale();
+    const UINT w = static_cast<UINT>(std::lround(kWidth * s));
+    const UINT h = static_cast<UINT>(std::lround(kHeight * s));
+    if (!surface_.Create(*renderer_, w, h)) {
+        log::Line(L"Panel: surface create failed (%ux%u)", w, h);
+        return false;
+    }
+    return true;
+}
+
+void PanelWindow::ReleaseRenderer() {
+    thumbs_.clear();
+    cardBitmaps_.clear();
+    surface_.Destroy();
+    renderer_.reset();
+}
+
+void PanelWindow::PlaceWindow() {
+    if (!hwnd_) return;
+    const float s = DpiScale();
+    const int w = static_cast<int>(std::lround(kWidth * s));
+    const int h = static_cast<int>(std::lround(kHeight * s));
+    RECT wa{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    const int x = wa.left + ((wa.right - wa.left) - w) / 2;
+    const int y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+}
+
+void PanelWindow::ShowSettings() { ShowView(View::Settings); }
+
+void PanelWindow::ShowLibrary() { ShowView(View::Library); }
+
+void PanelWindow::ShowView(View view) {
+    view_ = view;
+    if (!EnsureWindow()) return;
+    PlaceWindow();
+    if (!EnsureRenderer()) return;
+    if (!visible_) {
+        ShowWindow(hwnd_, SW_SHOW);
+        visible_ = true;
+    }
+    SetForegroundWindow(hwnd_);
+    SetFocus(hwnd_);
+    if (view_ == View::Library) {
+        StartWorker();
+        LoadPage(1);
+    } else {
+        Render();
+    }
+}
+
+void PanelWindow::Refresh() {
+    if (visible_ && renderer_) Render();
+}
+
+void PanelWindow::Hide() {
+    const bool wasVisible = visible_;
+    StopWorker();
+    ReleaseRenderer();
+    if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+    visible_ = false;
+    hovered_ = -1;
+    trackingMouse_ = false;
+    pageLoading_ = false;
+    downloadingIndex_ = -1;
+    downloadingId_ = 0;
+    statusText_.clear();
+    if (wasVisible) {
+        // 面板是临时界面：隐藏时把刚用过的页面还给系统（工作集），常驻内存回到 Dock 基线。
+        // 只影响物理页驻留，提交内存不变；下次打开重新换入，代价远小于常驻占用。
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+        log::Line(L"Panel: hidden");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 绘制基础
+// ---------------------------------------------------------------------------
+
+void PanelWindow::FillRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius,
+                            const D2D1_COLOR_F& color) {
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(dc->CreateSolidColorBrush(color, brush.Put()))) return;
+    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, radius, radius);
+    dc->FillRoundedRectangle(&rr, brush.Get());
+}
+
+void PanelWindow::StrokeRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius,
+                              const D2D1_COLOR_F& color, float width) {
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(dc->CreateSolidColorBrush(color, brush.Put()))) return;
+    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, radius, radius);
+    dc->DrawRoundedRectangle(&rr, brush.Get(), width);
+}
+
+void PanelWindow::Label(ID2D1DeviceContext* dc, const std::wstring& text, const D2D1_RECT_F& rect, float size,
+                        int weight, const D2D1_COLOR_F& color, DWRITE_TEXT_ALIGNMENT align, bool wrap) {
+    IDWriteTextFormat* fmt = text_.Format(size, weight, align, wrap);
+    text_.Draw(dc, text, rect, fmt, color);
+}
+
+int PanelWindow::AddHot(const D2D1_RECT_F& rect, int action, int param, bool enabled) {
+    hots_.push_back(Hot{rect, action, param, enabled});
+    return static_cast<int>(hots_.size()) - 1;
+}
+
+int PanelWindow::HitTest(float lx, float ly, Hot& out) const {
+    for (size_t i = 0; i < hots_.size(); ++i) {
+        const Hot& hot = hots_[i];
+        if (!hot.enabled) continue;
+        if (lx >= hot.rect.left && lx <= hot.rect.right && ly >= hot.rect.top && ly <= hot.rect.bottom) {
+            out = hot;
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+std::vector<DockItem> PanelWindow::ResolvedItems() const {
+    return model_->dockItems.empty() ? DefaultDockItems() : model_->dockItems;
+}
+
+void PanelWindow::Render() {
+    if (!renderer_ || !surface_.valid() || !model_) return;
+    if (!surface_.BeginDraw()) return;
+    ID2D1DeviceContext* dc = surface_.dc();
+    const float s = DpiScale();
+    dc->SetDpi(96.0f * s, 96.0f * s);
+
+    hots_.clear();
+    FillRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 14.0f, Rgba(0.066f, 0.075f, 0.102f, 0.985f));
+    StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 14.0f, White(0.10f), 1.0f);
+
+    if (view_ == View::Settings) {
+        RenderSettings(dc);
+    } else {
+        RenderLibrary(dc);
+    }
+    RenderCloseButton(dc);
+    surface_.EndDraw();
+    renderer_->Commit();  // 新加的视觉与尺寸变化必须提交后才上屏
+}
+
+void PanelWindow::RenderCloseButton(ID2D1DeviceContext* dc) {
+    const D2D1_RECT_F btn = D2D1::RectF(kWidth - 64.0f, 12.0f, kWidth - 28.0f, 48.0f);
+    const int h = AddHot(btn, ActClose, 0, true);
+    FillRound(dc, btn, 8.0f, h == hovered_ ? White(0.14f) : White(0.07f));
+    Label(dc, L"×", btn, 18.0f, 400, White(0.86f), DWRITE_TEXT_ALIGNMENT_CENTER);
+}
+
+void PanelWindow::RenderHeader(ID2D1DeviceContext* dc, const std::wstring& title, const std::wstring& suffix) {
+    if (view_ == View::Library) {
+        const D2D1_RECT_F back = D2D1::RectF(24.0f, 12.0f, 104.0f, 44.0f);
+        const int h = AddHot(back, ActBackSettings, 0, true);
+        FillRound(dc, back, 8.0f, h == hovered_ ? White(0.14f) : White(0.07f));
+        Label(dc, L"← 返回", back, 13.0f, 500, White(0.92f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        Label(dc, title, D2D1::RectF(118.0f, 0.0f, 340.0f, 56.0f), 20.0f, 600, White(0.96f),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        Label(dc, suffix, D2D1::RectF(214.0f, 0.0f, 560.0f, 56.0f), 12.0f, 400, Rgba(0.55f, 0.61f, 0.74f, 1.0f),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+    } else {
+        Label(dc, title, D2D1::RectF(28.0f, 0.0f, 360.0f, 56.0f), 20.0f, 600, White(0.96f),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+}
+
+void PanelWindow::RenderSettings(ID2D1DeviceContext* dc) {
+    RenderHeader(dc, L"设置", L"");
+
+    const D2D1_COLOR_F dim = Rgba(0.56f, 0.62f, 0.74f, 1.0f);
+    const D2D1_COLOR_F text = Rgba(0.92f, 0.94f, 0.98f, 1.0f);
+    const D2D1_COLOR_F muted = Rgba(0.60f, 0.65f, 0.75f, 1.0f);
+    const D2D1_COLOR_F accent = Rgba(0.30f, 0.54f, 0.98f, 1.0f);
+    const D2D1_COLOR_F hoverBg = White(0.13f);
+    const D2D1_COLOR_F idleBg = White(0.07f);
+
+    float y = 72.0f;
+    Label(dc, L"DOCK", D2D1::RectF(28.0f, y, 300.0f, y + 18.0f), 12.0f, 600, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 22.0f;
+
+    // 显示 Dock
+    {
+        const D2D1_RECT_F row = D2D1::RectF(24.0f, y, 756.0f, y + 50.0f);
+        const int h = AddHot(row, ActToggleDock, 0, true);
+        if (h == hovered_) FillRound(dc, row, 10.0f, White(0.05f));
+        Label(dc, L"显示 Dock", D2D1::RectF(40.0f, y, 320.0f, y + 50.0f), 15.0f, 500, text,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const bool on = model_->dockVisible;
+        const D2D1_RECT_F track = D2D1::RectF(706.0f, y + 12.0f, 752.0f, y + 38.0f);
+        FillRound(dc, track, 13.0f, on ? accent : White(0.18f));
+        ComPtr<ID2D1SolidColorBrush> knob;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(White(on ? 1.0f : 0.85f), knob.Put()))) {
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(on ? 739.0f : 719.0f, y + 25.0f), 8.5f, 8.5f), knob.Get());
+        }
+        y += 58.0f;
+    }
+
+    // 固定项
+    const bool usingDefaults = model_->dockItems.empty();
+    const std::vector<DockItem> items = ResolvedItems();
+    Label(dc, L"固定项", D2D1::RectF(28.0f, y, 300.0f, y + 18.0f), 12.0f, 600, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (usingDefaults) {
+        Label(dc, L"当前为内置默认项", D2D1::RectF(400.0f, y, 752.0f, y + 18.0f), 11.0f, 400, muted,
+              DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
+    y += 24.0f;
+    const int visibleCount = std::min<int>(static_cast<int>(items.size()), kMaxVisibleDockItems);
+    for (int i = 0; i < visibleCount; ++i) {
+        const D2D1_RECT_F row = D2D1::RectF(24.0f, y, 756.0f, y + 38.0f);
+        if (i % 2 == 0) FillRound(dc, row, 8.0f, White(0.025f));
+        Label(dc, items[static_cast<size_t>(i)].name, D2D1::RectF(40.0f, y, 280.0f, y + 38.0f), 14.0f, 500, text,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        Label(dc, items[static_cast<size_t>(i)].target, D2D1::RectF(290.0f, y, 656.0f, y + 38.0f), 12.0f, 400, muted,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const D2D1_RECT_F btn = D2D1::RectF(672.0f, y + 4.0f, 740.0f, y + 34.0f);
+        const int h = AddHot(btn, ActRemoveItem, i, true);
+        FillRound(dc, btn, 8.0f, h == hovered_ ? hoverBg : idleBg);
+        Label(dc, L"移除", btn, 13.0f, 500, Rgba(0.95f, 0.78f, 0.78f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        y += 42.0f;
+    }
+    if (static_cast<int>(items.size()) > visibleCount) {
+        wchar_t buf[96]{};
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"另有 %d 项未显示，可在 settings.json 中调整",
+                     static_cast<int>(items.size()) - visibleCount);
+        Label(dc, buf, D2D1::RectF(40.0f, y, 752.0f, y + 20.0f), 11.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 24.0f;
+    }
+    {
+        const D2D1_RECT_F btn = D2D1::RectF(40.0f, y + 2.0f, 190.0f, y + 36.0f);
+        const int h = AddHot(btn, ActAddItem, 0, true);
+        FillRound(dc, btn, 8.0f, h == hovered_ ? hoverBg : idleBg);
+        Label(dc, L"+ 添加应用…", btn, 13.0f, 500, text, DWRITE_TEXT_ALIGNMENT_CENTER);
+        y += 56.0f;
+    }
+
+    // 壁纸
+    Label(dc, L"壁纸", D2D1::RectF(28.0f, y, 300.0f, y + 18.0f), 12.0f, 600, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 24.0f;
+    {
+        const WallpaperSettings& wp = model_->wallpaper;
+        std::wstring cur = L"未设置";
+        if (wp.source == L"local" && !wp.path.empty()) {
+            cur = L"本地 · " + FileNameOf(wp.path);
+        } else if (wp.source == L"online" && !wp.path.empty()) {
+            cur = L"在线 · " + FileNameOf(wp.path);
+        }
+        if (cur != L"未设置") cur += L" · ";
+        if (cur != L"未设置") cur += WallpaperFitLabel(WallpaperFitFromString(wp.fit));
+        Label(dc, L"当前壁纸", D2D1::RectF(28.0f, y, 120.0f, y + 36.0f), 14.0f, 500, text,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        Label(dc, cur, D2D1::RectF(130.0f, y, 752.0f, y + 36.0f), 12.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 44.0f;
+    }
+    {
+        const D2D1_RECT_F b1 = D2D1::RectF(28.0f, y, 188.0f, y + 36.0f);
+        const int h1 = AddHot(b1, ActPickLocal, 0, true);
+        FillRound(dc, b1, 9.0f, h1 == hovered_ ? Rgba(0.36f, 0.60f, 1.0f, 1.0f) : accent);
+        Label(dc, L"选择本地图片…", b1, 13.0f, 500, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const D2D1_RECT_F b2 = D2D1::RectF(200.0f, y, 356.0f, y + 36.0f);
+        const int h2 = AddHot(b2, ActOpenLibrary, 0, true);
+        FillRound(dc, b2, 9.0f, h2 == hovered_ ? hoverBg : idleBg);
+        Label(dc, L"浏览在线壁纸 →", b2, 13.0f, 500, text, DWRITE_TEXT_ALIGNMENT_CENTER);
+        y += 52.0f;
+    }
+    {
+        Label(dc, L"填充方式", D2D1::RectF(28.0f, y, 120.0f, y + 34.0f), 14.0f, 500, text,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const WallpaperFit current = WallpaperFitFromString(model_->wallpaper.fit);
+        for (int i = 0; i < WallpaperFitCount(); ++i) {
+            const float x = 128.0f + static_cast<float>(i) * 84.0f;
+            const D2D1_RECT_F seg = D2D1::RectF(x, y, x + 76.0f, y + 34.0f);
+            const int h = AddHot(seg, ActSetFit, i, true);
+            const WallpaperFit fit = WallpaperFitAt(i);
+            const bool sel = fit == current;
+            FillRound(dc, seg, 8.0f, sel ? accent : (h == hovered_ ? hoverBg : idleBg));
+            Label(dc, WallpaperFitLabel(fit), seg, 13.0f, sel ? 600 : 400, sel ? White(0.98f) : text,
+                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        y += 50.0f;
+    }
+
+    Label(dc, L"设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json", D2D1::RectF(28.0f, kHeight - 40.0f, 752.0f, kHeight - 18.0f),
+          11.0f, 400, Rgba(0.45f, 0.50f, 0.60f, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
+void PanelWindow::RenderLibrary(ID2D1DeviceContext* dc) {
+    RenderHeader(dc, L"在线壁纸", L"· xianer.vip");
+
+    const D2D1_COLOR_F text = Rgba(0.92f, 0.94f, 0.98f, 1.0f);
+    const D2D1_COLOR_F muted = Rgba(0.60f, 0.65f, 0.75f, 1.0f);
+    const D2D1_COLOR_F accent = Rgba(0.30f, 0.54f, 0.98f, 1.0f);
+    const D2D1_COLOR_F hoverBg = White(0.13f);
+    const D2D1_COLOR_F idleBg = White(0.07f);
+
+    // 排序标签
+    for (int i = 0; i < 3; ++i) {
+        const D2D1_RECT_F tab = D2D1::RectF(28.0f + static_cast<float>(i) * 92.0f, 72.0f,
+                                            28.0f + static_cast<float>(i) * 92.0f + 84.0f, 104.0f);
+        const int h = AddHot(tab, ActSetSort, i, true);
+        const bool sel = i == sortIndex_;
+        FillRound(dc, tab, 8.0f, sel ? accent : (h == hovered_ ? hoverBg : idleBg));
+        Label(dc, kSortLabels[i], tab, 13.0f, sel ? 600 : 400, sel ? White(0.98f) : text, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    const float gx = 28.0f;
+    const float gy = 118.0f;
+    const float cw = 170.0f;
+    const float ch = 124.0f;
+    const float gapX = 14.0f;
+    const float gapY = 16.0f;
+    const float imgH = 96.0f;
+
+    if (pageLoading_ && page_.items.empty()) {
+        Label(dc, L"正在加载壁纸…", D2D1::RectF(gx, gy, kWidth - gx, gy + 220.0f), 14.0f, 400, muted,
+              DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (!libraryError_.empty()) {
+        Label(dc, libraryError_, D2D1::RectF(gx, gy + 60.0f, kWidth - gx, gy + 120.0f), 14.0f, 500,
+              Rgba(1.0f, 0.58f, 0.58f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        const D2D1_RECT_F retry =
+            D2D1::RectF(kWidth * 0.5f - 52.0f, gy + 140.0f, kWidth * 0.5f + 52.0f, gy + 174.0f);
+        const int h = AddHot(retry, ActReload, 0, true);
+        FillRound(dc, retry, 8.0f, h == hovered_ ? hoverBg : idleBg);
+        Label(dc, L"重试", retry, 13.0f, 500, text, DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else if (page_.items.empty()) {
+        Label(dc, L"这个分类下暂时没有静态壁纸", D2D1::RectF(gx, gy + 80.0f, kWidth - gx, gy + 140.0f), 14.0f, 400, muted,
+              DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else {
+        const int n = std::min<int>(static_cast<int>(page_.items.size()), kMaxCards);
+        for (int i = 0; i < n; ++i) {
+            const int col = i % kCols;
+            const int row = i / kCols;
+            const float x = gx + static_cast<float>(col) * (cw + gapX);
+            const float y = gy + static_cast<float>(row) * (ch + gapY);
+            const D2D1_RECT_F card = D2D1::RectF(x, y, x + cw, y + ch);
+            const D2D1_RECT_F img = D2D1::RectF(x, y, x + cw, y + imgH);
+            const int h = AddHot(card, ActPickCard, i, !pageLoading_ && downloadingId_ == 0);
+            const bool active = i == downloadingIndex_;
+
+            FillRound(dc, card, 10.0f, active ? White(0.10f) : (h == hovered_ ? White(0.09f) : White(0.05f)));
+            ID2D1Bitmap* bmp = i < static_cast<int>(cardBitmaps_.size()) ? cardBitmaps_[static_cast<size_t>(i)].Get() : nullptr;
+            if (bmp) {
+                const float bw = bmp->GetSize().width;
+                const float bh = bmp->GetSize().height;
+                float srcW = bw;
+                float srcH = bw * imgH / cw;
+                if (srcH > bh) {
+                    srcH = bh;
+                    srcW = bh * cw / imgH;
+                }
+                const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
+                                                     (bh + srcH) * 0.5f);
+                dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+            } else {
+                Label(dc, L"加载中…", img, 11.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            const OnlineWallpaper& w = page_.items[static_cast<size_t>(i)];
+            const std::wstring title = w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title;
+            Label(dc, title, D2D1::RectF(x + 6.0f, y + imgH + 2.0f, x + cw - 6.0f, y + ch - 2.0f), 11.0f, 400, muted,
+                  DWRITE_TEXT_ALIGNMENT_LEADING);
+            if (active || h == hovered_) StrokeRound(dc, card, 10.0f, accent, 1.5f);
+        }
+    }
+
+    // 分页
+    const bool canPrev = page_.page > 1 && !pageLoading_;
+    const bool canNext = page_.page < page_.pages && !pageLoading_;
+    {
+        const D2D1_RECT_F prev = D2D1::RectF(28.0f, 548.0f, 118.0f, 580.0f);
+        const int h = AddHot(prev, ActPrevPage, 0, canPrev);
+        FillRound(dc, prev, 8.0f, (h == hovered_ && canPrev) ? hoverBg : idleBg);
+        Label(dc, L"上一页", prev, 13.0f, 400, canPrev ? text : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        wchar_t buf[96]{};
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"第 %d / %d 页 · 共 %d 张", page_.page, page_.pages, page_.total);
+        Label(dc, buf, D2D1::RectF(140.0f, 548.0f, 640.0f, 580.0f), 12.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const D2D1_RECT_F next = D2D1::RectF(662.0f, 548.0f, 752.0f, 580.0f);
+        const int h2 = AddHot(next, ActNextPage, 0, canNext);
+        FillRound(dc, next, 8.0f, (h2 == hovered_ && canNext) ? hoverBg : idleBg);
+        Label(dc, L"下一页", next, 13.0f, 400, canNext ? text : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    // 状态行
+    {
+        std::wstring st = statusText_;
+        bool err = statusError_;
+        if (st.empty() && pageLoading_) {
+            st = L"正在加载…";
+            err = false;
+        }
+        if (st.empty()) st = L"点击缩略图即可下载原图并设为桌面壁纸";
+        const D2D1_COLOR_F color = statusText_.empty() ? muted : (err ? Rgba(1.0f, 0.62f, 0.62f, 1.0f) : Rgba(0.62f, 0.82f, 0.68f, 1.0f));
+        Label(dc, st, D2D1::RectF(28.0f, 592.0f, 752.0f, 616.0f), 12.0f, 400, color, DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+    Label(dc, L"壁纸来自 xianer.vip，下载后缓存在本机，不会改动原图", D2D1::RectF(28.0f, kHeight - 40.0f, 752.0f, kHeight - 18.0f),
+          11.0f, 400, Rgba(0.45f, 0.50f, 0.60f, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
+// ---------------------------------------------------------------------------
+// 交互
+// ---------------------------------------------------------------------------
+
+void PanelWindow::Execute(int action, int param) {
+    // 命中区在下一次 Render 时会重建，旧的悬停下标不再有效：先清空，
+    // 避免切换视图后同一个下标落到新视图的另一个控件上出现错位高亮。
+    hovered_ = -1;
+    switch (action) {
+        case ActClose:
+            Hide();
+            break;
+        case ActToggleDock:
+            if (actions_.setDockVisible) actions_.setDockVisible(!model_->dockVisible);
+            break;
+        case ActRemoveItem: {
+            std::vector<DockItem> items = ResolvedItems();
+            if (param >= 0 && param < static_cast<int>(items.size())) {
+                items.erase(items.begin() + param);
+                if (actions_.setDockItems) actions_.setDockItems(std::move(items));
+            }
+            break;
+        }
+        case ActAddItem:
+            if (actions_.addDockApp) actions_.addDockApp();
+            break;
+        case ActPickLocal:
+            if (actions_.pickLocalWallpaper) actions_.pickLocalWallpaper();
+            break;
+        case ActSetFit:
+            if (param >= 0 && param < WallpaperFitCount() && actions_.setWallpaperFit) {
+                actions_.setWallpaperFit(WallpaperFitAt(param));
+            }
+            break;
+        case ActOpenLibrary:
+            view_ = View::Library;
+            StartWorker();
+            LoadPage(1);
+            break;
+        case ActBackSettings:
+            view_ = View::Settings;
+            Render();
+            break;
+        case ActSetSort:
+            if (param >= 0 && param < 3 && param != sortIndex_) {
+                sortIndex_ = param;
+                LoadPage(1);
+            }
+            break;
+        case ActPrevPage:
+            if (page_.page > 1 && !pageLoading_) LoadPage(page_.page - 1);
+            break;
+        case ActNextPage:
+            if (page_.page < page_.pages && !pageLoading_) LoadPage(page_.page + 1);
+            break;
+        case ActReload:
+            LoadPage(std::max(1, requestedPage_));
+            break;
+        case ActPickCard:
+            PickCard(param);
+            break;
+        default:
+            break;
+    }
+}
+
+LRESULT CALLBACK PanelWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    PanelWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        self = static_cast<PanelWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<PanelWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    return self ? self->Dispatch(hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case kMsgWorker:
+            OnWorkerResults();
+            return 0;
+        case WM_MOUSEMOVE: {
+            if (!trackingMouse_) {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+                trackingMouse_ = true;
+            }
+            const float s = DpiScale();
+            const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
+            const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
+            Hot hot;
+            const int found = HitTest(lx, ly, hot);
+            if (found != hovered_) {
+                hovered_ = found;
+                Render();
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            trackingMouse_ = false;
+            if (hovered_ != -1) {
+                hovered_ = -1;
+                Render();
+            }
+            return 0;
+        case WM_LBUTTONUP: {
+            const float s = DpiScale();
+            const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
+            const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
+            Hot hot;
+            if (HitTest(lx, ly, hot) >= 0) Execute(hot.action, hot.param);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                if (hovered_ >= 0) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            }
+            break;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                Hide();
+                return 0;
+            }
+            break;
+        case WM_MOUSEACTIVATE:
+            return MA_ACTIVATE;
+        case WM_NCHITTEST: {
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &pt);
+            const float s = DpiScale();
+            const float lx = static_cast<float>(pt.x) / s;
+            const float ly = static_cast<float>(pt.y) / s;
+            if (ly >= 0.0f && ly < 56.0f) {
+                if (lx >= kWidth - 68.0f) return HTCLIENT;                 // 关闭按钮
+                if (view_ == View::Library && lx < 110.0f) return HTCLIENT;  // 返回按钮
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_NCLBUTTONDBLCLK:
+            if (wp == HTCAPTION) return 0;
+            break;
+        case WM_DPICHANGED:
+        case WM_DISPLAYCHANGE:
+            if (visible_ && renderer_) {
+                PlaceWindow();
+                if (RecreateSurface()) Render();
+            }
+            return 0;
+        case WM_CLOSE:
+            Hide();
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------------------
+// 在线壁纸库：数据加载与后台线程
+// ---------------------------------------------------------------------------
+
+void PanelWindow::LoadPage(int page) {
+    if (page < 1) page = 1;
+    requestedPage_ = page;
+    ++pageGen_;
+    pageLoading_ = true;
+    libraryError_.clear();
+    statusText_.clear();
+    statusError_ = false;
+
+    // 丢弃尚未开始的旧缩略图/翻页请求（进行中的下载保留）
+    {
+        std::lock_guard lk(workerMutex_);
+        jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+                                   [](const WorkerJob& j) { return j.kind != JobKind::DownloadFull; }),
+                    jobs_.end());
+    }
+
+    WorkerJob job;
+    job.kind = JobKind::FetchPage;
+    job.gen = pageGen_;
+    job.url = BuildLibraryUrl(LibraryBaseUrl(), page, kMaxCards, kSortIds[sortIndex_]);
+    PushJob(std::move(job));
+    Render();
+}
+
+void PanelWindow::PickCard(int index) {
+    if (pageLoading_ || !libraryError_.empty()) return;
+    if (downloadingId_ != 0) return;
+    if (index < 0 || index >= static_cast<int>(page_.items.size())) return;
+
+    const OnlineWallpaper& w = page_.items[static_cast<size_t>(index)];
+    downloadingIndex_ = index;
+    downloadingId_ = w.id;
+    statusText_ = L"正在下载：" + (w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title);
+    statusError_ = false;
+
+    WorkerJob job;
+    job.kind = JobKind::DownloadFull;
+    job.gen = pageGen_;
+    job.index = index;
+    job.id = w.id;
+    job.title = w.title;
+    job.url = w.fullUrl;
+    PushJob(std::move(job));
+    Render();
+}
+
+void PanelWindow::StartWorker() {
+    if (workerThread_.joinable()) return;
+    {
+        std::lock_guard lk(workerMutex_);
+        workerStop_ = false;
+        jobs_.clear();
+        results_.clear();
+    }
+    workerThread_ = std::thread([this]() { WorkerMain(); });
+}
+
+void PanelWindow::StopWorker() {
+    {
+        std::lock_guard lk(workerMutex_);
+        workerStop_ = true;
+        jobs_.clear();
+    }
+    workerCv_.notify_all();
+    if (workerThread_.joinable()) workerThread_.join();
+    std::lock_guard lk(workerMutex_);
+    results_.clear();
+}
+
+void PanelWindow::PushJob(WorkerJob job) {
+    {
+        std::lock_guard lk(workerMutex_);
+        if (workerStop_) return;
+        jobs_.push_back(std::move(job));
+    }
+    workerCv_.notify_one();
+}
+
+void PanelWindow::WorkerMain() {
+    const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+        WorkerJob job;
+        {
+            std::unique_lock lk(workerMutex_);
+            workerCv_.wait(lk, [this]() { return workerStop_ || !jobs_.empty(); });
+            if (workerStop_) break;
+            job = std::move(jobs_.front());
+            jobs_.pop_front();
+        }
+
+        WorkerResult r;
+        switch (job.kind) {
+            case JobKind::FetchPage:
+                r = FetchPageJob(job);
+                break;
+            case JobKind::FetchThumb:
+                r = FetchThumbJob(job);
+                break;
+            case JobKind::DownloadFull:
+                r = DownloadJob(job);
+                break;
+        }
+        {
+            std::lock_guard lk(workerMutex_);
+            if (workerStop_) break;
+            results_.push_back(std::move(r));
+        }
+        PostMessageW(hwnd_, kMsgWorker, 0, 0);
+    }
+    if (SUCCEEDED(hrCom)) CoUninitialize();
+}
+
+PanelWindow::WorkerResult PanelWindow::FetchPageJob(const WorkerJob& job) const {
+    WorkerResult r;
+    r.kind = job.kind;
+    r.gen = job.gen;
+    const HttpResult http = HttpGet(job.url, kMaxPageBytes);
+    if (!http.ok) {
+        r.error = http.error.empty() ? L"网络请求失败" : http.error;
+        return r;
+    }
+    if (http.status != 200) {
+        r.error = L"服务器返回 HTTP " + std::to_wstring(http.status);
+        return r;
+    }
+    std::wstring perr;
+    if (!ParseLibraryPage(http.body, r.page, &perr)) {
+        r.error = perr.empty() ? L"数据解析失败" : perr;
+        return r;
+    }
+    return r;
+}
+
+PanelWindow::WorkerResult PanelWindow::FetchThumbJob(const WorkerJob& job) const {
+    WorkerResult r;
+    r.kind = job.kind;
+    r.gen = job.gen;
+    r.index = job.index;
+    r.id = job.id;
+
+    const std::wstring file = ThumbCacheDir() + L"\\" + std::to_wstring(job.id) + L".thumb";
+    std::string bytes;
+    if (!ReadWholeFile(file, bytes)) {
+        const HttpResult http = HttpGet(job.url, kMaxThumbBytes);
+        if (!http.ok) {
+            r.error = http.error.empty() ? L"缩略图下载失败" : http.error;
+            return r;
+        }
+        if (http.status != 200) {
+            r.error = L"缩略图 HTTP " + std::to_wstring(http.status);
+            return r;
+        }
+        bytes = http.body;
+        WriteWholeFile(file, bytes);  // 缓存失败不影响本次显示
+    }
+    if (!DecodeImageToBgra(bytes.data(), bytes.size(), r.image)) {
+        r.error = L"缩略图解码失败";
+        return r;
+    }
+    return r;
+}
+
+PanelWindow::WorkerResult PanelWindow::DownloadJob(const WorkerJob& job) const {
+    WorkerResult r;
+    r.kind = job.kind;
+    r.gen = job.gen;
+    r.index = job.index;
+    r.id = job.id;
+    r.title = job.title;
+
+    const std::wstring dir = WallpaperCacheDir();
+    if (dir.empty()) {
+        r.error = L"无法创建壁纸缓存目录";
+        return r;
+    }
+
+    // 扩展名取自原图地址（白名单之外按 .jpg 保存）
+    std::wstring ext = L".jpg";
+    std::wstring pathPart = job.url;
+    const size_t cut = pathPart.find_first_of(L"?#");
+    if (cut != std::wstring::npos) pathPart.resize(cut);
+    const size_t dot = pathPart.find_last_of(L'.');
+    const size_t slash = pathPart.find_last_of(L'/');
+    if (dot != std::wstring::npos && slash != std::wstring::npos && dot > slash) {
+        const std::wstring candidate = LowerAscii(pathPart.substr(dot));
+        if (IsSupportedWallpaperFile(L"x" + candidate)) ext = candidate;
+    }
+    const std::wstring file = dir + L"\\online_" + std::to_wstring(job.id) + ext;
+
+    if (!FileNonEmpty(file)) {
+        const HttpResult http = HttpGet(job.url, kMaxDownloadBytes);
+        if (!http.ok) {
+            r.error = L"下载失败：" + (http.error.empty() ? L"网络错误" : http.error);
+            return r;
+        }
+        if (http.status != 200) {
+            r.error = L"下载失败：HTTP " + std::to_wstring(http.status);
+            return r;
+        }
+        const std::wstring tmp = file + L".part";
+        if (!WriteWholeFile(tmp, http.body)) {
+            r.error = L"无法写入缓存文件";
+            return r;
+        }
+        if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp.c_str());
+            r.error = L"无法保存缓存文件";
+            return r;
+        }
+        log::Line(L"Library: downloaded wallpaper %lld (%zu bytes) -> '%ls'", job.id, http.body.size(), file.c_str());
+    }
+    r.path = file;
+    return r;
+}
+
+ComPtr<ID2D1Bitmap> PanelWindow::CreateBitmapFromDecoded(const DecodedImage& image) {
+    ComPtr<ID2D1Bitmap> bmp;
+    if (!renderer_ || image.empty()) return bmp;
+    const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    const HRESULT hr = renderer_->dc()->CreateBitmap(D2D1::SizeU(image.width, image.height), image.bgra.data(),
+                                                     image.width * 4, &props, bmp.Put());
+    if (FAILED(hr)) {
+        log::Line(L"Library: CreateBitmap failed (0x%08X)", static_cast<unsigned>(hr));
+        bmp.Reset();
+    }
+    return bmp;
+}
+
+void PanelWindow::InsertThumb(long long id, ComPtr<ID2D1Bitmap> bitmap) {
+    if (!bitmap) return;
+    ThumbEntry entry;
+    entry.bitmap = std::move(bitmap);
+    entry.lastUse = ++useClock_;
+    thumbs_[id] = std::move(entry);
+    while (thumbs_.size() > kMaxThumbBitmaps) {
+        auto oldest = thumbs_.begin();
+        for (auto it = thumbs_.begin(); it != thumbs_.end(); ++it) {
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        }
+        thumbs_.erase(oldest);
+    }
+}
+
+void PanelWindow::OnWorkerResults() {
+    if (!renderer_) return;
+    std::deque<WorkerResult> batch;
+    {
+        std::lock_guard lk(workerMutex_);
+        batch.swap(results_);
+    }
+    if (batch.empty()) return;
+
+    bool needRender = false;
+    for (WorkerResult& r : batch) {
+        switch (r.kind) {
+            case JobKind::FetchPage: {
+                if (r.gen != pageGen_) continue;  // 过期响应
+                pageLoading_ = false;
+                needRender = true;
+                if (!r.error.empty()) {
+                    libraryError_ = r.error;
+                    page_ = LibraryPage{};
+                    cardBitmaps_.clear();
+                    continue;
+                }
+                libraryError_.clear();
+                page_ = std::move(r.page);
+                const size_t n = std::min<size_t>(page_.items.size(), kMaxCards);
+                cardBitmaps_.clear();
+                cardBitmaps_.resize(n);
+                downloadingIndex_ = -1;
+                // 命中内存 LRU 的直接用，其余排队拉缩略图（先查磁盘缓存）
+                for (size_t i = 0; i < n; ++i) {
+                    const long long id = page_.items[i].id;
+                    auto it = thumbs_.find(id);
+                    if (it != thumbs_.end()) {
+                        it->second.lastUse = ++useClock_;
+                        cardBitmaps_[i] = it->second.bitmap;
+                    } else {
+                        WorkerJob job;
+                        job.kind = JobKind::FetchThumb;
+                        job.gen = pageGen_;
+                        job.index = static_cast<int>(i);
+                        job.id = id;
+                        job.url = page_.items[i].thumbUrl;
+                        PushJob(std::move(job));
+                    }
+                }
+                break;
+            }
+            case JobKind::FetchThumb: {
+                if (!r.image.empty()) {
+                    ComPtr<ID2D1Bitmap> bmp = CreateBitmapFromDecoded(r.image);
+                    if (bmp) InsertThumb(r.id, bmp);
+                    if (r.gen == pageGen_ && r.index >= 0 && r.index < static_cast<int>(page_.items.size()) &&
+                        page_.items[static_cast<size_t>(r.index)].id == r.id) {
+                        if (r.index < static_cast<int>(cardBitmaps_.size())) cardBitmaps_[static_cast<size_t>(r.index)] = bmp;
+                        needRender = true;
+                    }
+                } else if (r.gen == pageGen_ && r.index >= 0 &&
+                           r.index < static_cast<int>(page_.items.size()) &&
+                           page_.items[static_cast<size_t>(r.index)].id == r.id) {
+                    needRender = true;  // 失败也重绘一次（卡片保持占位）
+                }
+                break;
+            }
+            case JobKind::DownloadFull: {
+                if (r.id != downloadingId_) continue;  // 已被新的请求取代
+                downloadingIndex_ = -1;
+                downloadingId_ = 0;
+                needRender = true;
+                if (r.error.empty()) {
+                    statusError_ = false;
+                    statusText_ = L"正在设置壁纸：" + (r.title.empty() ? FileNameOf(r.path) : r.title);
+                    if (actions_.applyOnlineWallpaper) actions_.applyOnlineWallpaper(r.path, r.title);
+                } else {
+                    statusError_ = true;
+                    statusText_ = r.error;
+                }
+                break;
+            }
+        }
+    }
+    if (needRender) Render();
+}
+
+}  // namespace xs

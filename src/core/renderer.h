@@ -11,9 +11,15 @@
 
 namespace xs {
 
-// GPU 合成引擎：D3D11 设备 + Direct2D 设备上下文 + DirectComposition 根视觉。
-// 只负责设备、资源和视觉树基础设施；具体每个 Surface 的绘制在 core/surface.h。
-// 约定：只能在 UI 线程调用。
+// 渲染基础设施分两层：
+//   GpuCore（进程内唯一，首次用到时在 UI 线程惰性创建）—— D3D11 设备、DXGI 工厂、
+//   Direct2D 设备与 DirectComposition 设备。它们创建开销最大（驱动分配、着色器缓存、
+//   额外的驱动线程），所以 Dock 与面板共用同一份，避免第二个设备把常驻内存抬高。
+//   Renderer（每个顶层窗口一个）—— 绑定到该窗口的 DirectComposition 目标/根视觉与
+//   自己的 ID2D1DeviceContext。窗口关闭即整体释放，不保留任何 GPU 资源。
+//
+// 约定：全部在 UI 线程调用。一个 IDCompositionDevice 可以承载多个窗口目标，
+// Commit 提交的是整个设备上挂起的变化，对其它窗口无副作用。
 class Renderer {
 public:
     Renderer() = default;
@@ -22,11 +28,10 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
+    // 把本渲染器绑定到 hwnd：建目标、建根视觉并立即提交。
     bool Init(HWND hwnd);
 
-    ID3D11Device* d3d() const noexcept { return d3d_.Get(); }
     ID2D1DeviceContext* dc() const noexcept { return dc_.Get(); }
-    IDCompositionDevice* dcomp() const noexcept { return dcomp_.Get(); }
     IDCompositionVisual* root() const noexcept { return root_.Get(); }
 
     // 创建预乘 alpha 的 composition swap chain 与对应视觉（已挂到 root 的最上层，需调用方 Commit）。
@@ -37,21 +42,10 @@ public:
     bool Commit();
 
 private:
-    bool CreateDevice();
-    bool CreateComposition(HWND hwnd);
+    struct Core;
 
-    HWND hwnd_ = nullptr;
-
-    ComPtr<ID3D11Device> d3d_;
-    ComPtr<ID3D11DeviceContext> d3dCtx_;
-    ComPtr<IDXGIDevice> dxgiDevice_;
-    ComPtr<IDXGIFactory2> factory_;
-
-    ComPtr<ID2D1Factory1> d2dFactory_;
-    ComPtr<ID2D1Device> d2dDevice_;
+    Core* core_ = nullptr;
     ComPtr<ID2D1DeviceContext> dc_;
-
-    ComPtr<IDCompositionDevice> dcomp_;
     ComPtr<IDCompositionTarget> target_;
     ComPtr<IDCompositionVisual> root_;
 };

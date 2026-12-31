@@ -12,10 +12,10 @@
 - [x] Compositor-only hover magnification (transform animation, timer stops when settled)
 - [x] App icon extraction on a worker thread (`IShellItemImageFactory`) and click-to-launch
 - [x] Settings store: JSON, atomic replace, corrupt-file backup, debounced save (dock visibility/pins + wallpaper fields)
-- [ ] Settings panel and DirectWrite text rendering (toggles, Dock item management, wallpaper picker)
+- [x] Settings panel and DirectWrite text rendering (toggles, Dock item management, wallpaper picker)
 - [ ] Generic icon/thumbnail atlas cache
 - [x] Static wallpaper: local file to desktop via `IDesktopWallpaper`, tray picker and fit presets, applied on a worker thread
-- [ ] Online library backed by xianer.vip REST API, thumbnail cache
+- [x] Online library backed by xianer.vip REST API, thumbnail cache (`/wp-json/xianer/v1/wallpapers`, disk + LRU thumbnails, original download)
 
 ## M2 — Account + Dock + taskbar mirroring
 

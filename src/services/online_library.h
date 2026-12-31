@@ -1,0 +1,33 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace xs {
+
+struct OnlineWallpaper {
+    long long id = 0;
+    std::wstring title;
+    std::wstring thumbUrl;
+    std::wstring fullUrl;
+    int width = 0;
+    int height = 0;
+};
+
+struct LibraryPage {
+    int page = 0;
+    int pages = 0;
+    int total = 0;
+    std::vector<OnlineWallpaper> items;
+};
+
+// 壁纸库基地址：默认 https://xianer.vip；环境变量 XIANER_LIBRARY_BASE 可改写（本地联调/测试用）。
+std::wstring LibraryBaseUrl();
+
+// GET <base>/wp-json/xianer/v1/wallpapers?page=&per=&sort=&orientation=landscape
+std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort);
+
+// 解析上面接口的 JSON：{ page, pages, total, items: [{ id, title, thumb, full, width, height }] }
+bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* error = nullptr);
+
+}  // namespace xs

@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "platform/tray.h"
 #include "services/settings.h"
@@ -12,7 +13,9 @@
 
 namespace xs {
 
-// 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，持有设置存储与壁纸后台线程。
+class PanelWindow;
+
+// 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，持有设置存储、壁纸后台线程与面板窗口。
 class App {
 public:
     explicit App(HINSTANCE hinst);
@@ -31,6 +34,7 @@ private:
     void EnsureTray();
     void ShowTrayMenu();
     void InitSettings();
+    void InitPanel();
     void MarkSettingsDirty();
     void FlushSettings();
     void ApplyStartupWallpaper();
@@ -38,6 +42,13 @@ private:
     void SetWallpaperFit(WallpaperFit fit);
     void ApplyWallpaperRequest(const std::wstring& path, const std::wstring& source, WallpaperFit fit);
     void OnWallpaperDone();
+    void ApplyOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title);
+
+    // 面板动作（面板只读模型，所有修改回到这里）
+    void ShowSettings();
+    void SetDockVisible(bool visible);
+    void SetDockItems(std::vector<DockItem> items);
+    void AddDockApp();
     void Shutdown();
 
     HINSTANCE hinst_ = nullptr;
@@ -48,6 +59,7 @@ private:
     Settings settingsData_;
     UINT_PTR saveTimer_ = 0;
     std::unique_ptr<DockWindow> dock_;
+    std::unique_ptr<PanelWindow> panel_;
     UINT taskbarCreatedMsg_ = 0;
 
     WallpaperWorker wallpaperWorker_;

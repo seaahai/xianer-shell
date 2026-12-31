@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "services/online_library.h"
 #include "services/settings.h"
 #include "services/wallpaper.h"
 
@@ -417,6 +418,42 @@ void TestWallpaperHelpers() {
     CHECK(!xs::IsSupportedWallpaperFile(L""));
 }
 
+void TestOnlineLibraryHelpers() {
+    const std::wstring url = xs::BuildLibraryUrl(L"https://xianer.vip", 2, 12, L"newest");
+    CHECK(url == L"https://xianer.vip/wp-json/xianer/v1/wallpapers?page=2&per=12&sort=newest&orientation=landscape");
+
+    xs::LibraryPage page;
+    std::wstring err;
+    const char* good = R"({"page":2,"pages":5,"total":55,"items":[
+        {"id":101,"title":"雪山 日出","thumb":"https://xianer.vip/t1.jpg","full":"https://xianer.vip/f1.jpg","width":3840,"height":2160},
+        {"id":102,"title":"","thumb":"","full":"https://xianer.vip/f2.png"},
+        {"id":103,"full":"https://xianer.vip/f3.jpg"},
+        {"title":"没有 id","full":"https://xianer.vip/f4.jpg"},
+        {"id":104,"full":""},
+        "junk"
+    ]})";
+    CHECK(xs::ParseLibraryPage(good, page, &err));
+    CHECK(page.page == 2 && page.pages == 5 && page.total == 55);
+    CHECK(page.items.size() == 3);
+    if (page.items.size() == 3) {
+        CHECK(page.items[0].id == 101 && page.items[0].title == L"雪山 日出");
+        CHECK(page.items[0].width == 3840 && page.items[0].height == 2160);
+        CHECK(page.items[0].thumbUrl == L"https://xianer.vip/t1.jpg");
+        CHECK(page.items[0].fullUrl == L"https://xianer.vip/f1.jpg");
+        // 缺 thumb 时退回原图
+        CHECK(page.items[1].id == 102 && page.items[1].thumbUrl == L"https://xianer.vip/f2.png");
+        // 缺 title 时保持空串，由界面显示 #id
+        CHECK(page.items[2].id == 103 && page.items[2].title.empty());
+    }
+
+    xs::LibraryPage keep;
+    err.clear();
+    CHECK(!xs::ParseLibraryPage("not json", keep, &err) && !err.empty());
+    CHECK(!xs::ParseLibraryPage("[]", keep, &err));
+    CHECK(xs::ParseLibraryPage("{\"items\":[]}", page, &err));
+    CHECK(page.page == 1 && page.pages == 1 && page.items.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -430,6 +467,7 @@ int main() {
     TestStoreCorrupt();
     TestStoreOversize();
     TestWallpaperHelpers();
+    TestOnlineLibraryHelpers();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

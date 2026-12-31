@@ -53,6 +53,13 @@ const wchar_t* WallpaperFitToString(WallpaperFit fit) { return InfoFor(fit).id; 
 
 const wchar_t* WallpaperFitLabel(WallpaperFit fit) { return InfoFor(fit).label; }
 
+int WallpaperFitCount() { return static_cast<int>(sizeof(kFits) / sizeof(kFits[0])); }
+
+WallpaperFit WallpaperFitAt(int index) {
+    if (index < 0 || index >= WallpaperFitCount()) return WallpaperFit::Fill;
+    return kFits[index].fit;
+}
+
 bool IsSupportedWallpaperFile(const std::wstring& path) {
     const size_t dot = path.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;

@@ -22,30 +22,32 @@ Single process `XianerShell.exe`:
 
 | Thread | Responsibility |
 |---|---|
-| UI thread | Window messages, DirectComposition tree updates, input, frame scheduling |
+| UI thread | Window messages, DirectComposition tree updates, input, DirectWrite drawing, frame scheduling |
+| Panel worker (MTA, per open panel) | Wallpaper library HTTP, thumbnail decode (WIC), original download |
 | UIA thread (STA) | Taskbar / shell automation, diff-based, cancellable and restartable on explorer restart |
 | Worker pool | Icon extraction, HTTP, thumbnail decoding, disk cache |
 | Audio thread | WASAPI loopback capture, FFT → spectrum ring buffer |
-| Wallpaper thread | Static wallpaper decode / dynamic wallpaper playback (Media Foundation) |
+| Wallpaper thread | Static wallpaper apply via `IDesktopWallpaper`; dynamic wallpaper playback (Media Foundation) |
 
 Rules: only the UI thread touches windows and visuals. Results from other threads arrive as queued messages carrying immutable snapshots.
 
 ## Rendering pipeline (from M1)
 
 ```
-D3D11 device (per adapter, WARP fallback)
-  └─ D2D1 device context (per-thread, cached)
-       ├─ rounded rect / text (DirectWrite, cached layouts) / bitmap atlases
-       └─ DXGI swap chain or DComp surface
-DirectComposition visual tree
-  ├─ Dock visual (one per monitor)
-  ├─ Island visual
-  ├─ Widget visuals
-  └─ Panel visuals (launchpad, settings, wallpaper library — created on open, released on close)
+Shared GpuCore (one per process, created lazily on the UI thread)
+  ├─ D3D11 device + immediate context (WARP fallback)
+  ├─ DXGI factory
+  ├─ D2D1 device ── per-window ID2D1DeviceContext (Renderer)
+  └─ DirectComposition device ── one target/root visual per window (Renderer)
+       ├─ Dock window: glass bar surface + one surface per icon tile
+       ├─ Island / widget visuals (later)
+       └─ Panel visual tree (settings + wallpaper browser, created on open, released on close)
 ```
 
+- **One GPU device, many windows.** The expensive part of a shell's graphics stack is the device (driver allocations, shader/pipeline caches, internal driver threads), not the surfaces. `core/renderer.h` therefore splits the stack in two: a process-wide `GpuCore` (D3D11 + DXGI + D2D device + DComp device) created on first use and shared, and a per-window `Renderer` that only owns a D2D device context, a composition target and a root visual. Opening the settings panel used to cost a second D3D11 device (~16 MB private, +18 threads); with the shared core it costs one device context (~1.5 MB, no new threads). The dock keeps its renderer for its whole lifetime; the panel creates and drops its renderer on every open/close.
 - Each surface is a DComp visual with its own transform/opacity; hover grow, fades and slides are `SetTransform`/`SetOffset`/`SetScale`/`SetOpacity` + a single `Commit`. The dock follows this today: glass bar = one surface, each icon tile = one surface rasterized once, hover magnification = `SetTransform` only.
-- Text and icons are cached as atlases; no per-frame glyph layout. App icons are extracted with `IShellItemImageFactory` on a worker STA thread and uploaded to a D2D bitmap on the UI thread via a posted message.
+- Text: DirectWrite through `core/text`, one cached `IDWriteTextFormat` per (size, weight, alignment, wrapping) combination — no per-frame layout objects, single-line labels truncated with an ellipsis. Panels are redrawn only on input, data arrival or resize; nothing redraws while idle.
+- App icons are extracted with `IShellItemImageFactory` on a worker STA thread and uploaded to a D2D bitmap on the UI thread via a posted message.
 - Glass: Win11 uses DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`); Win10 uses a translucent solid tint. No screen-grab blur.
 - Frame loop: a timer-driven scheduler (`SetTimer` ~16 ms) that only runs while an animation or a live widget (e.g. spectrum) is active and kills itself when settled. It moves transforms, never re-rasterizes.
 
@@ -60,6 +62,13 @@ DirectComposition visual tree
 - I/O runs on the UI thread only because the file is ~150 bytes: load happens once at startup, saves are coalesced by a single 300 ms one-shot timer and flushed on exit. Nothing on a hot path touches the disk.
 - `XianerSettingsTests` (CTest, run in CI after the build) covers JSON accept/reject cases, sanitising, round-trip, atomic replace, missing file and corrupt-file recovery.
 
+### Settings panel
+
+- `src/shell/panel_window.{h,cpp}`: one borderless `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW` window, 780×700 logical px, centred on the work area and scaled by `GetDpiForWindow`. The window and class exist for the life of the process; the renderer, swap chain and bitmaps only exist while the panel is open. The title strip is `HTCAPTION` (drag by empty space), Esc or × hides it.
+- One pass per frame: draw every control into the composition swap chain and record its hit rectangle in `hots_`; `WM_MOUSEMOVE` only triggers a redraw when the hovered index changes; `WM_LBUTTONUP` looks the point up in `hots_` and dispatches `Execute(action, param)`. There is no child-window tree and no layout engine — a 30-line hit table replaces both.
+- Views: **Settings** (Dock toggle, pinned items with a per-row remove button, "+ 添加应用…" through `IFileOpenDialog`, local wallpaper picker, "浏览在线壁纸 →", five fit presets, current wallpaper summary) and **Library** (sort tabs, 4×3 card grid, paging, status line, retry on error). Every action goes back to `App` through `PanelActions` callbacks, and `App` mutates the model, persists it and calls `Refresh()` — the panel never owns state that outlives it.
+- Hiding drops the D2D context, swap chain, thumbnails and worker thread, and calls `SetProcessWorkingSetSize(-1, -1)` once so the pages the panel touched are handed back to the OS. Committed memory stays (≈ +1.5 MB after a Settings visit, ≈ +10 MB after a Library visit, bounded — repeated open/close cycles are flat).
+
 ### Account
 
 - Device-code flow: client requests a code, opens the system browser at `xianer.vip` authorization page, polls the token endpoint. No embedded browser runtime.
@@ -69,8 +78,10 @@ DirectComposition visual tree
 
 ### Wallpaper
 
-- Static: `services/wallpaper` runs `IDesktopWallpaper` (`SetPosition` + `SetWallpaper(nullptr, path)`) on a single background worker thread; the UI thread only posts the latest request (older pending ones are dropped). The tray menu offers "选择本地壁纸…" (system `IFileOpenDialog`) and a five-way fit submenu (fill / fit / stretch / center / tile); the applied `{ source, path, fit }` is written back to settings through the debounced store, and tray notifications report success or the failure reason. On startup a saved local wallpaper is re-applied in the background only when the OS reports a different current wallpaper.
-- Online library: paginated REST from xianer.vip (`/wp-json/xianer/v1/wallpapers`, added in the site theme); thumbnails decoded on the worker pool into a bounded LRU bitmap cache (GPU textures, released on memory pressure), originals downloaded to `%LOCALAPPDATA%\XianerShell\cache\wallpapers` before being applied.
+- Static: `services/wallpaper` runs `IDesktopWallpaper` (`SetPosition` + `SetWallpaper(nullptr, path)`) on a single background worker thread; the UI thread only posts the latest request (older pending ones are dropped). The panel and the tray menu both offer "选择本地壁纸…" / "选择本地图片…" (system `IFileOpenDialog`) and a five-way fit selector (fill / fit / stretch / center / tile); the applied `{ source, path, fit }` is written back to settings through the debounced store, and tray notifications report success or the failure reason. On startup a saved local wallpaper is re-applied in the background only when the OS reports a different current wallpaper.
+- Online library: `services/online_library` owns the API contract — `GET /wp-json/xianer/v1/wallpapers?page=&per=12&sort=yesterday|newest|favs&orientation=landscape` returning `{ page, per, pages, total, items: [{ id, title, thumb, full, width, height }] }` (static images only, 360 px thumbnails, absolute URLs). The server side lives in the xianer.vip theme (`wp-content/themes/xianer/inc/wall-api.php`, wired from `functions.php`): a public REST route that reuses the site's existing attachment index (`xianer_filtered_attachment_ids(..., true, 'static')` + `xianer_get_attachment_posts`) so the app and the website always show the same catalogue. `XIANER_LIBRARY_BASE` overrides the host for tests against a local mock server.
+- Panel worker: one MTA thread per open panel (HTTP through WinHTTP with system proxy and redirects, image decode through WIC) consuming a small job queue — `FetchPage`, `FetchThumb`, `DownloadFull` — and posting results back as a single `WM_APP` message. Every job carries a page/sort generation; late replies from an abandoned page or sort are discarded. Changing page or sort drops queued thumbnail jobs; an in-flight original download keeps running.
+- Caches: thumbnails live on disk at `%LOCALAPPDATA%\XianerShell\cache\thumbs\<id>.thumb` and in a 36-entry `ID2D1Bitmap` LRU (a page is 12 cards, so paging back and forth re-downloads nothing); originals go to `%LOCALAPPDATA%\XianerShell\cache\wallpapers\online_<id>.<ext>` (written as `.part`, then `MoveFileEx`), and picking a cached wallpaper skips the network entirely. A download's result is applied by the same `WallpaperWorker` and recorded in settings as `source = "online"`.
 - Dynamic wallpaper is a post-v0.1 item; when added it decodes through Media Foundation into a D3D11 texture rendered behind desktop icons — no bundled player binary.
 
 ### Taskbar mirroring (UIA)
@@ -104,12 +115,12 @@ The expensive part in naive shells is polling UI Automation on the UI thread eve
 
 ```
 src/app        lifecycle, single instance, message loop, command routing
-src/platform   Win32 wrappers: log, tray, DPI, DWM backdrop, WinEvent hook, registry
-src/core       D3D11/D2D device, DComp tree, text/icon atlases, animation scheduler
-src/shell      dock, island, launchpad
+src/platform   Win32 wrappers: log, paths, tray, file dialog, image decode, shell icons, shell icon extractor
+src/core       shared GPU device + per-window renderer, DirectWrite text cache, JSON DOM, UTF-8 helpers
+src/shell      Dock, settings panel and wallpaper browser
 src/widgets    clock, system monitor, spectrum
 src/audio      WASAPI loopback, FFT
-src/services   http, wallpaper, account, settings, icon cache, taskbar mirror
+src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror
 res            manifest, icon, version info
 ```
 

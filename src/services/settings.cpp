@@ -32,21 +32,6 @@ std::wstring Bounded(std::wstring w) {
     return w;
 }
 
-// 从 "C:\Windows\System32\notepad.exe" 推出 "notepad"；shell:/ms- 目标原样返回
-std::wstring DeriveName(const std::wstring& target) {
-    if (target.rfind(L"shell:", 0) == 0 || target.rfind(L"ms-", 0) == 0) return Bounded(target);
-    size_t end = target.size();
-    while (end > 0 && (target[end - 1] == L'\\' || target[end - 1] == L'/')) --end;
-    const size_t sep = target.find_last_of(L"\\/", end > 0 ? end - 1 : 0);
-    const size_t begin = sep == std::wstring::npos ? 0 : sep + 1;
-    std::wstring base = target.substr(begin, end - begin);
-    // 只去掉像扩展名的短后缀，避免把 "Microsoft.WindowsCalculator_...!App" 截成 "Microsoft"
-    const size_t dot = base.find_last_of(L'.');
-    if (dot != std::wstring::npos && dot > 0 && base.size() - dot <= 10) base.resize(dot);
-    if (base.empty()) base = target;
-    return Bounded(std::move(base));
-}
-
 bool ReadAllBytes(const std::wstring& path, std::string& out) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -76,6 +61,21 @@ bool ReadAllBytes(const std::wstring& path, std::string& out) {
 }
 
 }  // namespace
+
+// 从 "C:\Windows\System32\notepad.exe" 推出 "notepad"；shell:/ms- 目标原样返回
+std::wstring DockDisplayNameFromTarget(const std::wstring& target) {
+    if (target.rfind(L"shell:", 0) == 0 || target.rfind(L"ms-", 0) == 0) return Bounded(target);
+    size_t end = target.size();
+    while (end > 0 && (target[end - 1] == L'\\' || target[end - 1] == L'/')) --end;
+    const size_t sep = target.find_last_of(L"\\/", end > 0 ? end - 1 : 0);
+    const size_t begin = sep == std::wstring::npos ? 0 : sep + 1;
+    std::wstring base = target.substr(begin, end - begin);
+    // 只去掉像扩展名的短后缀，避免把 "Microsoft.WindowsCalculator_...!App" 截成 "Microsoft"
+    const size_t dot = base.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0 && base.size() - dot <= 10) base.resize(dot);
+    if (base.empty()) base = target;
+    return Bounded(std::move(base));
+}
 
 std::vector<DockItem> DefaultDockItems() {
     return {
@@ -147,7 +147,7 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
                 if (const JsonValue* name = entry.Find("name"); name && name->is_string()) {
                     item.name = Bounded(WideFromUtf8(name->as_string()));
                 }
-                if (item.name.empty()) item.name = DeriveName(item.target);
+                if (item.name.empty()) item.name = DockDisplayNameFromTarget(item.target);
                 s.dockItems.push_back(std::move(item));
             }
         }

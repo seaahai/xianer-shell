@@ -4,8 +4,11 @@
 
 #include <objbase.h>
 
+#include <utility>
+
 #include "platform/file_dialog.h"
 #include "platform/log.h"
+#include "shell/panel_window.h"
 
 namespace xs {
 namespace {
@@ -14,8 +17,9 @@ constexpr wchar_t kWindowClass[] = L"XianerShell.Host";
 constexpr wchar_t kMutexName[] = L"Local\\XianerShell.SingleInstance.v1";
 constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kMsgWallpaperDone = WM_APP + 2;
-constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdExit = 1001;
+constexpr UINT kCmdToggleDock = 1002;
+constexpr UINT kCmdOpenSettings = 1011;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
 constexpr UINT_PTR kSaveTimerId = 1;
@@ -62,6 +66,7 @@ int App::Run(int showCmd) {
             log::Line(L"Dock window unavailable; continuing with tray only.");
             dock_.reset();
         }
+        InitPanel();
         ApplyStartupWallpaper();
 
         MSG msg{};
@@ -130,6 +135,66 @@ void App::FlushSettings() {
     log::Line(L"Settings: save failed");
 }
 
+void App::InitPanel() {
+    PanelActions actions;
+    actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
+    actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
+    actions.addDockApp = [this]() { AddDockApp(); };
+    actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };
+    actions.pickLocalWallpaper = [this]() { PickLocalWallpaper(); };
+    actions.applyOnlineWallpaper = [this](const std::wstring& path, const std::wstring& title) {
+        ApplyOnlineWallpaper(path, title);
+    };
+    panel_ = std::make_unique<PanelWindow>(hinst_, &settingsData_, std::move(actions));
+}
+
+void App::ShowSettings() {
+    if (panel_) panel_->ShowSettings();
+}
+
+void App::SetDockVisible(bool visible) {
+    if (dock_) {
+        if (visible) {
+            dock_->Show();
+        } else {
+            dock_->Hide();
+        }
+        settingsData_.dockVisible = dock_->visible();
+    } else {
+        settingsData_.dockVisible = visible;
+    }
+    MarkSettingsDirty();
+    if (panel_) panel_->Refresh();
+}
+
+void App::SetDockItems(std::vector<DockItem> items) {
+    settingsData_.dockItems = std::move(items);
+    MarkSettingsDirty();
+    if (dock_) dock_->SetItems(settingsData_.dockItems);
+    if (panel_) panel_->Refresh();
+}
+
+void App::AddDockApp() {
+    const auto picked = PickAppFile(hwnd_);
+    if (!picked) return;
+    std::vector<DockItem> items = settingsData_.dockItems.empty() ? DefaultDockItems() : settingsData_.dockItems;
+    if (items.size() >= 64) {
+        if (tray_) tray_->Notify(L"羡儿桌面", L"Dock 固定项已达上限（64 个）");
+        return;
+    }
+    DockItem item;
+    item.target = *picked;
+    item.name = DockDisplayNameFromTarget(*picked);
+    items.push_back(std::move(item));
+    log::Line(L"Dock: add pinned item '%ls'", picked->c_str());
+    SetDockItems(std::move(items));
+}
+
+void App::ApplyOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title) {
+    (void)title;
+    ApplyWallpaperRequest(cachePath, L"online", WallpaperFitFromString(settingsData_.wallpaper.fit));
+}
+
 void App::ApplyStartupWallpaper() {
     const WallpaperSettings& wp = settingsData_.wallpaper;
     if ((wp.source != L"local" && wp.source != L"online") || wp.path.empty()) return;
@@ -157,12 +222,14 @@ void App::OnWallpaperDone() {
     if (!result->ok) {
         log::Line(L"Wallpaper: apply failed: %ls", result->message.c_str());
         if (tray_) tray_->Notify(L"羡儿桌面", result->message.c_str());
+        if (panel_) panel_->Refresh();
         return;
     }
     settingsData_.wallpaper.source = applyingSource_;
     settingsData_.wallpaper.path = result->path;
     settingsData_.wallpaper.fit = WallpaperFitToString(applyingFit_);
     MarkSettingsDirty();
+    if (panel_) panel_->Refresh();
     if (tray_) tray_->Notify(L"羡儿桌面", L"壁纸已更新");
 }
 
@@ -176,6 +243,7 @@ void App::PickLocalWallpaper() {
 void App::SetWallpaperFit(WallpaperFit fit) {
     settingsData_.wallpaper.fit = WallpaperFitToString(fit);
     MarkSettingsDirty();
+    if (panel_) panel_->Refresh();
     const WallpaperSettings& wp = settingsData_.wallpaper;
     if (wp.path.empty() || !IsSupportedWallpaperFile(wp.path)) return;
     // 已经由系统应用的壁纸也可以只改位置：重新走一次完整流程，同时覆盖「文件被删」的情况
@@ -186,6 +254,8 @@ void App::ShowTrayMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
+    AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开设置…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdPickWallpaper, L"选择本地壁纸…");
     HMENU fitMenu = CreatePopupMenu();
     const WallpaperFit currentFit = WallpaperFitFromString(settingsData_.wallpaper.fit);
@@ -212,6 +282,7 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
+    panel_.reset();
     wallpaperWorker_.Stop();
     FlushSettings();
     settings_.reset();
@@ -256,7 +327,7 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
                 ShowTrayMenu();
             } else if (lp == WM_LBUTTONUP) {
-                log::Line(L"Tray left click (settings panel lands in M1).");
+                ShowSettings();
             }
             return 0;
         case WM_COMMAND: {
@@ -265,12 +336,12 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 DestroyWindow(hwnd);
                 return 0;
             }
+            if (cmd == kCmdOpenSettings) {
+                ShowSettings();
+                return 0;
+            }
             if (cmd == kCmdToggleDock) {
-                if (dock_) {
-                    dock_->Toggle();
-                    settingsData_.dockVisible = dock_->visible();
-                    MarkSettingsDirty();
-                }
+                if (dock_) SetDockVisible(!dock_->visible());
                 return 0;
             }
             if (cmd == kCmdPickWallpaper) {

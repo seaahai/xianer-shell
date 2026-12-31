@@ -32,6 +32,7 @@ public:
     void Show();
     void Hide();
     void Toggle();
+    void SetItems(std::vector<DockItem> items);
     bool visible() const noexcept { return visible_; }
 
 private:

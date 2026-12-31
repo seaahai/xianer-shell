@@ -99,3 +99,30 @@ Measured on the development machine (3840×2160 @ 150% scaling, 5 default dock i
 The exe grew from 188 KB to 390 KB. The new code is only ~15 KB of it: the rest is the static CRT's locale-independent decimal conversion (`std::from_chars` / `std::to_chars` for `double`), which is table-heavy and lands in `.text`/`.rdata`. That is a deliberate trade for correct number handling in a single self-contained binary with no third-party JSON library; the binary is still under 8% of the 5 MB budget. If the budget ever gets tight, settings-only integers plus a hand-rolled decimal path would recover most of it.
 
 Settings I/O stays off every hot path: one ~150-byte read at startup, and writes are coalesced by a single one-shot timer (300 ms) and flushed synchronously on exit. Startup, idle CPU and memory numbers are unchanged within measurement noise (working set +0.1 MB for the parsed settings and JSON code pages touched once).
+
+## M1 fourth slice — panel, DirectWrite, online wallpaper library
+
+Measured on the development machine (3840×2160 @ 150% scaling, 5 default dock items, panel 780×700 logical = 1170×1050 px), local Release build, end-to-end test driving the real window with a local mock of the wallpaper API:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 506,880 bytes (495 KB) | ≤ 5 MB |
+| Package zip | 240,700 bytes (235 KB) | ≤ 3 MB |
+| Working set, dock + settings (baseline) | 55.3 MB | ≤ 60 MB full, ~40 MB baseline |
+| Working set, + settings panel open | 61.3 MB (+6.0) | — |
+| Working set, + wallpaper browser with 12 thumbnails | 67.9 MB (+12.6) | — |
+| Working set after the panel closes | 2.9 MB (trimmed, see below) | — |
+| Private bytes, baseline → after first library visit | 59.8 → 71.0 MB (bounded) | — |
+| Threads, baseline / panel open / library open | 25 / 25 / 27 | — |
+| Idle CPU over 10 s, baseline | 0.000 s (0%) | ≤ 0.3% |
+| Idle CPU over 6 s, settings panel open (static) | 0.000 s (0%) | 0 |
+| Cold start to dock visible | ~320 ms (polling from Python) | ≤ 300 ms |
+
+Two findings drove the final shape of this slice:
+
+1. **A second `ID3D11Device` is not cheap.** The first working panel created its own `Renderer` with a fresh D3D11 device + D2D device on every open. That showed up as +10.4 MB working set / +16.5 MB private while open, **+18 threads** (driver worker threads), and — because the driver and heap high-water marks are not returned when the device is destroyed — the memory stayed behind after the panel closed. Moving the device into a process-wide `GpuCore` shared by the dock and the panel (each window keeps only its own D2D context, composition target and root visual) cut the panel's marginal cost to +1.5 MB private and +0 threads; the panel can then be created on open and destroyed on close as designed. Repeated open/close cycles are flat (no growth over 5 cycles).
+2. **Temporary UI should hand its pages back.** After browsing, the panel's GPU bitmaps and WIC/WinHTTP working set sit in the process. Hiding the panel calls `SetProcessWorkingSetSize(-1, -1)`, which trims the *working set* only: private bytes stay (59.8 → 62 after a settings visit, → 71 after a library visit, and do not grow with further visits), and the next open faults pages back in on demand. The dock, which draws from swap-chain textures already in GPU memory, is unaffected (verified by screenshot before/after a trim).
+
+The exe grew from 390 KB to 495 KB: DirectWrite, WinHTTP, WIC (`windowscodecs`), the panel UI and the API client. No CRT growth; the JSON code is unchanged. Cold start is unchanged because none of this is touched until the panel is opened.
+
+What the end-to-end test verifies on the real binary (mock HTTP server on `127.0.0.1`, `XIANER_LIBRARY_BASE` override): panel appears at 1170×1050 and renders both views; the first request is `page=1&per=12&sort=yesterday&orientation=landscape`; twelve thumbnails are fetched and written to the disk cache; clicking a card downloads the original to `cache\wallpapers\online_1001.jpg`, sets it as the desktop wallpaper and persists `source = "online"`; switching sort issues a new request and re-uses the in-memory LRU for shared ids (no duplicate thumbnail downloads); toggling the dock and removing a pinned item persist immediately and resize the dock (564 → 462 px for 4 items @150%); closing hides the panel; the process exits 0 with the settings file intact. The settings unit test (`XianerSettingsTests`, run by CTest in CI) stays green.
