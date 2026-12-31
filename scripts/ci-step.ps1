@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   CI 单步执行：跑 cmake 并把输出记到 build\ci-<step>.log；失败时把日志尾部写成 GitHub 注解。

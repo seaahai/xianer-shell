@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   安装本地编译 XianerShell 所需的工具链：VS 2022 Build Tools
