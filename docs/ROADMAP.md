@@ -23,21 +23,26 @@
 - [x] Dock: pinned apps, hover magnification on compositor, persistent token-based icon loader
 - [x] Dock: running apps via taskbar mirroring, separator, de-duplication against pinned apps, click activates the real taskbar button
 - [x] Taskbar mirroring on a dedicated STA thread with debounced WinEvent triggers, diff snapshots, UIA timeouts/budget, TaskbarCreated rebuild, EnumWindows fallback when the taskbar is hidden
-- [ ] AppBar support (reserve work area so maximized windows stop above the dock)
-- [ ] Tray area, clock, right-click context menus on dock items
+- [x] AppBar support (reserve work area so maximized windows stop above the dock; steps aside for full-screen apps; unregisters when hidden)
+- [x] Right-click context menus on dock items (open / remove pinned; switch to / close the running window) and a tray menu (launchpad, settings, wallpaper, dock/island visibility, auto-start, quit)
+- [ ] Notification-area (system tray) mirroring — the clock lives in the dynamic island instead of cloning the taskbar tray; tray-button mirroring is not implemented
 
 ## M3 — Launchpad + dynamic island
 
 - [x] Native launchpad grid with live search, keyboard/wheel paging, click/Enter launch
 - [ ] Launchpad: disk-cached icon atlas across runs; compositor paging transition
-- [ ] Dynamic island: sliver / capsule / expanded shapes, media info via SMTC
+- [x] Dynamic island: sliver (168×36) / capsule (360×56) / expanded (440×172) shapes, hover and click transitions, rounded hit test
+- [x] Media info via SMTC (`GlobalSystemMediaTransportControlsSessionManager`): title/artist, playing state, previous / play-pause / next commands
 
-## M4 — Widgets + audio spectrum
+## M4 — Widgets + audio spectrum (rendered inside the dynamic island)
 
-- [ ] Clock, system monitor (CPU / RAM / disk / network), spectrum
-- [ ] Event-driven WASAPI loopback and FFT; silent = no redraw
+- [x] Clock (sliver + capsule + expanded), date line
+- [x] System monitor: CPU % (`GetSystemTimes`), memory % (`GlobalMemoryStatusEx`), network ↓↑ rate (`GetIfTable2`) — disk sampling not included
+- [x] Event-driven WASAPI loopback and FFT (1024-point, 20 log-spaced bands 50 Hz–12 kHz, 33 ms publish throttle)
+- [x] Spectrum bars in the expanded island; silent decay then idle = no redraws / no notifications
 
 ## M5 — Polish and v0.1 release
 
-- [ ] Multi-monitor, per-monitor DPI edge cases, auto-start, installer-less zip
-- [ ] Performance record on reference hardware, README benchmarks, release workflow
+- [x] Auto-start (HKCU `Run` value `XianerShell`, toggle in the tray menu)
+- [ ] Multi-monitor and per-monitor DPI edge cases (the island and dock currently target the primary monitor)
+- [ ] Performance record on reference hardware, README benchmarks, release workflow (installer-less zip is produced by `scripts/package.ps1`)

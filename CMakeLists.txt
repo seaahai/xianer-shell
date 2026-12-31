@@ -24,6 +24,7 @@ function(xianer_configure_target target)
     WIN32_LEAN_AND_MEAN
     _WIN32_WINNT=0x0A00
     WINVER=0x0A00
+    NTDDI_VERSION=0x0A000000
     APP_VERSION="${PROJECT_VERSION}"
     APP_VERSION_W=L"${PROJECT_VERSION}"
   )
@@ -47,8 +48,11 @@ set(XIANER_CORE_SOURCES
   src/services/app_index.cpp
   src/services/autostart.cpp
   src/services/http.cpp
+  src/services/media_session.cpp
   src/services/online_library.cpp
   src/services/settings.cpp
+  src/services/spectrum.cpp
+  src/services/sysmonitor.cpp
   src/services/taskbar_mirror.cpp
   src/services/wallpaper.cpp
 )
@@ -64,6 +68,7 @@ add_executable(XianerShell WIN32
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
   src/shell/dock_window.cpp
+  src/shell/island_window.cpp
   src/shell/launchpad_window.cpp
   src/shell/panel_window.cpp
   ${XIANER_CORE_SOURCES}
@@ -91,6 +96,8 @@ target_link_libraries(XianerShell PRIVATE
   winhttp
   oleaut32
   dwmapi
+  windowsapp
+  iphlpapi
 )
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "XianerShell"
@@ -103,6 +110,6 @@ if(XIANER_BUILD_TESTS)
     ${XIANER_CORE_SOURCES}
   )
   xianer_configure_target(XianerSettingsTests)
-  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi windowsapp iphlpapi)
   add_test(NAME settings COMMAND XianerSettingsTests)
 endif()

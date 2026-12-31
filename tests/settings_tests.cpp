@@ -1,6 +1,8 @@
 // 设置存储与 JSON 的单元测试：不依赖测试框架，失败时返回非零退出码。
 #include <windows.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -11,10 +13,14 @@
 #include "services/account.h"
 #include "services/app_index.h"
 #include "services/autostart.h"
+#include "services/media_session.h"
 #include "services/online_library.h"
 #include "services/settings.h"
+#include "services/spectrum.h"
+#include "services/sysmonitor.h"
 #include "services/taskbar_mirror.h"
 #include "services/wallpaper.h"
+#include "shell/island_window.h"
 
 namespace {
 
@@ -689,6 +695,180 @@ void TestAutoStartHelpers() {
     CHECK(SetAutoStartEnabled(false, exe, valueName));  // 重复删除是 no-op
 }
 
+void TestMediaTruncate() {
+    using xs::MediaTruncate;
+    CHECK(MediaTruncate(L"", 5).empty());
+    CHECK(MediaTruncate(L"abc", 5) == L"abc");
+    CHECK(MediaTruncate(L"abcde", 5) == L"abcde");
+    CHECK(MediaTruncate(L"abcdef", 5) == L"abcd…");
+    CHECK(MediaTruncate(L"abcdef", 2) == L"ab");
+    CHECK(MediaTruncate(L"abcdef", 1) == L"a");
+    CHECK(MediaTruncate(L"abcdef", 0).empty());
+}
+
+void TestSpectrum() {
+    using xs::kSpectrumBands;
+    using xs::kSpectrumFftSize;
+    using xs::SpectrumComputeBands;
+    using xs::SpectrumFft;
+
+    // FFT 脉冲与单频旋转因子
+    {
+        float re[4] = {1, 0, 0, 0};
+        float im[4] = {0, 0, 0, 0};
+        SpectrumFft(re, im, 4);
+        for (int i = 0; i < 4; ++i) CHECK(std::fabs(re[i] - 1.0f) < 1e-5f && std::fabs(im[i]) < 1e-5f);
+        float re2[4] = {0, 1, 0, 0};
+        float im2[4] = {0, 0, 0, 0};
+        SpectrumFft(re2, im2, 4);
+        CHECK(std::fabs(re2[0] - 1.0f) < 1e-5f && std::fabs(im2[0]) < 1e-5f);
+        CHECK(std::fabs(re2[1]) < 1e-5f && std::fabs(im2[1] + 1.0f) < 1e-5f);
+        CHECK(std::fabs(re2[2] + 1.0f) < 1e-5f && std::fabs(im2[2]) < 1e-5f);
+        CHECK(std::fabs(re2[3]) < 1e-5f && std::fabs(im2[3] - 1.0f) < 1e-5f);
+    }
+
+    const float sr = 48000.0f;
+    const int n = kSpectrumFftSize;
+    std::vector<float> sig(static_cast<size_t>(n));
+    float bands[kSpectrumBands];
+
+    // 静音 → 全 0
+    std::fill(sig.begin(), sig.end(), 0.0f);
+    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(bands[b] == 0.0f);
+
+    // 1 kHz 正弦（幅度 0.5）：能量应落在 1 kHz 所在频带，且明显高于其它频带
+    for (int i = 0; i < n; ++i) {
+        sig[static_cast<size_t>(i)] = 0.5f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / sr);
+    }
+    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
+    int peakBand = 0;
+    for (int b = 1; b < kSpectrumBands; ++b) {
+        if (bands[b] > bands[peakBand]) peakBand = b;
+    }
+    const float ratio = xs::kSpectrumMaxHz / xs::kSpectrumMinHz;
+    const float fPeak = xs::kSpectrumMinHz * std::pow(ratio, (static_cast<float>(peakBand) + 0.5f) / kSpectrumBands);
+    CHECK(fPeak > 700.0f && fPeak < 1500.0f);
+    CHECK(bands[peakBand] > 0.7f);
+    int loud = 0;
+    for (int b = 0; b < kSpectrumBands; ++b) {
+        if (bands[b] > 0.5f) ++loud;
+    }
+    CHECK(loud >= 1 && loud <= 6);  // 频谱泄漏限制在相邻几个频带
+    CHECK(bands[0] < 0.3f && bands[kSpectrumBands - 1] < 0.3f);
+
+    // 4 kHz 正弦的峰值频带应高于 1 kHz 的峰值频带
+    for (int i = 0; i < n; ++i) {
+        sig[static_cast<size_t>(i)] = 0.5f * std::sin(2.0f * 3.14159265f * 4000.0f * static_cast<float>(i) / sr);
+    }
+    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
+    int peak4k = 0;
+    for (int b = 1; b < kSpectrumBands; ++b) {
+        if (bands[b] > bands[peak4k]) peak4k = b;
+    }
+    CHECK(peak4k > peakBand);
+    CHECK(bands[peak4k] > 0.7f);
+
+    // 极小幅度（-80 dB）→ 全部归零附近
+    for (int i = 0; i < n; ++i) {
+        sig[static_cast<size_t>(i)] = 0.0001f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / sr);
+    }
+    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
+    bool quiet = true;
+    for (int b = 0; b < kSpectrumBands; ++b) {
+        if (bands[b] > 0.35f) quiet = false;
+    }
+    CHECK(quiet);
+
+    // 非法输入不崩溃、输出清零
+    float out[kSpectrumBands] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    SpectrumComputeBands(nullptr, n, sr, out, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] == 0.0f);
+    SpectrumComputeBands(sig.data(), 0, sr, out, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] == 0.0f);
+}
+
+void TestSysMonitor() {
+    using xs::FormatNetRate;
+    using xs::SystemMonitor;
+    CHECK(FormatNetRate(0.0) == L"0 B/s");
+    CHECK(FormatNetRate(-5.0) == L"0 B/s");
+    CHECK(FormatNetRate(512.0) == L"512 B/s");
+    CHECK(FormatNetRate(1023.0) == L"1023 B/s");
+    CHECK(FormatNetRate(1024.0) == L"1.0 KB/s");
+    CHECK(FormatNetRate(1536.0) == L"1.5 KB/s");
+    CHECK(FormatNetRate(150.0 * 1024.0) == L"150 KB/s");
+    CHECK(FormatNetRate(1024.0 * 1024.0 * 2.0) == L"2.0 MB/s");
+    CHECK(FormatNetRate(1024.0 * 1024.0 * 1024.0 * 1.5) == L"1.5 GB/s");
+
+    SystemMonitor mon;
+    const auto a = mon.Sample();
+    CHECK(a.memTotalMB > 0);
+    CHECK(a.memPercent >= 0.0f && a.memPercent <= 100.0f);
+    CHECK(a.cpuPercent >= 0.0f && a.cpuPercent <= 100.0f);
+    CHECK(a.memUsedMB <= a.memTotalMB);
+    ::Sleep(30);
+    const auto b = mon.Sample();
+    CHECK(b.memTotalMB == a.memTotalMB);
+    CHECK(b.cpuPercent >= 0.0f && b.cpuPercent <= 100.0f);
+    CHECK(b.netRecvBytesPerSec >= 0.0 && b.netSendBytesPerSec >= 0.0);
+}
+
+void TestIslandFormat() {
+    using xs::IslandFormatClock;
+    using xs::IslandFormatDate;
+    using xs::IslandFormatStatsLine;
+    using xs::SystemStats;
+
+    SYSTEMTIME st{};
+    st.wYear = 2026;
+    st.wMonth = 12;
+    st.wDay = 31;
+    st.wHour = 23;
+    st.wMinute = 41;
+    st.wSecond = 7;
+    st.wDayOfWeek = 4;  // 2026-12-31 是周四
+    CHECK(IslandFormatClock(st) == L"23:41");
+    CHECK(IslandFormatClock(SYSTEMTIME{}) == L"00:00");
+    CHECK(IslandFormatDate(st) == L"12月31日 周四");
+    st.wMonth = 1;
+    st.wDay = 4;
+    st.wDayOfWeek = 0;
+    CHECK(IslandFormatDate(st) == L"1月4日 周日");
+    st.wDayOfWeek = 6;
+    CHECK(IslandFormatDate(st) == L"1月4日 周六");
+    st.wDayOfWeek = 99;  // 越界回退到周日，不越界访问
+    CHECK(IslandFormatDate(st) == L"1月4日 周日");
+
+    SystemStats stats;
+    stats.cpuPercent = 12.4f;
+    stats.memPercent = 63.6f;
+    CHECK(IslandFormatStatsLine(stats) == L"CPU 12%  内存 64%");
+    stats.cpuPercent = 0.0f;
+    stats.memPercent = 100.0f;
+    CHECK(IslandFormatStatsLine(stats) == L"CPU 0%  内存 100%");
+}
+
+void TestSettingsIslandRoundTrip() {
+    Settings s;
+    CHECK(s.islandVisible);
+    s.islandVisible = false;
+    const std::string json = SettingsStore::ToJson(s);
+    CHECK(json.find("\"island\"") != std::string::npos);
+    Settings back;
+    std::string err;
+    CHECK(SettingsStore::FromJson(json, back, &err));
+    CHECK(!back.islandVisible);
+    // 旧文件没有 island 字段时默认显示
+    Settings old;
+    CHECK(SettingsStore::FromJson("{\"version\":1,\"dock\":{\"visible\":true,\"items\":[]}}", old, &err));
+    CHECK(old.islandVisible);
+    // 类型不符时保留默认
+    Settings bad;
+    CHECK(SettingsStore::FromJson("{\"island\":{\"visible\":\"no\"}}", bad, &err));
+    CHECK(bad.islandVisible);
+}
+
 }  // namespace
 
 int main() {
@@ -707,6 +887,11 @@ int main() {
     TestAppIndex();
     TestTaskbarMirrorHelpers();
     TestAutoStartHelpers();
+    TestMediaTruncate();
+    TestSpectrum();
+    TestSysMonitor();
+    TestIslandFormat();
+    TestSettingsIslandRoundTrip();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

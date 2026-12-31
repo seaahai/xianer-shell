@@ -28,7 +28,8 @@ Single process `XianerShell.exe`:
 | Dock icon worker (STA) | `IShellItemImageFactory` extraction for pinned and mirrored tiles; persistent, token-based job queue so list changes never restart the thread |
 | Launchpad icon worker (STA) | Start-menu icon extraction into an in-process pixel cache |
 | Wallpaper thread (STA) | Static wallpaper apply via `IDesktopWallpaper` |
-| Audio thread (planned) | WASAPI loopback capture, FFT → spectrum ring buffer |
+| Media session monitor (MTA) | WinRT `GlobalSystemMediaTransportControlsSessionManager`; 1 Hz poll of the current session, posts only on change; handles previous / play-pause / next commands; runs only while the island is shown |
+| Audio spectrum thread (MTA) | WASAPI loopback capture on the default render endpoint (event-driven), 1024-point FFT → 20 bands, posts only when bands change; runs only while the island is shown |
 
 Rules: only the UI thread touches windows and visuals. Results from other threads arrive as queued messages carrying immutable snapshots.
 
@@ -41,7 +42,7 @@ Shared GpuCore (one per process, created lazily on the UI thread)
   ├─ D2D1 device ── per-window ID2D1DeviceContext (Renderer)
   └─ DirectComposition device ── one target/root visual per window (Renderer)
        ├─ Dock window: glass bar surface + one surface per icon tile
-       ├─ Island / widget visuals (later)
+       ├─ Island window: one surface (renderer created on show, released + trimmed on hide)
        └─ Panel visual tree (settings + wallpaper browser, created on open, released on close)
 ```
 
@@ -57,7 +58,7 @@ Shared GpuCore (one per process, created lazily on the UI thread)
 ### Settings
 
 - One JSON file: `%LOCALAPPDATA%\XianerShell\settings.json` (UTF-8, no BOM, human-editable). `src/core/json.{h,cpp}` is a small in-house DOM (ordered objects, depth-limited parser, stable pretty-printer), so no third-party library is linked and the file stays diff-friendly.
-- Schema (v1): `dock.visible`, `dock.items[] { name, target }` (empty = built-in defaults), `wallpaper { source: none|local|online, path, fit: fill|fit|stretch|center|tile }`, `account { linked, name, vip_level, vip_expire, vip_checked_at }` (a cache for the UI only — the token itself never goes into JSON). Unknown keys are ignored, missing or mistyped fields keep their defaults, unknown enum values fall back, item lists are capped at 64 entries.
+- Schema (v1): `dock.visible`, `dock.items[] { name, target }` (empty = built-in defaults), `wallpaper { source: none|local|online, path, fit: fill|fit|stretch|center|tile }`, `island { visible }`, `account { linked, name, vip_level, vip_expire, vip_checked_at }` (a cache for the UI only — the token itself never goes into JSON). Unknown keys are ignored, missing or mistyped fields keep their defaults, unknown enum values fall back, item lists are capped at 64 entries.
 - Writes are atomic: serialize → temp file in the same directory (`FILE_FLAG_WRITE_THROUGH`) → `FlushFileBuffers` → `MoveFileEx(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`. A crash leaves either the old or the new file, never a torn one.
 - A corrupt or oversized (> 256 KB) file is renamed to `settings.json.bak` and defaults are written fresh; the user's original is never silently overwritten.
 - I/O runs on the UI thread only because the file is ~150 bytes: load happens once at startup, saves are coalesced by a single 300 ms one-shot timer and flushed on exit. Nothing on a hot path touches the disk.
@@ -99,6 +100,10 @@ The expensive part in naive shells is polling UI Automation on the UI thread eve
 - **Fallback**: when `Shell_TrayWnd` is missing/invisible or UIA is unavailable, the same thread enumerates top-level windows with `EnumWindows` (visible, titled, unowned, not tool/cloaked, not our own windows, `QueryFullProcessImageNameW` for the icon), sorted by exe + title for a stable order, and activates them with `AttachThreadInput` + `SetForegroundWindow` (click on the foreground window minimizes it). `XIANER_MIRROR_MODE=windows` forces this mode for tests.
 - **Dock layout**: pinned items, then a 25 logical-px separator section (1 px line), then mirrored buttons whose display name does not match a pinned item (and whose exe path is not pinned). Each tile is its own surface; when the mirror list changes only the model is rebuilt — existing tiles keep their surface and bitmap, new tiles get one surface and one icon job, the background surface is re-inserted at the bottom of the visual tree. Removing a pinned app that is also on the system taskbar simply moves its tile into the mirrored section. Clicking a pinned tile launches it (`ShellExecute`); clicking a mirrored tile asks the mirror to invoke the real taskbar button (`LegacyIAccessible::DoDefaultAction`, fallback `InvokePattern`).
 - **Lifecycle**: the mirror worker starts with the Dock and stops (thread joined, UIA released) when the Dock is hidden or the app exits; no UIA thread, no scans while hidden. Icon extraction runs on the Dock's persistent STA worker with a token-based queue (`IconJob{token, path, size}` → `WM_APP+100` → `OnIconReady(token)`), so list changes never re-extract pinned icons.
+- **AppBar**: on show the Dock registers with `SHAppBarMessage(ABM_NEW)` and a callback message (`WM_APP + 101`). `UpdateAppBarPos()` asks for the strip with `ABM_QUERYPOS`, then sets `top = bottom - (bar height 84 + bottom margin 24) * dpiScale` and calls `ABM_SETPOS`; the window is laid out against the returned rect instead of the monitor rect, so maximized windows stop above it (162 px at 150% scaling on 3840×2160). `ABN_POSCHANGED` re-runs the query and layout; `ABN_FULLSCREENAPP` temporarily hides/restores the bar. Hiding or exiting sends `ABM_REMOVE` and the work area returns to the full monitor; `TaskbarCreated` (explorer restart) re-registers and rebuilds the mirror.
+- **Context menus**: `WM_RBUTTONUP` → `HitTest(clientX, clientY)` → `DockContextTarget{running, name, id, path}` → `App::ShowDockContextMenu` → `TrackPopupMenuEx(TPM_RETURNCMD | TPM_RIGHTBUTTON)`. Running tile: `切换到窗口` (mirror `Activate`), `关闭窗口` (mirror `Close`). Pinned tile: `打开`, `从 Dock 移除`. Then a separator and `设置…`. Keyboard selection works (Down/Enter).
+- **Closing a mirrored window**: Win11 taskbar buttons report explorer's PID, so `TaskbarMirror::Close(id)` resolves the real window on the mirror thread by trying, in order: the UIA element's native window handle (`get_CurrentNativeWindowHandle`), the AppUserModelID window property (`SHGetPropertyStoreForWindow` + `PKEY_AppUserModel_ID`), the packaged-app window (AUMID `Family_PubId!AppId` → WindowsApps install directory matched by name prefix and publisher suffix against `QueryFullProcessImageNameW`), and finally activating the button on its thread and taking the foreground or restored window. The resolved window is walked up with `GetAncestor(GA_ROOT)` and posted `WM_CLOSE`.
+- **Auto-start** (`services/autostart`): `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `XianerShell` = quoted exe path; the tray menu toggles it (`MF_CHECKED` when the stored command matches the current exe) and unit tests exercise the registry round-trip under a temporary value name.
 
 ### Launchpad
 
@@ -109,29 +114,35 @@ The expensive part in naive shells is polling UI Automation on the UI thread eve
 
 ### Dynamic island
 
-- One visual, three shapes (sliver / capsule / expanded). Morph via animated width/height/corner-radius; content is only re-laid out when expanded.
-- Media info via SMTC (`GlobalSystemMediaTransportControlsSessionManager`), no polling while idle.
+- `src/shell/island_window.{h,cpp}`: `XianerShell.Island`, `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, top margin 10 logical px, horizontally centred on the primary monitor. Three states with fixed logical sizes:
+  - **Sliver** 168×36: clock centred, small dot when media is playing.
+  - **Capsule** 360×56: clock + date on the left, playing dot and media title/artist when a session exists.
+  - **Expanded** 440×172: clock/date top-left, `CPU xx%  内存 xx%` and `↓ rate ↑ rate` top-right, media title/artist with three round buttons (previous at x = W−146, play/pause at W−98, next at W−50, y = 88, radius 17, 21 px hit radius), or "没有正在播放的媒体" when no session; bottom strip 20 rounded spectrum bars (y 121–160, alpha 0.22 baseline when silent).
+- Interaction: `WM_MOUSEMOVE` promotes Sliver → Capsule; `WM_MOUSELEAVE` starts a 700 ms one-shot timer that collapses Capsule → Sliver (and a 5 s timer for Expanded). `WM_LBUTTONUP` on Sliver/Capsule promotes to Expanded; in Expanded, a hit on a media button posts `MediaCommand` and keeps the panel open, any other point collapses to Sliver. `WM_NCHITTEST` hit-tests the rounded capsule outline and returns `HTTRANSPARENT` outside, so the corners of the 440×172 window pass clicks through. Layout is drawn in logical coordinates under `SetTransform(Scale(s,s))`; the 1 Hz `kTimerClock` samples system stats only while Expanded and calls `Render()` only when the clock/stat strings actually changed. All state transitions are logged (`Island: state sliver -> capsule (360x56 logical)` …).
+- Lifetime: the window and class exist for the life of the process; `Show()` creates the renderer, surface and DirectWrite text layer and starts the media + spectrum workers, `Hide()` kills timers, stops and joins both workers (`Media: monitor stopped`, `Spectrum: capture stopped`), destroys the renderer/surface, hides the window and calls `SetProcessWorkingSetSize(-1, -1)`. The `island.visible` setting drives startup visibility and the tray toggle.
 
-### Audio spectrum
+### Media session and system monitor
 
-- WASAPI loopback in event-driven mode (`SetEventHandle` on the audio client), not a 6 ms sleep loop.
-- FFT only while signal is above silence threshold; writes into a lock-free ring buffer.
-- Render capped at 60 fps and only while sound is present; when silent the widget renders one blank frame and stops.
+- `services/media_session`: MTA thread (`winrt::init_apartment(multi_threaded)`) owns `GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get()` (retried every 10 s on failure), polls `GetCurrentSession()` once per second, reads playback status, `TryGetMediaPropertiesAsync().get()` title/artist and `SourceAppUserModelId()`, and posts `WM_APP+501` only when the snapshot (`present/playing/title/artist/app`) changed. `Command(Previous|PlayPause|Next)` maps to `TrySkipPreviousAsync` / `TryTogglePlayPauseAsync` / `TrySkipNextAsync`; the result is logged (`Media: command 2 -> ok`). `MediaTruncate` keeps titles/artists within the layout width.
+- `services/sysmonitor`: `SystemMonitor::Sample()` computes CPU percentage from the `GetSystemTimes` delta (idle included in kernel time), memory from `GlobalMemoryStatusEx`, and network rates from `GetIfTable2` (interfaces `OperStatusUp`, excluding software loopback); `FormatNetRate` prints `0 B/s … GB/s`. Sampling happens only on the island's 1 Hz clock tick while Expanded.
+- `services/spectrum`: `SpectrumCapture` (MTA thread) opens the default render endpoint with `AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` (IEEE float 32 only), fills a 1024-sample mono window, applies a Hann window and an in-place radix-2 FFT, folds the magnitude spectrum into 20 logarithmically spaced bands from 50 Hz to 12 kHz, maps peak amplitude in dB to 0..1 (−60 dB floor) and smooths with fast attack / 0.72-per-frame release. Publishing is throttled to 33 ms and only notifies when a band moved by more than 0.004. On capture timeout (no audio rendering) the bands decay by 0.55 per 120 ms, and once they reach zero the thread logs `Spectrum: silent, capture idle` and stops posting — the widget renders one blank frame and goes idle. A lost device is logged and the endpoint reopened. `SpectrumComputeBands` is a pure function covered by unit tests (impulse, tones, silence, invalid input).
 
 ## Module map
 
 ```
-src/app        lifecycle, single instance, message loop, command routing
+src/app        lifecycle, single instance, message loop, tray menu, command routing
 src/platform   Win32 wrappers: log, paths, tray, file dialog, image decode, shell icons, shell icon extractor
 src/core       shared GPU device + per-window renderer, DirectWrite text cache, JSON DOM, UTF-8 helpers
-src/shell      Dock (pinned + mirrored), settings panel, wallpaper browser, launchpad
-src/widgets    clock, system monitor, spectrum
-src/audio      WASAPI loopback, FFT
-src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror, start-menu index
+src/shell      Dock, dynamic island, settings panel, wallpaper browser, launchpad
+src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror,
+               start-menu index, auto-start, media session (SMTC), audio spectrum (WASAPI loopback + FFT),
+               system monitor (CPU / RAM / network)
 res            manifest, icon, version info
 ```
 
-Dependency direction: `app → shell/widgets/services → core → platform`. `platform` never depends on UI modules.
+Dependency direction: `app → shell/services → core → platform`. `platform` never depends on UI modules.
+
+The clock, system monitor and audio spectrum live inside the dynamic island (`island_window` + `services/sysmonitor`, `services/spectrum`) rather than in separate widget windows; there is no `src/widgets` or `src/audio` directory.
 
 ## Licensing guardrails
 

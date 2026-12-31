@@ -6,7 +6,7 @@ A lightweight, GPU-composited Windows desktop shell — Dock, Dynamic Island, wi
 
 ## Status
 
-**M0, M1 and most of M2 done.** The repository builds a single-process Win32 host with a single-instance guard, a tray icon and a GPU-composited dock: a `WS_EX_NOREDIRECTIONBITMAP` window holding one DirectComposition visual per element (glass bar, one surface per icon tile, a separator line between sections), each an `IDXGISwapChain1` drawn with Direct2D. App icons are extracted off the UI thread through `IShellItemImageFactory` on a persistent STA worker with a token-based job queue and rasterized once; hovering magnifies icons in a wave by changing only compositor transforms (no re-rasterization), and the animation timer stops as soon as the motion settles.
+**M0, M1, M2 and M3/M4 core done.** The repository builds a single-process Win32 host with a single-instance guard, a tray icon and a GPU-composited dock: a `WS_EX_NOREDIRECTIONBITMAP` window holding one DirectComposition visual per element (glass bar, one surface per icon tile, a separator line between sections), each an `IDXGISwapChain1` drawn with Direct2D. App icons are extracted off the UI thread through `IShellItemImageFactory` on a persistent STA worker with a token-based job queue and rasterized once; hovering magnifies icons in a wave by changing only compositor transforms (no re-rasterization), and the animation timer stops as soon as the motion settles.
 
 A JSON settings store (`%LOCALAPPDATA%\XianerShell\settings.json`; atomic replace, corrupt-file backup, 300 ms debounced save) persists Dock visibility, pinned items, the wallpaper and cached account info; the Dock falls back to built-in defaults when `dock.items` is empty. A DirectWrite text layer and a settings panel (`XianerShell.Panel`, 780×700 logical px, created on demand, released on close) drive the Dock toggle, pinned-item management through the system file dialog, local wallpaper fit presets and the online wallpaper browser (xianer.vip `/wp-json/xianer/v1/wallpapers`, disk + 36-bitmap LRU thumbnails, originals cached under `cache\wallpapers`, applied via `IDesktopWallpaper` on a worker thread).
 
@@ -14,18 +14,20 @@ A JSON settings store (`%LOCALAPPDATA%\XianerShell\settings.json`; atomic replac
 
 **Launchpad** (`XianerShell.Launchpad`, 1240×800 logical px): 7×4 grid of Start-menu apps with live type-to-filter search, paging (←/→/PageUp/PageDown/wheel), Enter launches the first match, click launches and hides; icons are extracted on a persistent STA worker into a pixel cache and the app list is re-scanned lazily.
 
-**Taskbar mirroring** (`services/taskbar_mirror`): a dedicated STA thread owns all UI Automation objects, reads the system taskbar's buttons (Win11 `Taskbar.TaskListButtonAutomationPeer`, Win10 `MSTaskListWClass` fallback) with `IUIAutomation2` connection/transaction timeouts and a per-scan budget, is triggered by `SetWinEventHook` (window create/destroy/rename, coalesced by a 180 ms debounce) plus an 8 s fallback, diffs every snapshot and only posts changes to the UI thread. The Dock shows those buttons after its pinned items (separated by a thin line, de-duplicated against pinned apps), and clicking one invokes the real taskbar button through `LegacyIAccessible::DoDefaultAction`. When the system taskbar is unavailable it falls back to `EnumWindows` (`XIANER_MIRROR_MODE=windows` forces this); hiding the Dock stops the worker entirely.
+**Taskbar mirroring** (`services/taskbar_mirror`): a dedicated STA thread owns all UI Automation objects, reads the system taskbar's buttons (Win11 `Taskbar.TaskListButtonAutomationPeer`, Win10 `MSTaskListWClass` fallback) with `IUIAutomation2` connection/transaction timeouts and a per-scan budget, is triggered by `SetWinEventHook` (window create/destroy/rename, coalesced by a 180 ms debounce) plus an 8 s fallback, diffs every snapshot and only posts changes to the UI thread. The Dock shows those buttons after its pinned items (separated by a thin line, de-duplicated against pinned apps), and clicking one invokes the real taskbar button through `LegacyIAccessible::DoDefaultAction`. Right-clicking a tile opens a context menu (open / remove pinned; switch to / close the running window, located via UIA window handle → AppUserModelID property → packaged-app family path → activate-and-check fallback). The Dock registers as an AppBar (`SHAppBarMessage`) so maximized windows stop above it (162 px strip at 150% scaling), steps aside while a full-screen app is in front, and unregisters when hidden. When the system taskbar is unavailable it falls back to `EnumWindows` (`XIANER_MIRROR_MODE=windows` forces this); hiding the Dock stops the worker entirely. The tray menu also toggles Dock and island visibility, and auto-start (`HKCU\…\Run`, value `XianerShell`).
 
-Next: dynamic island (sliver / capsule / expanded with SMTC media), clock/system-monitor/audio-spectrum widgets, multi-monitor polish.
+**Dynamic island** (`XianerShell.Island`, top-centre of the primary monitor): one borderless topmost window with three shapes — sliver 168×36 (clock + playing dot), capsule 360×56 (hover: clock, date, media title/artist), expanded 440×172 (click: clock/date, CPU/RAM and ↓↑ network rate, media title + previous / play-pause / next buttons, and a 20-band spectrum strip along the bottom). Hover expands sliver→capsule, leaving collapses after 700 ms; expanded collapses 5 s after the pointer leaves, or on a click outside the media buttons. A rounded-capsule hit test makes the corners click-through. Media state comes from SMTC (`GlobalSystemMediaTransportControlsSessionManager`, MTA worker polling once per second, posting only on change; the three buttons call `TrySkipPreviousAsync` / `TryTogglePlayPauseAsync` / `TrySkipNextAsync`). The spectrum is a WASAPI loopback capture on the default render endpoint (event-driven, 1024-point FFT, 20 log-spaced bands 50 Hz–12 kHz, 33 ms publish throttle, silent decay then idle with no notifications). CPU/RAM/network come from `GetSystemTimes`, `GlobalMemoryStatusEx` and `GetIfTable2`. Hiding the island stops both workers, drops the renderer and trims the working set; `island.visible` persists.
 
-Measured: `XianerShell.exe` ≈ 662 KB, working set ≈ 66 MB with the dock, its pinned icons and the mirrored taskbar buttons (≈ 61 MB private, 31 threads; ≈ 75 MB with the launchpad open, working set handed back on close), idle CPU ≈ 0.3% of one core with taskbar mirroring active (one 8 s fallback scan of ~30–50 ms) and 0% with the dock hidden, ~1% of one core only while the hover animation is moving.
+Next: launchpad on-disk icon cache and paging transition, multi-monitor polish, release workflow.
+
+Measured: `XianerShell.exe` ≈ 760 KB, zip ≈ 360 KB. Working set ≈ 74 MB with the dock (5 pinned + 3 mirrored tiles), shared GPU core, settings and the island visible (≈ 64 MB private, 33 threads), ≈ 66 MB with the island hidden; hiding the island trims the working set to ≈ 2–5 MB; the launchpad adds ≈ 9 MB while open and hands it back on close. Idle CPU ≈ 0.3% of one core with the dock mirroring and the island sliver (one 8 s fallback scan of ~30–50 ms; the island itself adds no measurable timer work), ≈ 0.5% while the expanded island is showing live stats (one redraw per second), and ≈ 0.1% with the island hidden; ~1% of one core only while the hover animation is moving.
 
 ## Performance targets
 
 | Metric | Target |
 |---|---|
 | Install package / single exe | ≤ 5 MB, zero runtime dependencies |
-| Resident memory (working set) | ≤ 60 MB with account + launchpad + taskbar mirror; ~40 MB baseline |
+| Resident memory (working set) | ≤ 60 MB baseline (tray + dock + taskbar mirror), ≤ 80 MB with the dynamic island / widgets on a 4K display |
 | Idle CPU | ≤ 0.3% of one core; zero frames rendered when nothing moves |
 | Animation | 60 fps, compositor-driven (DirectComposition), no per-frame rasterization |
 | Cold start | ≤ 300 ms to tray-ready |
@@ -88,13 +90,13 @@ CI: GitHub Actions configures, builds, runs the tests with CTest and uploads the
 ## Repository layout
 
 ```
-src/app        application lifecycle, single instance, message loop
+src/app        application lifecycle, single instance, message loop, tray menu, command routing
 src/platform   Win32 primitives: logging, tray, file dialog, image decoding, shell icons (no UI logic)
 src/core       D3D11/D2D/DirectComposition renderer, DirectWrite text cache, JSON DOM
-src/shell      Dock (pinned + mirrored running apps), settings panel, wallpaper browser, launchpad
-src/widgets    (M4+) clock, system monitor, spectrum
-src/audio      (M4+) WASAPI loopback, event-driven
-src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account (device-code), taskbar mirror, start-menu index
+src/shell      Dock, dynamic island, settings panel, wallpaper browser, launchpad
+src/services   settings store, wallpaper worker, HTTP, online wallpaper API, account (device-code),
+               taskbar mirror, start-menu index, auto-start, media session (SMTC), audio spectrum
+               (WASAPI loopback), system monitor (CPU / RAM / network)
 res            manifest, icon, resource script
 scripts        build / package
 docs           architecture, performance budget, roadmap

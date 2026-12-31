@@ -16,6 +16,7 @@ namespace xs {
 class PanelWindow;
 class LaunchpadWindow;
 class TaskbarMirror;
+class IslandWindow;
 
 // 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，持有设置存储、壁纸后台线程与面板窗口。
 class App {
@@ -53,6 +54,7 @@ private:
     void ShowDockContextMenu(const DockContextTarget& target);
     void RemovePinnedItem(const DockContextTarget& target);
     void SetDockVisible(bool visible);
+    void SetIslandVisible(bool visible);
     void SetDockItems(std::vector<DockItem> items);
     void AddDockApp();
     void Shutdown();
@@ -68,6 +70,7 @@ private:
     std::unique_ptr<PanelWindow> panel_;
     std::unique_ptr<LaunchpadWindow> launchpad_;
     std::unique_ptr<TaskbarMirror> mirror_;
+    std::unique_ptr<IslandWindow> island_;
     UINT taskbarCreatedMsg_ = 0;
 
     WallpaperWorker wallpaperWorker_;

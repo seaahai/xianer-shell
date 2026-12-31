@@ -29,6 +29,7 @@ struct AccountSettings {
 
 struct Settings {
     bool dockVisible = true;
+    bool islandVisible = true;        // 顶部灵动岛是否显示
     std::vector<DockItem> dockItems;  // 空 = 使用内置默认项（DefaultDockItems）
     WallpaperSettings wallpaper;
     AccountSettings account;

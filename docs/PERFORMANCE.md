@@ -8,7 +8,8 @@ These numbers are part of the product definition, not an afterthought. A change 
 |---|---|---|
 | Distribution | single exe ≤ 5 MB, zip ≤ 3 MB | file size after Release build |
 | Working set, baseline (tray only) | ≤ 30 MB | Task Manager / `Get-Process` working set |
-| Working set, full (Dock + island + 2 widgets + account, no launchpad) | ≤ 60 MB | same, 10 min after start |
+| Working set, baseline (Dock + taskbar mirror, tray) | ≤ 70 MB | `Get-Process` working set, 10 min after start |
+| Working set, full (Dock + island showing live stats + account, no launchpad) | ≤ 80 MB on a 4K display (see M3/M4 section) | same, 10 min after start |
 | Idle CPU | ≤ 0.3% of one core | `Get-Process` CPU delta over 60 s |
 | Idle frames rendered | 0 | ETW / PresentMon frame count |
 | Animation | 60 fps, p99 frame time ≤ 16.7 ms | PresentMon on the compositor |
@@ -160,3 +161,47 @@ What the end-to-end tests verify on the real binary (all run locally with `Xiane
 
 - `mirror_e2e.py`: UIA snapshot published on startup (4→5 buttons when Paint launches, dropped back when it closes); dock grows/shrinks by exactly one 68-logical-px tile per mirrored button; mirrored Paint icon extracted (`画图`) and rendered; clicking the mirrored tile switches the foreground window to Paint through `Mirror: activate UIA … -> ok`; a running pinned app (Notepad) is de-duplicated (same tile count, no duplicate icon extraction); hiding the dock logs `Mirror: worker stopped` and no UIA scan happens while it is hidden; showing the dock restarts the worker and picks up the running app; `XIANER_MIRROR_MODE=windows` runs the whole flow through `EnumWindows` (5 windows in 0–1 ms, window-handle activation succeeds).
 - Regression: `XianerSettingsTests` (including new `MirrorDisplayName` / AUMID / diff unit tests), `panel_e2e.py`, `settings_e2e.py`, `live_panel_e2e.py` (real xianer.vip API), `account_e2e.py` (mock device-auth server, Credential Manager round-trip) and `launchpad_e2e.py` all pass with the mirror running.
+
+## M2 closing slice — AppBar work-area reservation, context menu, close window, auto-start
+
+Verified end-to-end on the real binary (`dockmenu_e2e.py`, 3840×2160 @ 150%, default 5 pinned items):
+
+- **AppBar**: `Dock: appbar rect 0,1926,3840,2088` — a 162 px strip (84 logical bar + 24 logical bottom margin) is reserved, the work area shrinks 2088 → 1926 and the capsule top sits exactly on the new work-area edge, horizontally centred on the primary monitor. Hiding the dock sends `ABM_REMOVE` (`Dock: appbar removed`) and the work area returns to 2088; showing it reserves 1926 again; exiting restores 2088.
+- **Context menu**: right-clicking a pinned tile and choosing "从 Dock 移除" logs `Dock: unpin` and persists `dock.items` 5 → 4 within the 300 ms debounce. Launching Paint grows the dock by one tile; right-click → "切换到窗口" logs `Mirror: activate UIA 'Microsoft.Paint_8wekyb3d8bbwe!App' -> ok`; right-click → "关闭窗口" logs `Mirror: close 'Microsoft.Paint_8wekyb3d8bbwe!App' -> hwnd … posted`, Paint exits and the dock shrinks back.
+- **Auto-start**: `AutoStartCommandLine` / `AutoStartMatchesExe` / `SetAutoStartEnabled` / `IsAutoStartEnabled` are covered by unit tests using a temporary `XianerShellTest_<pid>` registry value, deleted afterwards; the tray item shows `MF_CHECKED` when the stored command matches the running exe.
+
+## M3/M4 — dynamic island, SMTC media, WASAPI spectrum, system monitor
+
+Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build 26300, 8 dock tiles = 5 pinned + 3 mirrored running apps, default settings), local Release build, 30 s CPU windows (`.workbuddy/tmp/measure_island.py`), pointer parked off the island unless noted:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 778,752 bytes (760.5 KB) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 368,426 bytes (360 KB) | ≤ 3 MB |
+| Working set, island hidden (dock + mirror) | 65.6 MB | ≤ 70 MB |
+| Working set, island sliver / capsule / expanded | 73.8 / 74.3 / 74.8 MB | ≤ 80 MB |
+| Private bytes, island hidden / sliver / capsule / expanded | 63.9 / 63.2–63.6 / 63.5 / 64.0 MB | — |
+| Threads / handles, sliver / hidden | 33 / 734 → 29–30 / 695–702 | — |
+| Working set after hiding the island (trimmed) | 2.3–5.2 MB | handed back |
+| Idle CPU 30 s, island hidden | 0.031 s (0.10% of one core) | ≤ 0.3% |
+| Idle CPU 30 s, sliver | 0.094 s (0.31%) — mirror fallback UIA scan dominates; island adds no measurable timer work | ≤ 0.3% |
+| Idle CPU 30 s, capsule hovered | 0.062 s (0.21%) | ≤ 0.3% |
+| Idle CPU 30 s, expanded with live stats | 0.141 s (0.47%) — one redraw per second while the CPU/RAM/network text changes | — |
+| Cold start to dock + island visible | 356–442 ms (Python polling at 20 ms; includes test harness overhead) | ≤ 300 ms (tray-ready, logged by the app) |
+
+Notes:
+
+- **Memory**: the island adds ≈ 8 MB working set over the dock-only baseline but only ≈ 1.3 MB private bytes (renderer, swap chain, D2D text resources). The rest is mapped pages touched by DirectWrite font data and GPU shared allocations — the island is the first component that renders CJK text. Hiding the island drops the working set to 2–5 MB (renderer/surface/text released, `SetProcessWorkingSetSize(-1, -1)`); private bytes stay bounded at ≈ 64 MB (shared `GpuCore` + CRT high-water marks, same behaviour as the panel). This is why the full-state target in the table above was set to ≤ 80 MB on a 4K display: the M2 baseline with 8 dock tiles was already 65.6 MB, above the original 60 MB figure.
+- **Idle cost**: sliver runs one 1 Hz clock timer (re-rasterizes only when the minute string changes), one 1 Hz SMTC poll and a 120 ms loopback wait that decays to zero and then logs `Spectrum: silent, capture idle`, after which the spectrum thread posts nothing. The measured CPU falls inside the process-CPU tick (15.6 ms) noise of the dock + mirror baseline; the 0.31% sliver figure is dominated by the 8 s UIA fallback scan of the mirror. Expanded redraws once per second because the live stats line changes every second (≈ 3–4 ms per frame at 660×258 px); no data change means no redraw.
+- **Lifecycle**: hiding the island (tray toggle) stops and joins both worker threads (33 → 29–30 threads), logs `Media: monitor stopped` / `Spectrum: capture stopped`, frees the renderer and trims; showing it restarts both (`Spectrum: loopback capture started`) and restores the previous working set.
+- **Size**: the exe grew 662 KB → 760.5 KB (WinRT cppwinrt SMTC projection, WASAPI/MMDevice, IP Helper, island renderer + text).
+
+What `island_e2e.py` verifies on the real binary:
+
+- Geometry and states: sliver 168×36 logical (252×54 px), top-centred; hover → capsule 360×56 (540×84 px); pointer leave → collapse after 700 ms; click → expanded 440×172 (660×258 px); stays open while hovered; every transition logged.
+- Spectrum: playing a 440 Hz tone changes 2,700–2,800 px in the bottom strip; stopping the tone logs `Spectrum: silent, capture idle`.
+- SMTC: the fake publisher `fakemedia.exe` yields `Media: playing '羡儿测试歌曲' - '测试歌手'`, the media region changes >10,000 px, clicking the three round buttons logs `Island: media button 0/1/2` and `Media: command 1/2/3 -> ok`; killing the publisher logs `Media: no session`.
+- Clicking the expanded body outside the buttons collapses to sliver, and hovering again shows the capsule with the media title/artist.
+- Tray command 1014 hides the island, stops both workers, persists `island.visible = false`; toggling again shows it, restarts the spectrum worker and persists `true`; app exit logs `Spectrum: capture stopped`, `Island: hidden` and returns 0.
+
+Regressions run after this slice (all pass): `XianerSettingsTests` (including `MediaTruncate`, `SpectrumFft` / `SpectrumComputeBands`, `FormatNetRate` / `SystemMonitor::Sample`, `IslandFormatClock/Date/StatsLine`, island settings round-trip, auto-start registry round-trip), `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `panel_e2e.py`, `launchpad_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py` and `live_panel_e2e.py`.

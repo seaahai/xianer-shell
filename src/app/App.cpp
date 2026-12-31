@@ -13,6 +13,7 @@
 #include "services/account.h"
 #include "services/autostart.h"
 #include "services/taskbar_mirror.h"
+#include "shell/island_window.h"
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
 
@@ -29,6 +30,7 @@ constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
 constexpr UINT kCmdOpenLaunchpad = 1012;
 constexpr UINT kCmdAutoStart = 1013;
+constexpr UINT kCmdToggleIsland = 1014;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
 constexpr UINT kCmdDockActivate = 1030;
@@ -85,6 +87,13 @@ int App::Run(int showCmd) {
         } else {
             log::Line(L"Dock window unavailable; continuing with tray only.");
             dock_.reset();
+        }
+        island_ = std::make_unique<IslandWindow>(hinst_);
+        if (island_->Create()) {
+            if (settingsData_.islandVisible) island_->Show();
+        } else {
+            log::Line(L"Island window unavailable; continuing without it.");
+            island_.reset();
         }
         InitPanel();
         ApplyStartupWallpaper();
@@ -277,6 +286,20 @@ void App::SetDockVisible(bool visible) {
     if (panel_) panel_->Refresh();
 }
 
+void App::SetIslandVisible(bool visible) {
+    if (island_) {
+        if (visible) {
+            island_->Show();
+        } else {
+            island_->Hide();
+        }
+        settingsData_.islandVisible = island_->visible();
+    } else {
+        settingsData_.islandVisible = visible;
+    }
+    MarkSettingsDirty();
+}
+
 void App::SetDockItems(std::vector<DockItem> items) {
     settingsData_.dockItems = std::move(items);
     MarkSettingsDirty();
@@ -380,6 +403,10 @@ void App::ShowTrayMenu() {
 
     if (dock_) {
         AppendMenuW(menu, MF_STRING, kCmdToggleDock, dock_->visible() ? L"隐藏 Dock" : L"显示 Dock");
+        if (island_) {
+            AppendMenuW(menu, MF_STRING, kCmdToggleIsland,
+                        settingsData_.islandVisible ? L"隐藏灵动岛" : L"显示灵动岛");
+        }
         const std::wstring exe = CurrentExePath();
         const bool autoStart = IsAutoStartEnabled(exe);
         AppendMenuW(menu, MF_STRING | (autoStart ? MF_CHECKED : 0), kCmdAutoStart, L"开机自启");
@@ -398,6 +425,7 @@ void App::ShowTrayMenu() {
 void App::Shutdown() {
     panel_.reset();
     launchpad_.reset();
+    island_.reset();
     if (mirror_) {
         mirror_->Stop();
         mirror_.reset();
@@ -471,6 +499,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd == kCmdToggleDock) {
                 if (dock_) SetDockVisible(!dock_->visible());
+                return 0;
+            }
+            if (cmd == kCmdToggleIsland) {
+                if (island_) SetIslandVisible(!island_->visible());
                 return 0;
             }
             if (cmd == kCmdAutoStart) {

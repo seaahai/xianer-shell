@@ -117,6 +117,10 @@ std::string SettingsStore::ToJson(const Settings& s) {
     wallpaper["fit"] = JsonValue(Utf8FromWide(s.wallpaper.fit));
     root["wallpaper"] = std::move(wallpaper);
 
+    JsonValue island = JsonValue::MakeObject();
+    island["visible"] = JsonValue(s.islandVisible);
+    root["island"] = std::move(island);
+
     JsonValue account = JsonValue::MakeObject();
     account["linked"] = JsonValue(s.account.linked);
     account["name"] = JsonValue(Utf8FromWide(s.account.name));
@@ -173,6 +177,10 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
             std::wstring w = Bounded(WideFromUtf8(v->as_string()));
             if (IsKnownWallpaperFit(w)) s.wallpaper.fit = std::move(w);
         }
+    }
+
+    if (const JsonValue* island = root.Find("island"); island && island->is_object()) {
+        if (const JsonValue* v = island->Find("visible"); v && v->is_bool()) s.islandVisible = v->as_bool();
     }
 
     if (const JsonValue* acct = root.Find("account"); acct && acct->is_object()) {
