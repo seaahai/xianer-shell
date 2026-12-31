@@ -32,6 +32,7 @@ public:
     bool Init(HWND hwnd);
 
     ID2D1DeviceContext* dc() const noexcept { return dc_.Get(); }
+    ID2D1Factory1* d2dFactory() const noexcept;
     IDCompositionVisual* root() const noexcept { return root_.Get(); }
 
     // 创建预乘 alpha 的 composition swap chain 与对应视觉（已挂到 root 的最上层，需调用方 Commit）。

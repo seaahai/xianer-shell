@@ -17,6 +17,7 @@
 #include "core/surface.h"
 #include "core/text.h"
 #include "platform/image_decode.h"
+#include "services/account.h"
 #include "services/online_library.h"
 #include "services/settings.h"
 #include "services/wallpaper.h"
@@ -31,6 +32,7 @@ struct PanelActions {
     std::function<void(WallpaperFit fit)> setWallpaperFit;
     std::function<void()> pickLocalWallpaper;
     std::function<void(const std::wstring& cachePath, const std::wstring& title)> applyOnlineWallpaper;
+    std::function<void()> accountChanged;  // 账号信息（settings.account）变化后由 App 落盘
 };
 
 // 设置 / 在线壁纸面板：一个 WS_POPUP + DirectComposition 的窗口，D2D 绘制 + DirectWrite 文本。
@@ -67,9 +69,12 @@ private:
         ActNextPage,
         ActReload,
         ActPickCard,
+        ActLogin,
+        ActCancelLogin,
+        ActLogout,
     };
 
-    enum class JobKind { FetchPage, FetchThumb, DownloadFull };
+    enum class JobKind { FetchPage, FetchThumb, DownloadFull, StartLogin, PollLogin, FetchMe, RevokeLogin };
 
     struct Hot {
         D2D1_RECT_F rect{};
@@ -85,6 +90,8 @@ private:
         long long id = 0;
         std::wstring url;
         std::wstring title;
+        std::wstring deviceCode;
+        std::wstring token;
     };
 
     struct WorkerResult {
@@ -97,6 +104,12 @@ private:
         LibraryPage page;
         DecodedImage image;
         std::wstring path;
+        int loginGen = 0;
+        DeviceLogin login;
+        DevicePollStatus pollStatus = DevicePollStatus::Error;
+        std::wstring token;
+        AccountInfo account;
+        bool invalidToken = false;
     };
 
     struct ThumbEntry {
@@ -120,6 +133,7 @@ private:
     void RenderHeader(ID2D1DeviceContext* dc, const std::wstring& title, const std::wstring& suffix);
     void RenderCloseButton(ID2D1DeviceContext* dc);
     void RenderSettings(ID2D1DeviceContext* dc);
+    void RenderAccountBar(ID2D1DeviceContext* dc, float y);
     void RenderLibrary(ID2D1DeviceContext* dc);
     void FillRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
     void StrokeRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color,
@@ -137,6 +151,7 @@ private:
     void LoadPage(int page);
     void PickCard(int index);
     void StartWorker();
+    void SuspendWorker();
     void StopWorker();
     void PushJob(WorkerJob job);
     void WorkerMain();
@@ -146,6 +161,15 @@ private:
     WorkerResult DownloadJob(const WorkerJob& job) const;
     ComPtr<ID2D1Bitmap> CreateBitmapFromDecoded(const DecodedImage& image);
     void InsertThumb(long long id, ComPtr<ID2D1Bitmap> bitmap);
+
+    // 账号（设备码登录）
+    enum class LoginStage { Idle, Requesting, Waiting };
+    void StartLoginFlow();
+    void CancelLoginFlow(bool rememberNotice);
+    void SubmitLogout();
+    void RequestMeIfStale(bool force);
+    void OnLoginTimer();
+    bool HandleLoginResult(const WorkerResult& r);
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -170,12 +194,23 @@ private:
     int requestedPage_ = 1;
     int pageGen_ = 0;
     std::vector<ComPtr<ID2D1Bitmap>> cardBitmaps_;
+    ComPtr<ID2D1RoundedRectangleGeometry> cardClip_;
     int downloadingIndex_ = -1;
     long long downloadingId_ = 0;
     std::wstring statusText_;
     bool statusError_ = false;
     std::unordered_map<long long, ThumbEntry> thumbs_;
     ULONGLONG useClock_ = 0;
+
+    // 账号状态
+    LoginStage loginStage_ = LoginStage::Idle;
+    DeviceLogin deviceLogin_;
+    long long loginDeadline_ = 0;
+    int loginGen_ = 0;
+    bool loginPollInFlight_ = false;
+    bool meInFlight_ = false;
+    std::wstring accountNotice_;
+    bool accountNoticeError_ = false;
 
     // 后台线程
     std::thread workerThread_;

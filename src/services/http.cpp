@@ -46,7 +46,8 @@ bool ParseUrl(const std::wstring& url, ParsedUrl& out) {
 
 }  // namespace
 
-HttpResult HttpGet(const std::wstring& url, size_t maxBytes, const std::atomic<bool>* cancel) {
+HttpResult HttpRequest(const std::wstring& url, const HttpOptions& options, size_t maxBytes,
+                       const std::atomic<bool>* cancel) {
     HttpResult result;
     ParsedUrl parsed;
     if (!ParseUrl(url, parsed)) {
@@ -74,7 +75,8 @@ HttpResult HttpGet(const std::wstring& url, size_t maxBytes, const std::atomic<b
     }
 
     const DWORD flags = parsed.https ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET request = WinHttpOpenRequest(connect, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+    const wchar_t* method = options.method.empty() ? L"GET" : options.method.c_str();
+    HINTERNET request = WinHttpOpenRequest(connect, method, parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!request) {
         result.error = L"无法创建请求";
@@ -86,12 +88,21 @@ HttpResult HttpGet(const std::wstring& url, size_t maxBytes, const std::atomic<b
     DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
 
+    std::wstring headers;
+    if (!options.content_type.empty()) headers += L"Content-Type: " + options.content_type + L"\r\n";
+    if (!options.bearer.empty()) headers += L"Authorization: Bearer " + options.bearer + L"\r\n";
+    if (!headers.empty()) headers += L"Accept: application/json\r\n";
+
     do {
         if (cancel && cancel->load()) {
             result.error = L"已取消";
             break;
         }
-        if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+        const void* bodyData = options.body.empty() ? WINHTTP_NO_REQUEST_DATA : options.body.data();
+        const DWORD bodySize = static_cast<DWORD>(options.body.size());
+        const wchar_t* headerPtr = headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str();
+        const DWORD headerLen = static_cast<DWORD>(headers.size());
+        if (!WinHttpSendRequest(request, headerPtr, headerLen, const_cast<void*>(bodyData), bodySize, bodySize, 0)) {
             result.error = L"发送请求失败";
             break;
         }

@@ -106,6 +106,10 @@ Renderer::~Renderer() {
     core_ = nullptr;
 }
 
+ID2D1Factory1* Renderer::d2dFactory() const noexcept {
+    return core_ ? core_->d2dFactory.Get() : nullptr;
+}
+
 bool Renderer::Init(HWND hwnd) {
     core_ = Core::Acquire();
     if (!core_) return false;

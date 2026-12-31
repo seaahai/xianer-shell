@@ -43,6 +43,8 @@ set(XIANER_CORE_SOURCES
   src/core/json.cpp
   src/platform/log.cpp
   src/platform/paths.cpp
+  src/services/account.cpp
+  src/services/http.cpp
   src/services/online_library.cpp
   src/services/settings.cpp
   src/services/wallpaper.cpp
@@ -58,7 +60,6 @@ add_executable(XianerShell WIN32
   src/platform/image_decode.cpp
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
-  src/services/http.cpp
   src/shell/dock_window.cpp
   src/shell/panel_window.cpp
   ${XIANER_CORE_SOURCES}
@@ -96,6 +97,6 @@ if(XIANER_BUILD_TESTS)
     ${XIANER_CORE_SOURCES}
   )
   xianer_configure_target(XianerSettingsTests)
-  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp)
   add_test(NAME settings COMMAND XianerSettingsTests)
 endif()

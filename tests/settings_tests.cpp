@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "services/account.h"
 #include "services/online_library.h"
 #include "services/settings.h"
 #include "services/wallpaper.h"
@@ -454,6 +455,85 @@ void TestOnlineLibraryHelpers() {
     CHECK(page.page == 1 && page.pages == 1 && page.items.empty());
 }
 
+void TestAccountHelpers() {
+    // URL 构造
+    CHECK(xs::BuildDeviceCodeUrl(L"https://xianer.vip") == L"https://xianer.vip/wp-json/xianer/v1/device/code");
+    CHECK(xs::BuildDeviceTokenUrl(L"https://xianer.vip") == L"https://xianer.vip/wp-json/xianer/v1/device/token");
+    CHECK(xs::BuildMeUrl(L"https://xianer.vip") == L"https://xianer.vip/wp-json/xianer/v1/me");
+    CHECK(xs::BuildRevokeUrl(L"https://xianer.vip") == L"https://xianer.vip/wp-json/xianer/v1/device/revoke");
+    CHECK(xs::BuildBrowserUrl(L"https://xianer.vip/device", L"ABCD-EFGH") ==
+          L"https://xianer.vip/device?code=ABCD-EFGH");
+    CHECK(xs::BuildBrowserUrl(L"https://xianer.vip/device?x=1", L"ABCD-EFGH") ==
+          L"https://xianer.vip/device?x=1&code=ABCD-EFGH");
+    CHECK(xs::BuildBrowserUrl(L"https://xianer.vip/device?code=ZZZZ", L"ABCD-EFGH") ==
+          L"https://xianer.vip/device?code=ZZZZ");
+    CHECK(xs::BuildBrowserUrl(L"", L"ABCD-EFGH").empty());
+
+    // 设备码响应
+    xs::DeviceLogin login;
+    std::wstring err;
+    const char* code = R"({"device_code":"dev123","user_code":"ABCD-EFGH",
+        "verification_uri":"https://xianer.vip/device","interval":5,"expires_in":600})";
+    CHECK(xs::ParseDeviceLogin(code, login, &err));
+    CHECK(login.deviceCode == L"dev123" && login.userCode == L"ABCD-EFGH");
+    CHECK(login.browserUrl == L"https://xianer.vip/device?code=ABCD-EFGH");
+    CHECK(login.intervalSec == 5 && login.expiresInSec == 600);
+    // 间隔与有效期越界时被钳制，缺失时用默认值
+    CHECK(xs::ParseDeviceLogin(R"({"device_code":"d","user_code":"u","verification_uri":"https://x/v","interval":0,"expires_in":99999})",
+                               login, &err));
+    CHECK(login.intervalSec == 1 && login.expiresInSec == 3600);
+    CHECK(xs::ParseDeviceLogin(R"({"device_code":"d","user_code":"u","verification_uri":"https://x/v"})", login, &err));
+    CHECK(login.intervalSec == 5 && login.expiresInSec == 600);
+    xs::DeviceLogin keep;
+    err.clear();
+    CHECK(!xs::ParseDeviceLogin(R"({"user_code":"u","verification_uri":"https://x/v"})", keep, &err) && !err.empty());
+    CHECK(!xs::ParseDeviceLogin("[]", keep, &err));
+    CHECK(!xs::ParseDeviceLogin(R"({"device_code":"d","user_code":"u"})", keep, &err));  // 缺 verification_uri
+
+    // 轮询响应
+    xs::DevicePollResult poll;
+    CHECK(xs::ParseDevicePoll(R"({"status":"pending"})", poll, &err));
+    CHECK(poll.status == xs::DevicePollStatus::Pending && poll.token.empty());
+    CHECK(xs::ParseDevicePoll(R"({"status":"approved","token":"tok_1"})", poll, &err));
+    CHECK(poll.status == xs::DevicePollStatus::Approved && poll.token == L"tok_1");
+    CHECK(!xs::ParseDevicePoll(R"({"status":"approved"})", poll, &err));  // 缺令牌
+    CHECK(xs::ParseDevicePoll(R"({"status":"expired"})", poll, &err) && poll.status == xs::DevicePollStatus::Expired);
+    CHECK(xs::ParseDevicePoll(R"({"status":"denied"})", poll, &err) && poll.status == xs::DevicePollStatus::Denied);
+    CHECK(!xs::ParseDevicePoll(R"({"status":"weird"})", poll, &err) && !err.empty());
+    CHECK(!xs::ParseDevicePoll("nope", poll, &err));
+
+    // /me 响应与会员有效性
+    xs::AccountInfo me;
+    CHECK(xs::ParseMe(R"({"id":42,"name":"小仙","vip_level":2,"vip_expire":4102444800})", me, &err));
+    CHECK(me.userId == 42 && me.name == L"小仙" && me.vipLevel == 2 && me.vipExpire == 4102444800LL && me.vip);
+    CHECK(xs::ParseMe(R"({"id":7,"display_name":"阿明","vip_level":1,"vip_expire":100})", me, &err));
+    CHECK(me.name == L"阿明" && !me.vip);  // 已过期
+    CHECK(xs::ParseMe(R"({"id":8,"name":"永久","vip_level":1,"vip_expire":0})", me, &err) && me.vip);
+    CHECK(xs::ParseMe(R"({"id":9,"name":"普通"})", me, &err) && !me.vip && me.vipLevel == 0);
+    CHECK(xs::ParseMe(R"({"id":10})", me, &err) && me.name == L"用户 10");
+    CHECK(!xs::ParseMe(R"({"name":"没有 id"})", me, &err));
+    CHECK(!xs::ParseMe("[]", me, &err));
+    CHECK(xs::IsAccountVip(1, 0, 1000));
+    CHECK(xs::IsAccountVip(1, 1001, 1000));
+    CHECK(!xs::IsAccountVip(1, 1000, 1000));
+    CHECK(!xs::IsAccountVip(0, 0, 1000));
+
+    // 设置里的账号缓存：往返 + 越界清洗
+    xs::Settings a;
+    a.account.linked = true;
+    a.account.name = L"小仙";
+    a.account.vipLevel = 2;
+    a.account.vipExpire = 1900000000;
+    a.account.vipCheckedAt = 1800000000;
+    xs::Settings b;
+    CHECK(xs::SettingsStore::FromJson(xs::SettingsStore::ToJson(a), b));
+    CHECK(b.account.linked && b.account.name == L"小仙" && b.account.vipLevel == 2);
+    CHECK(b.account.vipExpire == 1900000000 && b.account.vipCheckedAt == 1800000000);
+    xs::Settings c;
+    CHECK(xs::SettingsStore::FromJson(R"({"account":{"linked":"yes","name":123,"vip_level":99,"vip_expire":-5}})", c));
+    CHECK(!c.account.linked && c.account.name.empty() && c.account.vipLevel == 0 && c.account.vipExpire == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -468,6 +548,7 @@ int main() {
     TestStoreOversize();
     TestWallpaperHelpers();
     TestOnlineLibraryHelpers();
+    TestAccountHelpers();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

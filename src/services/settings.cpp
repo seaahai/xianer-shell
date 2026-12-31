@@ -117,6 +117,14 @@ std::string SettingsStore::ToJson(const Settings& s) {
     wallpaper["fit"] = JsonValue(Utf8FromWide(s.wallpaper.fit));
     root["wallpaper"] = std::move(wallpaper);
 
+    JsonValue account = JsonValue::MakeObject();
+    account["linked"] = JsonValue(s.account.linked);
+    account["name"] = JsonValue(Utf8FromWide(s.account.name));
+    account["vip_level"] = JsonValue(static_cast<double>(s.account.vipLevel));
+    account["vip_expire"] = JsonValue(static_cast<double>(s.account.vipExpire));
+    account["vip_checked_at"] = JsonValue(static_cast<double>(s.account.vipCheckedAt));
+    root["account"] = std::move(account);
+
     return root.Dump(2);
 }
 
@@ -164,6 +172,27 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
         if (const JsonValue* v = wp->Find("fit"); v && v->is_string()) {
             std::wstring w = Bounded(WideFromUtf8(v->as_string()));
             if (IsKnownWallpaperFit(w)) s.wallpaper.fit = std::move(w);
+        }
+    }
+
+    if (const JsonValue* acct = root.Find("account"); acct && acct->is_object()) {
+        if (const JsonValue* v = acct->Find("linked"); v && v->is_bool()) s.account.linked = v->as_bool();
+        if (const JsonValue* v = acct->Find("name"); v && v->is_string()) {
+            std::wstring w = Bounded(WideFromUtf8(v->as_string()));
+            if (w.size() > 128) w.resize(128);
+            s.account.name = std::move(w);
+        }
+        if (const JsonValue* v = acct->Find("vip_level"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= 0.0 && d <= 9.0) s.account.vipLevel = static_cast<int>(d);
+        }
+        if (const JsonValue* v = acct->Find("vip_expire"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= 0.0 && d <= 4102444800.0) s.account.vipExpire = static_cast<long long>(d);
+        }
+        if (const JsonValue* v = acct->Find("vip_checked_at"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= 0.0 && d <= 4102444800.0) s.account.vipCheckedAt = static_cast<long long>(d);
         }
     }
 

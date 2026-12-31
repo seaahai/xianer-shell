@@ -18,10 +18,20 @@ struct WallpaperSettings {
     std::wstring fit = L"fill";     // fill | fit | stretch | center | tile
 };
 
+// 账号信息的本地缓存（令牌本身只存在 Windows 凭据管理器里，不写进设置文件）。
+struct AccountSettings {
+    bool linked = false;          // 凭据管理器里是否有令牌
+    std::wstring name;            // 站点显示名
+    int vipLevel = 0;             // 0 普通用户 / 1 VIP / 2 SVIP
+    long long vipExpire = 0;      // 到期 Unix 秒；0 = 非会员或永久（配合 vipLevel 判断）
+    long long vipCheckedAt = 0;   // 最近一次向站点确认的时间（Unix 秒）
+};
+
 struct Settings {
     bool dockVisible = true;
     std::vector<DockItem> dockItems;  // 空 = 使用内置默认项（DefaultDockItems）
     WallpaperSettings wallpaper;
+    AccountSettings account;
 };
 
 // 内置默认 Dock 项：只在 settings.json 的 dock.items 为空时使用。

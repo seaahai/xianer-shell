@@ -3,11 +3,15 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#include <shellapi.h>
+
 #include <d2d1_1helper.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cwchar>
 #include <utility>
 
@@ -28,6 +32,8 @@ constexpr int kRows = 3;
 constexpr int kMaxCards = kCols * kRows;
 constexpr size_t kMaxThumbBitmaps = 36;
 constexpr UINT kMsgWorker = WM_APP + 300;
+
+constexpr UINT_PTR kTimerLogin = 1;
 
 constexpr size_t kMaxPageBytes = 512 * 1024;
 constexpr size_t kMaxThumbBytes = 4 * 1024 * 1024;
@@ -90,6 +96,21 @@ bool FileNonEmpty(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) && data.nFileSizeHigh == 0 &&
            data.nFileSizeLow > 0;
+}
+
+long long NowUnixSec() {
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
+}
+
+std::wstring FormatDate(long long unixSec) {
+    const time_t t = static_cast<time_t>(unixSec);
+    struct tm tmv {};
+    if (localtime_s(&tmv, &t) != 0) return {};
+    wchar_t buf[32]{};
+    if (wcsftime(buf, 32, L"%Y-%m-%d", &tmv) == 0) return {};
+    return buf;
 }
 
 std::wstring LowerAscii(std::wstring s) {
@@ -175,6 +196,7 @@ bool PanelWindow::RecreateSurface() {
 void PanelWindow::ReleaseRenderer() {
     thumbs_.clear();
     cardBitmaps_.clear();
+    cardClip_.Reset();
     surface_.Destroy();
     renderer_.reset();
 }
@@ -212,6 +234,8 @@ void PanelWindow::ShowView(View view) {
         StartWorker();
         LoadPage(1);
     } else {
+        StartWorker();
+        RequestMeIfStale(false);
         Render();
     }
 }
@@ -222,7 +246,8 @@ void PanelWindow::Refresh() {
 
 void PanelWindow::Hide() {
     const bool wasVisible = visible_;
-    StopWorker();
+    CancelLoginFlow(false);
+    SuspendWorker();
     ReleaseRenderer();
     if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
@@ -447,8 +472,73 @@ void PanelWindow::RenderSettings(ID2D1DeviceContext* dc) {
         y += 50.0f;
     }
 
+    RenderAccountBar(dc, 620.0f);
+
     Label(dc, L"设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json", D2D1::RectF(28.0f, kHeight - 40.0f, 752.0f, kHeight - 18.0f),
           11.0f, 400, Rgba(0.45f, 0.50f, 0.60f, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
+void PanelWindow::RenderAccountBar(ID2D1DeviceContext* dc, float y) {
+    if (!model_) return;
+    const AccountSettings& acc = model_->account;
+    const D2D1_COLOR_F text = Rgba(0.92f, 0.94f, 0.98f, 1.0f);
+    const D2D1_COLOR_F muted = Rgba(0.60f, 0.65f, 0.75f, 1.0f);
+    const D2D1_COLOR_F accent = Rgba(0.30f, 0.54f, 0.98f, 1.0f);
+    const D2D1_COLOR_F hoverBg = White(0.13f);
+    const D2D1_COLOR_F idleBg = White(0.07f);
+    const D2D1_RECT_F row = D2D1::RectF(24.0f, y, 756.0f, y + 36.0f);
+    FillRound(dc, row, 9.0f, White(0.04f));
+
+    std::wstring label;
+    D2D1_COLOR_F labelColor = text;
+    int action = ActNone;
+    std::wstring button;
+    float buttonLeft = 668.0f;
+
+    if (loginStage_ == LoginStage::Waiting) {
+        const long long remain = std::max<long long>(0, loginDeadline_ - NowUnixSec());
+        label = L"在浏览器中输入代码 " + deviceLogin_.userCode + L" 完成登录（" +
+                std::to_wstring((remain + 59) / 60) + L" 分钟内有效）";
+        labelColor = Rgba(0.78f, 0.86f, 1.0f, 1.0f);
+        action = ActCancelLogin;
+        button = L"取消";
+    } else if (loginStage_ == LoginStage::Requesting) {
+        label = L"正在获取登录代码…";
+        labelColor = muted;
+        action = ActCancelLogin;
+        button = L"取消";
+    } else if (acc.linked) {
+        if (!accountNotice_.empty()) {
+            label = accountNotice_;
+            labelColor = accountNoticeError_ ? Rgba(1.0f, 0.62f, 0.62f, 1.0f) : muted;
+        } else {
+            const bool vipOn = IsAccountVip(acc.vipLevel, acc.vipExpire, NowUnixSec());
+            std::wstring vip = L" · 普通用户";
+            if (vipOn) {
+                const wchar_t* tag = acc.vipLevel >= 2 ? L"SVIP" : L"VIP";
+                vip = acc.vipExpire == 0 ? std::wstring(L" · ") + tag + L" 永久"
+                                         : std::wstring(L" · ") + tag + L" 至 " + FormatDate(acc.vipExpire);
+            }
+            label = L"xianer.vip：" + (acc.name.empty() ? L"已登录" : acc.name) + vip;
+        }
+        action = ActLogout;
+        button = L"退出登录";
+    } else {
+        label = accountNotice_.empty() ? L"账号：未登录，登录后可同步会员权益" : accountNotice_;
+        labelColor = accountNoticeError_ && !accountNotice_.empty() ? Rgba(1.0f, 0.62f, 0.62f, 1.0f) : muted;
+        action = ActLogin;
+        button = L"登录 xianer.vip";
+        buttonLeft = 624.0f;
+    }
+
+    Label(dc, label, D2D1::RectF(40.0f, y, buttonLeft - 12.0f, y + 36.0f), 13.0f, 500, labelColor,
+          DWRITE_TEXT_ALIGNMENT_LEADING);
+    const D2D1_RECT_F btn = D2D1::RectF(buttonLeft, y + 4.0f, 744.0f, y + 32.0f);
+    const int h = AddHot(btn, action, 0, action != ActNone);
+    const bool primary = action == ActLogin;
+    FillRound(dc, btn, 8.0f, primary ? (h == hovered_ ? Rgba(0.36f, 0.60f, 1.0f, 1.0f) : accent)
+                                     : (h == hovered_ ? hoverBg : idleBg));
+    Label(dc, button, btn, 12.0f, 500, primary ? White(0.98f) : text, DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 void PanelWindow::RenderLibrary(ID2D1DeviceContext* dc) {
@@ -517,7 +607,23 @@ void PanelWindow::RenderLibrary(ID2D1DeviceContext* dc) {
                 }
                 const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
                                                      (bh + srcH) * 0.5f);
-                dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+                // 缩略图按卡片圆角裁切，避免直角图片顶破圆角卡片
+                if (!cardClip_) {
+                    if (ID2D1Factory1* factory = renderer_->d2dFactory()) {
+                        factory->CreateRoundedRectangleGeometry(
+                            D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, cw, ch), 10.0f, 10.0f), cardClip_.Put());
+                    }
+                }
+                if (cardClip_) {
+                    const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
+                        D2D1::InfiniteRect(), cardClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        D2D1::Matrix3x2F::Translation(x, y));
+                    dc->PushLayer(layer, nullptr);
+                    dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+                    dc->PopLayer();
+                } else {
+                    dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+                }
             } else {
                 Label(dc, L"加载中…", img, 11.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_CENTER);
             }
@@ -625,6 +731,15 @@ void PanelWindow::Execute(int action, int param) {
         case ActPickCard:
             PickCard(param);
             break;
+        case ActLogin:
+            StartLoginFlow();
+            break;
+        case ActCancelLogin:
+            CancelLoginFlow(true);
+            break;
+        case ActLogout:
+            SubmitLogout();
+            break;
         default:
             break;
     }
@@ -655,6 +770,12 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgWorker:
             OnWorkerResults();
             return 0;
+        case WM_TIMER:
+            if (wp == kTimerLogin) {
+                OnLoginTimer();
+                return 0;
+            }
+            break;
         case WM_MOUSEMOVE: {
             if (!trackingMouse_) {
                 TRACKMOUSEEVENT tme{};
@@ -790,6 +911,8 @@ void PanelWindow::PickCard(int index) {
 }
 
 void PanelWindow::StartWorker() {
+    // 工作线程与面板同寿命（进程级）：第一次打开面板时启动，之后一直复用。
+    // 这样隐藏面板永远不需要 join 一个可能正卡在网络读取上的线程（UI 线程绝不能等）。
     if (workerThread_.joinable()) return;
     {
         std::lock_guard lk(workerMutex_);
@@ -800,7 +923,15 @@ void PanelWindow::StartWorker() {
     workerThread_ = std::thread([this]() { WorkerMain(); });
 }
 
+void PanelWindow::SuspendWorker() {
+    // 面板隐藏：作废当前页代次、丢掉尚未开始的任务；正在执行的那一个会自然结束，结果被丢弃。
+    ++pageGen_;
+    std::lock_guard lk(workerMutex_);
+    jobs_.clear();
+}
+
 void PanelWindow::StopWorker() {
+    // 只在析构（进程退出）时调用。
     {
         std::lock_guard lk(workerMutex_);
         workerStop_ = true;
@@ -844,13 +975,51 @@ void PanelWindow::WorkerMain() {
             case JobKind::DownloadFull:
                 r = DownloadJob(job);
                 break;
+            case JobKind::StartLogin: {
+                r.kind = job.kind;
+                r.loginGen = job.gen;
+                std::wstring err;
+                if (!RequestDeviceLogin(AccountBaseUrl(), r.login, err)) {
+                    r.error = err.empty() ? L"无法获取登录代码" : err;
+                }
+                break;
+            }
+            case JobKind::PollLogin: {
+                r.kind = job.kind;
+                r.loginGen = job.gen;
+                DevicePollResult poll = RequestDevicePoll(AccountBaseUrl(), job.deviceCode);
+                r.pollStatus = poll.status;
+                r.token = std::move(poll.token);
+                r.error = std::move(poll.error);
+                break;
+            }
+            case JobKind::FetchMe: {
+                r.kind = job.kind;
+                r.loginGen = job.gen;
+                std::wstring token = LoadAccountToken();
+                if (token.empty()) {
+                    r.invalidToken = true;
+                    r.error = L"登录凭据不存在";
+                } else {
+                    std::wstring err;
+                    if (!RequestMe(AccountBaseUrl(), token, r.account, err, &r.invalidToken)) r.error = err;
+                }
+                break;
+            }
+            case JobKind::RevokeLogin: {
+                r.kind = job.kind;
+                RequestRevoke(AccountBaseUrl(), job.token);
+                break;
+            }
         }
+        bool post = false;
         {
             std::lock_guard lk(workerMutex_);
             if (workerStop_) break;
             results_.push_back(std::move(r));
+            post = true;
         }
-        PostMessageW(hwnd_, kMsgWorker, 0, 0);
+        if (post && hwnd_) PostMessageW(hwnd_, kMsgWorker, 0, 0);
     }
     if (SUCCEEDED(hrCom)) CoUninitialize();
 }
@@ -988,7 +1157,11 @@ void PanelWindow::InsertThumb(long long id, ComPtr<ID2D1Bitmap> bitmap) {
 }
 
 void PanelWindow::OnWorkerResults() {
-    if (!renderer_) return;
+    if (!renderer_) {
+        std::lock_guard lk(workerMutex_);
+        results_.clear();
+        return;
+    }
     std::deque<WorkerResult> batch;
     {
         std::lock_guard lk(workerMutex_);
@@ -1065,9 +1238,180 @@ void PanelWindow::OnWorkerResults() {
                 }
                 break;
             }
+            case JobKind::StartLogin:
+            case JobKind::PollLogin:
+            case JobKind::FetchMe:
+            case JobKind::RevokeLogin:
+                if (HandleLoginResult(r)) needRender = true;
+                break;
         }
     }
     if (needRender) Render();
+}
+
+// ---------------------------------------------------------------------------
+// 账号：设备码登录状态机（网络都在持久工作线程上，这里只做状态迁移与重绘）
+// ---------------------------------------------------------------------------
+
+void PanelWindow::StartLoginFlow() {
+    if (!model_ || loginStage_ != LoginStage::Idle) return;
+    loginStage_ = LoginStage::Requesting;
+    ++loginGen_;
+    loginPollInFlight_ = false;
+    accountNotice_.clear();
+    accountNoticeError_ = false;
+    WorkerJob job;
+    job.kind = JobKind::StartLogin;
+    job.gen = loginGen_;
+    PushJob(std::move(job));
+    Render();
+}
+
+void PanelWindow::CancelLoginFlow(bool rememberNotice) {
+    if (hwnd_) KillTimer(hwnd_, kTimerLogin);
+    const bool wasActive = loginStage_ != LoginStage::Idle;
+    loginStage_ = LoginStage::Idle;
+    loginPollInFlight_ = false;
+    ++loginGen_;
+    if (rememberNotice && wasActive) {
+        accountNotice_ = L"已取消登录";
+        accountNoticeError_ = false;
+    }
+}
+
+void PanelWindow::SubmitLogout() {
+    CancelLoginFlow(false);
+    const std::wstring token = LoadAccountToken();  // 读一次凭据（很快），用于通知站点吊销
+    DeleteAccountToken();
+    if (model_) model_->account = AccountSettings{};
+    meInFlight_ = false;
+    accountNotice_ = L"已退出登录";
+    accountNoticeError_ = false;
+    if (!token.empty()) {
+        WorkerJob job;
+        job.kind = JobKind::RevokeLogin;
+        job.gen = loginGen_;
+        job.token = token;
+        PushJob(std::move(job));
+    }
+    if (actions_.accountChanged) actions_.accountChanged();
+    Render();
+}
+
+void PanelWindow::RequestMeIfStale(bool force) {
+    if (!model_ || !model_->account.linked || meInFlight_) return;
+    const long long now = NowUnixSec();
+    if (!force && model_->account.vipCheckedAt > 0 && now - model_->account.vipCheckedAt < 6 * 3600) return;
+    meInFlight_ = true;
+    WorkerJob job;
+    job.kind = JobKind::FetchMe;
+    job.gen = loginGen_;
+    PushJob(std::move(job));
+}
+
+void PanelWindow::OnLoginTimer() {
+    if (loginStage_ != LoginStage::Waiting) return;
+    if (NowUnixSec() >= loginDeadline_) {
+        CancelLoginFlow(false);
+        accountNotice_ = L"登录已过期，请重新发起";
+        accountNoticeError_ = true;
+        Render();
+        return;
+    }
+    if (!loginPollInFlight_) {
+        loginPollInFlight_ = true;
+        WorkerJob job;
+        job.kind = JobKind::PollLogin;
+        job.gen = loginGen_;
+        job.deviceCode = deviceLogin_.deviceCode;
+        PushJob(std::move(job));
+    }
+    Render();  // 刷新倒计时
+}
+
+bool PanelWindow::HandleLoginResult(const WorkerResult& r) {
+    if (!model_) return false;
+    switch (r.kind) {
+        case JobKind::StartLogin: {
+            if (r.loginGen != loginGen_ || loginStage_ != LoginStage::Requesting) return false;
+            if (!r.error.empty()) {
+                loginStage_ = LoginStage::Idle;
+                accountNotice_ = r.error;
+                accountNoticeError_ = true;
+                return true;
+            }
+            deviceLogin_ = r.login;
+            loginStage_ = LoginStage::Waiting;
+            loginDeadline_ = NowUnixSec() + deviceLogin_.expiresInSec;
+            loginPollInFlight_ = false;
+            accountNotice_.clear();
+            // 测试钩子：设置 XIANER_NO_BROWSER 时不拉起系统浏览器（自动化测试用）
+            if (!deviceLogin_.browserUrl.empty() && GetEnvironmentVariableW(L"XIANER_NO_BROWSER", nullptr, 0) == 0) {
+                ShellExecuteW(nullptr, L"open", deviceLogin_.browserUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            if (hwnd_) SetTimer(hwnd_, kTimerLogin, static_cast<UINT>(deviceLogin_.intervalSec) * 1000u, nullptr);
+            return true;
+        }
+        case JobKind::PollLogin: {
+            if (r.loginGen != loginGen_ || loginStage_ != LoginStage::Waiting) return false;
+            loginPollInFlight_ = false;
+            if (r.pollStatus == DevicePollStatus::Pending) return false;  // 等下一次定时器
+            if (r.pollStatus == DevicePollStatus::Approved) {
+                CancelLoginFlow(false);  // 停表并作废旧代次，/me 用新代次
+                if (!SaveAccountToken(r.token)) {
+                    accountNotice_ = L"无法保存登录凭据";
+                    accountNoticeError_ = true;
+                    return true;
+                }
+                model_->account.linked = true;
+                model_->account.name.clear();
+                accountNotice_ = L"登录成功，正在获取账号信息…";
+                accountNoticeError_ = false;
+                if (actions_.accountChanged) actions_.accountChanged();
+                RequestMeIfStale(true);
+                return true;
+            }
+            CancelLoginFlow(false);
+            if (r.pollStatus == DevicePollStatus::Expired) {
+                accountNotice_ = L"登录已过期，请重新发起";
+            } else if (r.pollStatus == DevicePollStatus::Denied) {
+                accountNotice_ = L"授权被拒绝";
+            } else {
+                accountNotice_ = r.error.empty() ? L"登录服务暂时不可用，请稍后再试" : r.error;
+            }
+            accountNoticeError_ = true;
+            return true;
+        }
+        case JobKind::FetchMe: {
+            meInFlight_ = false;
+            if (r.loginGen != loginGen_) return false;  // 已退出或已重新登录
+            if (r.error.empty() && r.account.userId > 0) {
+                model_->account.name = r.account.name;
+                model_->account.vipLevel = r.account.vipLevel;
+                model_->account.vipExpire = r.account.vipExpire;
+                model_->account.vipCheckedAt = NowUnixSec();
+                accountNotice_.clear();
+                accountNoticeError_ = false;
+                if (actions_.accountChanged) actions_.accountChanged();
+                return true;
+            }
+            if (r.invalidToken) {
+                DeleteAccountToken();
+                model_->account = AccountSettings{};
+                accountNotice_ = L"登录已过期，请重新登录";
+                accountNoticeError_ = true;
+                if (actions_.accountChanged) actions_.accountChanged();
+                return true;
+            }
+            accountNotice_ = r.error.empty() ? L"暂时无法验证账号信息" : r.error;
+            accountNoticeError_ = true;
+            return true;
+        }
+        case JobKind::RevokeLogin:
+            return false;
+        default:
+            return false;
+    }
 }
 
 }  // namespace xs

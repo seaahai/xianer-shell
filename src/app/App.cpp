@@ -8,6 +8,7 @@
 
 #include "platform/file_dialog.h"
 #include "platform/log.h"
+#include "services/account.h"
 #include "shell/panel_window.h"
 
 namespace xs {
@@ -115,6 +116,12 @@ void App::InitSettings() {
     settings_ = std::make_unique<SettingsStore>(SettingsStore::DefaultPath());
     const SettingsStore::LoadResult r = settings_->Load(settingsData_);
     log::Line(L"Settings: load '%ls' -> result %d", settings_->path().c_str(), static_cast<int>(r));
+    // 设置里说已登录，但凭据管理器里没有令牌（被用户或系统清掉）→ 以凭据为准，回到未登录
+    if (settingsData_.account.linked && LoadAccountToken().empty()) {
+        settingsData_.account = AccountSettings{};
+        log::Line(L"Account: token missing from credential manager, marked as logged out");
+        MarkSettingsDirty();
+    }
     // 首次运行或从损坏中恢复时立刻落一份默认文件，方便用户直接查看/编辑
     if (r == SettingsStore::LoadResult::DefaultsMissing || r == SettingsStore::LoadResult::CorruptBackedUp) {
         if (!settings_->Save(settingsData_)) log::Line(L"Settings: initial save failed");
@@ -144,6 +151,10 @@ void App::InitPanel() {
     actions.pickLocalWallpaper = [this]() { PickLocalWallpaper(); };
     actions.applyOnlineWallpaper = [this](const std::wstring& path, const std::wstring& title) {
         ApplyOnlineWallpaper(path, title);
+    };
+    actions.accountChanged = [this]() {
+        MarkSettingsDirty();
+        if (panel_) panel_->Refresh();
     };
     panel_ = std::make_unique<PanelWindow>(hinst_, &settingsData_, std::move(actions));
 }
