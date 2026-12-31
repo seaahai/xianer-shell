@@ -52,3 +52,15 @@ Measured on Windows with the CI artifact (`ae381f9`, run 52971960645), 3840×216
 | Frames rendered while idle | 0 (paint-driven only, no timer) | 0 |
 
 The dock is a `WS_EX_NOREDIRECTIONBITMAP` top-level window whose content is an `IDXGISwapChain1` (`FLIP_SEQUENTIAL`, `PREMULTIPLIED`) attached to a DirectComposition visual; Direct2D draws into the swap-chain back buffer and `Present(1, 0)` submits one frame per invalidation. No GDI/GDI+ drawing, no screen-grab blur, no polling timer.
+
+Local build on the development machine (same display setup, MSVC 19.44.35230 / Windows SDK 10.0.26100, VS 17.14 generator) for comparison:
+
+| Metric | Value |
+|---|---|
+| `XianerShell.exe` | 174,592 bytes (170.5 KB) |
+| Working set | 42.4 MB |
+| Private bytes | 53.9 MB |
+| Threads | 20 |
+| Idle CPU over 10 s | 0.00 s (0%) |
+| Package zip | 92,753 bytes (90.6 KB) |
+| Local clean configure + build | ~8 s configure, build incremental afterwards |
