@@ -39,8 +39,16 @@ Requirements:
 
 - Windows 10 1809+ / Windows 11, x64
 - Visual Studio 2022 (Desktop development with C++) or Build Tools 2022
-- CMake ≥ 3.25
+- CMake ≥ 3.25 (the one bundled with VS works; `build.ps1` finds it automatically)
 - PowerShell 5.1+
+
+One-time toolchain install (if you don't have MSVC yet; prompts for UAC, downloads ~3–5 GB):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-toolchain.ps1
+```
+
+Build (Release):
 
 ```powershell
 # configure + build (Release)
