@@ -37,6 +37,18 @@ constexpr UINT kCmdDockActivate = 1030;
 constexpr UINT kCmdDockClose = 1031;
 constexpr UINT kCmdDockOpen = 1032;
 constexpr UINT kCmdDockUnpin = 1033;
+constexpr UINT kCmdDockMonitorBase = 1100;    // 1100..1119：Dock 所在显示器
+constexpr UINT kCmdIslandMonitorBase = 1140;  // 1140..1159：灵动岛所在显示器
+constexpr size_t kMaxMenuMonitors = 20;
+
+// 测试用：在目标进程内同步投递一条 WM_DPICHANGED（系统不允许跨进程 PostMessage 该消息），
+// 只有 XIANER_TEST_HOOKS=1 时才响应，便于单显示器机器上验证每显示器 DPI 逻辑。
+constexpr UINT kMsgTestDpi = WM_APP + 900;
+struct TestDpiRequest {
+    HWND target = nullptr;
+    UINT dpi = 0;
+    RECT suggested{};
+};
 constexpr UINT_PTR kSaveTimerId = 1;
 constexpr UINT kSaveDelayMs = 300;
 
@@ -66,6 +78,11 @@ int App::Run(int showCmd) {
     // UI 线程用 STA：文件对话框、托盘菜单里的 Shell 扩展都要求单线程套间
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
+    {
+        wchar_t hook[8]{};
+        if (GetEnvironmentVariableW(L"XIANER_TEST_HOOKS", hook, 8) > 0 && hook[0] == L'1') testHooks_ = true;
+    }
+
     int rc = 0;
     if (!CreateHostWindow()) {
         log::Line(L"CreateHostWindow failed: %lu", GetLastError());
@@ -76,6 +93,7 @@ int App::Run(int showCmd) {
         wallpaperWorker_.Start(hwnd_, kMsgWallpaperDone);
         dock_ = std::make_unique<DockWindow>(hinst_, settingsData_.dockItems);
         if (dock_->Create()) {
+            dock_->SetMonitor(settingsData_.dockMonitor);
             if (settingsData_.dockVisible) dock_->Show();
             // 任务栏镜像：专用 STA 线程读系统任务栏按钮，快照变化时 PostMessage(kMsgMirrorSnap) 回来
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
@@ -90,6 +108,7 @@ int App::Run(int showCmd) {
         }
         island_ = std::make_unique<IslandWindow>(hinst_);
         if (island_->Create()) {
+            island_->SetMonitor(settingsData_.islandMonitor);
             if (settingsData_.islandVisible) island_->Show();
         } else {
             log::Line(L"Island window unavailable; continuing without it.");
@@ -300,6 +319,20 @@ void App::SetIslandVisible(bool visible) {
     MarkSettingsDirty();
 }
 
+void App::SetDockMonitor(const std::wstring& device) {
+    settingsData_.dockMonitor = device;
+    MarkSettingsDirty();
+    if (dock_) dock_->SetMonitor(device);
+    log::Line(L"Display: dock monitor -> '%ls'", device.empty() ? L"(primary)" : device.c_str());
+}
+
+void App::SetIslandMonitor(const std::wstring& device) {
+    settingsData_.islandMonitor = device;
+    MarkSettingsDirty();
+    if (island_) island_->SetMonitor(device);
+    log::Line(L"Display: island monitor -> '%ls'", device.empty() ? L"(primary)" : device.c_str());
+}
+
 void App::SetDockItems(std::vector<DockItem> items) {
     settingsData_.dockItems = std::move(items);
     MarkSettingsDirty();
@@ -407,6 +440,28 @@ void App::ShowTrayMenu() {
             AppendMenuW(menu, MF_STRING, kCmdToggleIsland,
                         settingsData_.islandVisible ? L"隐藏灵动岛" : L"显示灵动岛");
         }
+        // 多显示器：为 Dock 与灵动岛分别选择所在显示器（空串 = 跟随当前主显示器）
+        menuMonitors_ = EnumerateMonitors();
+        HMENU dockMon = CreatePopupMenu();
+        HMENU islandMon = CreatePopupMenu();
+        const MonitorInfo effDock = FindMonitor(settingsData_.dockMonitor);
+        const MonitorInfo effIsland = FindMonitor(settingsData_.islandMonitor);
+        for (size_t i = 0; i < menuMonitors_.size() && i < kMaxMenuMonitors; ++i) {
+            const MonitorInfo& m = menuMonitors_[i];
+            const std::wstring label = MonitorLabel(m, i);
+            UINT dockFlags = MF_STRING;
+            UINT islandFlags = MF_STRING;
+            if (_wcsicmp(m.device.c_str(), effDock.device.c_str()) == 0) dockFlags |= MF_CHECKED;
+            if (_wcsicmp(m.device.c_str(), effIsland.device.c_str()) == 0) islandFlags |= MF_CHECKED;
+            AppendMenuW(dockMon, dockFlags, kCmdDockMonitorBase + static_cast<UINT>(i), label.c_str());
+            if (island_) AppendMenuW(islandMon, islandFlags, kCmdIslandMonitorBase + static_cast<UINT>(i), label.c_str());
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dockMon), L"Dock 所在显示器");
+        if (island_) {
+            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(islandMon), L"灵动岛所在显示器");
+        } else {
+            DestroyMenu(islandMon);
+        }
         const std::wstring exe = CurrentExePath();
         const bool autoStart = IsAutoStartEnabled(exe);
         AppendMenuW(menu, MF_STRING | (autoStart ? MF_CHECKED : 0), kCmdAutoStart, L"开机自启");
@@ -474,6 +529,17 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         OnMirrorSnapshot();
         return 0;
     }
+    if (msg == kMsgTestDpi && testHooks_) {
+        const auto* req = reinterpret_cast<const TestDpiRequest*>(lp);
+        if (req && req->target && req->dpi >= 48) {
+            RECT suggested = req->suggested;
+            const LRESULT r = SendMessageW(req->target, WM_DPICHANGED,
+                                           MAKEWPARAM(static_cast<WORD>(req->dpi), static_cast<WORD>(req->dpi)),
+                                           reinterpret_cast<LPARAM>(&suggested));
+            log::Line(L"Display: test dpi %u -> %p (0x%llX)", req->dpi, req->target, static_cast<unsigned long long>(r));
+        }
+        return 0;
+    }
 
     switch (msg) {
         case kMsgTray:
@@ -519,6 +585,24 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd >= kCmdFitFirst && cmd < kCmdFitFirst + std::size(kFitOrder)) {
                 SetWallpaperFit(kFitOrder[cmd - kCmdFitFirst]);
+                return 0;
+            }
+            if (cmd >= kCmdDockMonitorBase && cmd < kCmdDockMonitorBase + kMaxMenuMonitors) {
+                const size_t i = cmd - kCmdDockMonitorBase;
+                if (i >= menuMonitors_.size()) menuMonitors_ = EnumerateMonitors();
+                if (i < menuMonitors_.size()) {
+                    const MonitorInfo& m = menuMonitors_[i];
+                    SetDockMonitor(m.primary ? std::wstring() : m.device);
+                }
+                return 0;
+            }
+            if (cmd >= kCmdIslandMonitorBase && cmd < kCmdIslandMonitorBase + kMaxMenuMonitors) {
+                const size_t i = cmd - kCmdIslandMonitorBase;
+                if (i >= menuMonitors_.size()) menuMonitors_ = EnumerateMonitors();
+                if (i < menuMonitors_.size()) {
+                    const MonitorInfo& m = menuMonitors_[i];
+                    SetIslandMonitor(m.primary ? std::wstring() : m.device);
+                }
                 return 0;
             }
             break;

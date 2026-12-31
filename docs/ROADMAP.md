@@ -45,5 +45,5 @@
 ## M5 — Polish and v0.1 release
 
 - [x] Auto-start (HKCU `Run` value `XianerShell`, toggle in the tray menu)
-- [ ] Multi-monitor and per-monitor DPI edge cases (the island and dock currently target the primary monitor)
-- [ ] Performance record on reference hardware, README benchmarks, release workflow (installer-less zip is produced by `scripts/package.ps1`)
+- [x] Multi-monitor and per-monitor DPI: Dock/island monitor selection in the tray menu (`dock.monitor` / `island.monitor`, empty = follow primary, unknown device falls back to primary); AppBar reservation, layout and icon extraction follow the Dock's monitor and DPI; panel/launchpad open on the cursor's monitor, centred in its work area, with fit-to-work scaling; `WM_DPICHANGED` / `WM_DISPLAYCHANGE` handled in every window
+- [ ] Performance record on reference hardware and release workflow (current desktop measurements are in `docs/PERFORMANCE.md`; installer-less zip is produced by `scripts/package.ps1`)

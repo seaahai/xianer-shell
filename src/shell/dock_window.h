@@ -16,6 +16,7 @@
 
 #include "core/renderer.h"
 #include "core/surface.h"
+#include "platform/monitor.h"
 #include "platform/shell_icon.h"
 #include "services/settings.h"
 
@@ -62,6 +63,9 @@ public:
     void SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler);
     // explorer 重启（TaskbarCreated）后重新注册 AppBar 并重新占位。
     void OnTaskbarCreated();
+    // 指定 Dock 所在显示器（设备名，空串 = 主显示器）；跨显示器时 AppBar 与 DPI 一起迁移。
+    void SetMonitor(const std::wstring& device);
+    const std::wstring& monitorDevice() const noexcept { return monitorDevice_; }
     // 当前是否已注册为 AppBar（预留工作区），诊断/测试用。
     bool appBarActive() const noexcept { return appBarRegistered_; }
     bool visible() const noexcept { return visible_; }
@@ -106,6 +110,8 @@ private:
     void RegisterAppBar();
     void UnregisterAppBar();
     void UpdateAppBarPos();
+    void ResolveMonitor(bool logChange);
+    bool WorkArea(RECT* out) const;
     void SetHover(int index);
     void StartAnimation();
     void StopAnimation();
@@ -124,6 +130,10 @@ private:
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
+    MonitorInfo monitor_;            // 当前所在显示器
+    std::wstring monitorDevice_;     // 期望的显示器设备名（空 = 主显示器）
+    UINT dpi_ = 96;                  // 当前布局 DPI（来自所在显示器或 WM_DPICHANGED）
+    int iconPx_ = 0;                 // 图标线程最近一次按此像素尺寸提取
     std::vector<DockItem> configuredItems_;
     std::vector<DockRunningItem> runningItems_;
     std::function<void(const std::wstring&)> runningActivate_;

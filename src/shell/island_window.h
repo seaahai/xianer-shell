@@ -8,6 +8,7 @@
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
+#include "platform/monitor.h"
 #include "services/media_session.h"
 #include "services/spectrum.h"
 #include "services/sysmonitor.h"
@@ -34,6 +35,8 @@ public:
     IslandWindow& operator=(const IslandWindow&) = delete;
 
     bool Create();
+    // 指定灵动岛所在显示器（设备名，空串 = 主显示器）。
+    void SetMonitor(const std::wstring& device);
     void Show();
     void Hide();
     void Toggle();
@@ -48,6 +51,8 @@ private:
 
     bool EnsureRenderer();
     void ReleaseRenderer();
+    void ResolveMonitor(bool logChange);
+    bool MonitorRect(RECT* out) const;
     void ApplyGeometry();
     void SetState(State next);
     void StartCollapse(UINT ms);
@@ -62,6 +67,9 @@ private:
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
+    MonitorInfo monitor_;         // 当前所在显示器
+    std::wstring monitorDevice_;  // 期望的显示器设备名（空 = 主显示器）
+    UINT dpi_ = 96;               // 当前布局 DPI
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;
     TextRenderer text_;

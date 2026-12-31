@@ -81,10 +81,34 @@ IslandWindow::~IslandWindow() {
     if (hinst_) UnregisterClassW(kIslandClass, hinst_);
 }
 
-float IslandWindow::DpiScale() const {
-    UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
-    if (dpi == 0) dpi = 96;
-    return static_cast<float>(dpi) / 96.0f;
+float IslandWindow::DpiScale() const { return UiScaleForDpi(dpi_); }
+
+void IslandWindow::ResolveMonitor(bool logChange) {
+    bool found = false;
+    MonitorInfo m = FindMonitor(monitorDevice_, &found);
+    if (!found && !monitorDevice_.empty()) {
+        log::Line(L"Island: monitor '%ls' not available, falling back to primary '%ls'", monitorDevice_.c_str(),
+                  m.device.c_str());
+    }
+    monitor_ = std::move(m);
+    const UINT newDpi = monitor_.dpiX ? monitor_.dpiX : 96;
+    if (logChange || newDpi != dpi_) {
+        log::Line(L"Island: monitor '%ls' %dx%d @ %u DPI (scale %.2f)", monitor_.device.c_str(),
+                  RectWidth(monitor_.bounds), RectHeight(monitor_.bounds), newDpi, UiScaleForDpi(newDpi));
+    }
+    dpi_ = newDpi;
+}
+
+bool IslandWindow::MonitorRect(RECT* out) const {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (monitor_.handle && GetMonitorInfoW(monitor_.handle, &mi)) {
+        *out = mi.rcMonitor;
+        return true;
+    }
+    if (monitor_.handle) *out = monitor_.bounds;
+    else *out = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    return false;
 }
 
 float IslandWindow::LogicalWidth(State s) const {
@@ -129,7 +153,19 @@ bool IslandWindow::Create() {
         log::Line(L"Island: CreateWindowEx failed: %lu", GetLastError());
         return false;
     }
+    ResolveMonitor(true);
     return true;
+}
+
+void IslandWindow::SetMonitor(const std::wstring& device) {
+    if (monitorDevice_ == device) return;
+    monitorDevice_ = device;
+    if (!hwnd_) return;
+    ResolveMonitor(true);
+    if (visible_ && renderer_) {
+        ApplyGeometry();
+        Render();
+    }
 }
 
 bool IslandWindow::EnsureRenderer() {
@@ -155,15 +191,14 @@ void IslandWindow::ApplyGeometry() {
     const float s = DpiScale();
     const UINT pw = static_cast<UINT>(std::lround(LogicalWidth(state_) * s));
     const UINT ph = static_cast<UINT>(std::lround(LogicalHeight(state_) * s));
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    int x = 0;
-    int y = static_cast<int>(std::lround(kTopMargin * s));
-    if (GetMonitorInfoW(mon, &mi)) {
-        x = mi.rcMonitor.left + ((mi.rcMonitor.right - mi.rcMonitor.left) - static_cast<int>(pw)) / 2;
-        y = mi.rcMonitor.top + static_cast<int>(std::lround(kTopMargin * s));
-    }
+    RECT area{};
+    MonitorRect(&area);
+    int x = area.left + (RectWidth(area) - static_cast<int>(pw)) / 2;
+    if (static_cast<int>(pw) > RectWidth(area)) x = area.left;
+    int y = area.top + static_cast<int>(std::lround(kTopMargin * s));
+    // 安全收拢：窗口始终留在目标显示器内（超高/超宽时贴左上角）
+    x = std::max<int>(area.left, std::min<int>(x, area.right - static_cast<int>(pw)));
+    if (static_cast<int>(pw) >= RectWidth(area)) x = area.left;
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(pw), static_cast<int>(ph), SWP_NOACTIVATE);
 
     if (!surface_.valid() || surface_.width() != pw || surface_.height() != ph) {
@@ -550,13 +585,24 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return inside ? HTCLIENT : HTTRANSPARENT;
         }
-        case WM_DPICHANGED:
-            ApplyGeometry();
-            Render();
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wp) ? HIWORD(wp) : LOWORD(wp);
+            if (newDpi && newDpi != dpi_) {
+                dpi_ = newDpi;
+                log::Line(L"Island: dpi -> %u (scale %.2f)", dpi_, DpiScale());
+            }
+            if (visible_ && renderer_) {
+                ApplyGeometry();
+                Render();
+            }
             return 0;
+        }
         case WM_DISPLAYCHANGE:
-            ApplyGeometry();
-            Render();
+            ResolveMonitor(true);
+            if (visible_ && renderer_) {
+                ApplyGeometry();
+                Render();
+            }
             return 0;
         case WM_ERASEBKGND:
             return 1;

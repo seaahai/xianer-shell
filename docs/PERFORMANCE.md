@@ -243,3 +243,30 @@ What `launchpad_anim_e2e.py` verifies on the real binary:
 - Screenshots kept for review: `lpa_1_page1.png`, `lpa_3_mid_slide.png` (old page leaving left, fully populated page 2 arriving from the right), `lpa_2_page2.png`, `lpa_4_run2_page1.png`.
 
 Regressions run after this change (all pass): `XianerSettingsTests` (new `TestLaunchpadAnim`, `TestIconCache`: easing bounds/monotonicity, slide offsets at both ends + adjacency invariant, cache key normalisation, encode/decode round-trip, rejection of bad magic/version/dimensions/truncated/trailing bytes, stamp/path mismatch misses, corrupt-file miss, atomic store, prune), `launchpad_e2e.py`, `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `panel_e2e.py` and `island_e2e.py`.
+
+## M5 — multi-monitor and per-monitor DPI
+
+Measured on the development machine (single monitor `\\.\DISPLAY1`, 3840×2160 @ 150%, work area `0,0,3840,2088`, Windows 11 build 26300), local Release build:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 825,344 bytes (806 KB) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 393,437 bytes (384 KB) | ≤ 3 MB |
+| Resident cost of the monitor module | none — `EnumerateMonitors()` is only called when the tray menu opens; windows cache one `MonitorInfo` (handle, two RECTs, two UINTs, device string) | — |
+| Settled cost of a DPI change | one layout pass + icon re-extraction on the icon worker thread; no polling timer | — |
+| Idle frames rendered after a DPI/display change | 0 (one `Render()` after the layout, then paint-driven only) | 0 |
+
+The development machine has only one physical monitor, so real cross-monitor drags and hot-plug layouts were not exercised here. Per-monitor DPI is verified with a synchronous test hook (`XIANER_TEST_HOOKS=1`, message `WM_APP + 900`) that makes the app send itself a `WM_DPICHANGED` with an arbitrary DPI and suggested rectangle to the target window; the window's normal `WM_DPICHANGED` handler then runs unchanged. `WM_DISPLAYCHANGE` is sent directly by the test.
+
+What `display_e2e.py` verifies on the real binary (about 70 assertions):
+
+- **Monitor selection**: with `dock.monitor` / `island.monitor` set to a non-existent device `\\.\DISPLAY_FAKE_99`, both windows log the fallback (`monitor '…' not available, falling back to primary`) and place themselves on the primary monitor; the dock reserves `0,1872,3840,2088` (162 px = 84 logical bar + 24 logical margin), the island sits top-centred. Tray commands 1100/1140 reset both to `(primary)`, persist empty strings and re-resolve.
+- **Dock at 200% (192 DPI)**: `Dock: dpi -> 192 (scale 2.00)`, window 704×180 → 938×240 (±1 px rounding), AppBar strip 162 → 216 px (work area bottom 2088 → 1872), icon tiles re-extracted at 105×105 (from 79×79; screenshot stddev > 8 confirms real icons, not blank squares). Back to 144 DPI restores the original geometry, strip and 79×79 icons.
+- **Island at 200%**: 252×54 → 336×72, still horizontally centred at the top margin and clamped to the monitor; back to 144 DPI restores 252×54 at the original position.
+- **Panel**: opens on the monitor under the cursor and centres in its work area (`Panel: open on '…'`); a suggested rectangle from `WM_DPICHANGED` is kept when it fits (`780×700` at 96 DPI placed at the suggested spot), clamped into the work area when it overflows (`1560×1400` → `2280,526` on the 4K desktop), and scaled to fit the work area at 300% (`2146×1926`, top clamped to the work-area top). Closing and reopening at 144 DPI returns to the centred 1170×1050 layout. `WM_DISPLAYCHANGE` logs the monitor and keeps the window inside the new work area.
+- **Launchpad**: opens on the cursor's monitor and centres (`1860×1200` at 150%); 192 DPI re-centres at `2480×1600` (scale 2.00); 300% is height-limited by the work area (scale 2.41, `2985×1926`) rather than growing off-screen; back at 150% and after `WM_DISPLAYCHANGE` the layout is identical to the first open, and the cached icon bitmaps are kept (only the page surfaces are recreated).
+- **Exit**: dock removes its AppBar, the work area returns to 2088, spectrum/media workers stop, exit code 0; settings restored by the test afterwards.
+
+Pure helpers covered by `XianerSettingsTests` (`TestMonitorHelpers`, `TestSettingsMonitorRoundTrip`): `UiScaleForDpi` (96 → 1.0, 144 → 1.5, 192 → 2.0, 288 → 3.0, clamped at 48–768), `UiFitScale` (unchanged when the work area is large enough, shrinks to 1.275 for the 1860×1200 launchpad at 1920×1040 @ 150%, fits the 780×700 panel at 200%, rejects an empty work area, floor 0.25), `CenterRectIn` / `ClampRectIn` (inside, oversize, negative origin), `MonitorLabel` (`显示器 1 · 3840×2160 · 150% · 主显示器` and non-primary form), `EnumerateMonitors` (at least the primary, work area inside bounds, DPI ≥ 48), `FindMonitor` (empty → primary, case-insensitive device match, missing → primary + `found = false`), `MonitorForPoint/Rect/Window`, and settings round-trip (missing/old files default to empty, wrong JSON types keep defaults, >128 chars truncated).
+
+Regressions run after this change (all pass): `XianerSettingsTests`, `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `island_e2e.py`, `panel_e2e.py`, `launchpad_e2e.py`, `launchpad_anim_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py`, `live_panel_e2e.py`. Screenshots kept for review: `display_lp_144.png`, `display_lp_192.png`, `display_lp_288.png` (launchpad rendered at 150%, 200% and 300%).

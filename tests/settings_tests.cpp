@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "platform/monitor.h"
 #include "services/account.h"
 #include "services/app_index.h"
 #include "services/autostart.h"
@@ -1061,6 +1062,111 @@ void TestIconCache() {
     RemoveDirectoryW(base.c_str());
 }
 
+
+void TestMonitorHelpers() {
+    using namespace xs;
+    CHECK(std::fabs(UiScaleForDpi(96) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(UiScaleForDpi(144) - 1.5f) < 1e-6f);
+    CHECK(std::fabs(UiScaleForDpi(0) - 1.0f) < 1e-6f);
+
+    // 高 DPI 大屏：取显示器 DPI 缩放
+    CHECK(std::fabs(UiFitScale(144, 3840, 1926, 1240.0f, 800.0f) - 1.5f) < 1e-5f);
+    CHECK(std::fabs(UiFitScale(144, 3840, 1926, 780.0f, 700.0f) - 1.5f) < 1e-5f);
+    // 1080p @ 150%：启动台 1240x800 放不下，按高度收窄到 1020/800
+    CHECK(std::fabs(UiFitScale(144, 1920, 1020, 1240.0f, 800.0f) - 1020.0f / 800.0f) < 1e-5f);
+    // 1080p @ 200%：面板按高度适配
+    CHECK(std::fabs(UiFitScale(192, 1920, 1040, 780.0f, 700.0f) - 1040.0f / 700.0f) < 1e-5f);
+    // 工作区非法时不参与适配
+    CHECK(std::fabs(UiFitScale(120, 0, 0, 1240.0f, 800.0f) - 1.25f) < 1e-5f);
+    // 极窄工作区有下限 0.25
+    CHECK(std::fabs(UiFitScale(144, 100, 100, 1240.0f, 800.0f) - 0.25f) < 1e-5f);
+
+    RECT work{0, 0, 3840, 1926};
+    RECT r = CenterRectIn(work, 660, 258);
+    CHECK(r.left == 1590 && r.top == 834 && r.right == 2250 && r.bottom == 1092);
+    work = RECT{100, 50, 1100, 750};
+    r = CenterRectIn(work, 200, 100);
+    CHECK(r.left == 500 && r.top == 350 && r.right == 700 && r.bottom == 450);
+    r = CenterRectIn(work, 1200, 800);  // 比工作区大：贴左上角
+    CHECK(r.left == 100 && r.top == 50 && r.right == 1300 && r.bottom == 850);
+
+    work = RECT{0, 0, 1920, 1080};
+    r = ClampRectIn(RECT{-100, -50, 500, 400}, work);
+    CHECK(r.left == 0 && r.top == 0 && r.right == 600 && r.bottom == 450);
+    r = ClampRectIn(RECT{1700, 900, 2500, 1400}, work);
+    CHECK(r.left == 1120 && r.top == 580 && r.right == 1920 && r.bottom == 1080);
+    r = ClampRectIn(RECT{200, 100, 1000, 700}, work);  // 已在工作区内：不动
+    CHECK(r.left == 200 && r.top == 100 && r.right == 1000 && r.bottom == 700);
+    r = ClampRectIn(RECT{-200, -200, 2200, 1300}, work);  // 比工作区大：贴左上角且保持尺寸
+    CHECK(r.left == 0 && r.top == 0 && r.right == 2400 && r.bottom == 1500);
+
+    MonitorInfo mi;
+    mi.bounds = RECT{0, 0, 3840, 2160};
+    mi.dpiX = 144;
+    mi.primary = true;
+    CHECK(MonitorLabel(mi, 0) == L"显示器 1 · 3840×2160 · 150% · 主显示器");
+    mi.bounds = RECT{3840, 0, 5760, 1080};
+    mi.dpiX = 120;
+    mi.primary = false;
+    CHECK(MonitorLabel(mi, 1) == L"显示器 2 · 1920×1080 · 125%");
+
+    const std::vector<MonitorInfo> mons = EnumerateMonitors();
+    CHECK(!mons.empty());
+    bool hasPrimary = false;
+    for (const MonitorInfo& m : mons) {
+        CHECK(m.handle != nullptr);
+        CHECK(RectWidth(m.bounds) > 0 && RectHeight(m.bounds) > 0);
+        CHECK(m.work.left >= m.bounds.left && m.work.top >= m.bounds.top);
+        CHECK(m.work.right <= m.bounds.right && m.work.bottom <= m.bounds.bottom);
+        CHECK(m.dpiX >= 48 && !m.device.empty());
+        if (m.primary) hasPrimary = true;
+    }
+    CHECK(hasPrimary);
+    CHECK(PrimaryMonitor().primary);
+    bool found = false;
+    const MonitorInfo primary = FindMonitor(L"", &found);
+    CHECK(found && primary.primary);
+    const MonitorInfo byDevice = FindMonitor(primary.device, &found);
+    CHECK(found && byDevice.device == primary.device);
+    const MonitorInfo missing = FindMonitor(L"\\\\.\\DISPLAY_NOT_EXIST", &found);
+    CHECK(!found && missing.primary);
+    const MonitorInfo win = MonitorForWindow(nullptr);
+    CHECK(win.handle != nullptr);
+    const MonitorInfo pt = MonitorForPoint(POINT{0, 0});
+    CHECK(pt.handle != nullptr);
+    const MonitorInfo rc = MonitorForRect(RECT{0, 0, 64, 64});
+    CHECK(rc.handle != nullptr);
+}
+
+void TestSettingsMonitorRoundTrip() {
+    Settings s;
+    CHECK(s.dockMonitor.empty() && s.islandMonitor.empty());
+    s.dockMonitor = L"\\\\.\\DISPLAY2";
+    s.islandMonitor = L"\\\\.\\DISPLAY1";
+    const std::string json = SettingsStore::ToJson(s);
+    CHECK(json.find("\"monitor\": \"\\\\\\\\.\\\\DISPLAY2\"") != std::string::npos);
+    Settings back;
+    std::string err;
+    CHECK(SettingsStore::FromJson(json, back, &err));
+    CHECK(back.dockMonitor == s.dockMonitor);
+    CHECK(back.islandMonitor == s.islandMonitor);
+    // 旧文件没有 monitor 字段时默认主显示器（空串）
+    Settings old;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"visible\":true},\"island\":{\"visible\":true}}", old, &err));
+    CHECK(old.dockMonitor.empty() && old.islandMonitor.empty());
+    // 类型不符时保留默认
+    Settings bad;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"monitor\":123},\"island\":{\"monitor\":true}}", bad, &err));
+    CHECK(bad.dockMonitor.empty() && bad.islandMonitor.empty());
+    // 超长字符串截断到 128 个字符
+    std::string longMon = "{\"dock\":{\"monitor\":\"";
+    longMon += std::string(300, 'A');
+    longMon += "\"}}";
+    Settings clamped;
+    CHECK(SettingsStore::FromJson(longMon, clamped, &err));
+    CHECK(clamped.dockMonitor.size() == 128);
+}
+
 }  // namespace
 
 int main() {
@@ -1086,6 +1192,8 @@ int main() {
     TestSettingsIslandRoundTrip();
     TestLaunchpadAnim();
     TestIconCache();
+    TestMonitorHelpers();
+    TestSettingsMonitorRoundTrip();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

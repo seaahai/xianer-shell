@@ -17,6 +17,7 @@
 #include "core/surface.h"
 #include "core/text.h"
 #include "platform/image_decode.h"
+#include "platform/monitor.h"
 #include "services/account.h"
 #include "services/online_library.h"
 #include "services/settings.h"
@@ -124,8 +125,12 @@ private:
     bool EnsureRenderer();
     bool RecreateSurface();
     void ReleaseRenderer();
+    void UpdateScaleFor(const MonitorInfo& m);
+    RECT WorkArea() const;
     void PlaceWindow();
     void ShowView(View view);
+    void ApplyDpiChange(UINT newDpi, const RECT* suggested);
+    void HandleDisplayChange();
     float DpiScale() const;
 
     // 绘制
@@ -176,6 +181,9 @@ private:
     Settings* model_ = nullptr;
     PanelActions actions_;
 
+    HMONITOR monitor_ = nullptr;  // 面板当前所在显示器
+    UINT dpi_ = 96;               // 该显示器的有效 DPI
+    float scale_ = 1.0f;          // 实际界面缩放（按工作区适配后的值）
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;
     TextRenderer text_;

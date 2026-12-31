@@ -83,10 +83,38 @@ DockWindow::~DockWindow() {
     if (hinst_) UnregisterClassW(kDockClass, hinst_);
 }
 
-float DockWindow::DpiScale() const {
-    UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
-    if (dpi == 0) dpi = 96;
-    return static_cast<float>(dpi) / 96.0f;
+float DockWindow::DpiScale() const { return UiScaleForDpi(dpi_); }
+
+void DockWindow::ResolveMonitor(bool logChange) {
+    bool found = false;
+    MonitorInfo m = FindMonitor(monitorDevice_, &found);
+    if (!found && !monitorDevice_.empty()) {
+        log::Line(L"Dock: monitor '%ls' not available, falling back to primary '%ls'", monitorDevice_.c_str(),
+                  m.device.c_str());
+    }
+    monitor_ = std::move(m);
+    const UINT newDpi = monitor_.dpiX ? monitor_.dpiX : 96;
+    if (logChange || newDpi != dpi_) {
+        log::Line(L"Dock: monitor '%ls' %dx%d @ %u DPI (scale %.2f, work %ld,%ld,%ld,%ld)", monitor_.device.c_str(),
+                  RectWidth(monitor_.bounds), RectHeight(monitor_.bounds), newDpi, UiScaleForDpi(newDpi),
+                  monitor_.work.left, monitor_.work.top, monitor_.work.right, monitor_.work.bottom);
+    }
+    dpi_ = newDpi;
+}
+
+bool DockWindow::WorkArea(RECT* out) const {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (monitor_.handle && GetMonitorInfoW(monitor_.handle, &mi)) {
+        *out = mi.rcWork;
+        return true;
+    }
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, out, 0)) return true;
+    out->left = 0;
+    out->top = 0;
+    out->right = GetSystemMetrics(SM_CXSCREEN);
+    out->bottom = GetSystemMetrics(SM_CYSCREEN);
+    return false;
 }
 
 float DockWindow::LogicalWidth() const {
@@ -126,6 +154,7 @@ bool DockWindow::Create() {
         return false;
     }
 
+    ResolveMonitor(true);
     RebuildModel();
     Layout();
     log::Line(L"Dock: created with %zu items", items_.size());
@@ -242,9 +271,7 @@ void DockWindow::Layout() {
         y = stripBottom - margin - static_cast<int>(winH);
     } else {
         RECT wa{};
-        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-            wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        }
+        WorkArea(&wa);
         x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
         y = wa.bottom - static_cast<int>(winH) - margin;
     }
@@ -267,6 +294,18 @@ void DockWindow::Layout() {
         } else {
             log::Line(L"Dock: background surface create failed (%ux%u)", winW, winH);
         }
+    }
+
+    // DPI 变化（迁移到另一块显示器或系统缩放变化）时已有点阵图尺寸不对，重新提取图标；
+    // 新图标到位前先按旧位图缩放绘制，不出现空白。
+    const int newIconPx = IconPixelSize();
+    if (newIconPx != iconPx_) {
+        iconPx_ = newIconPx;
+        for (auto& it : items_) {
+            it.iconLoaded = false;
+            it.iconQueued = false;
+        }
+        log::Line(L"Dock: icon size -> %d px", newIconPx);
     }
 
     const UINT tilePx = static_cast<UINT>(std::lround(kTile * s * kRenderScale));
@@ -318,8 +357,13 @@ void DockWindow::UpdateAppBarPos() {
     const LONG strip = static_cast<LONG>(std::lround((kBarHeight + kBottomMargin) * s));
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    if (!GetMonitorInfoW(mon, &mi)) {
+    HMONITOR mon = monitor_.handle;
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        // 显示器被拔掉或句柄失效：重新解析显示器（会回落到主显示器）再取几何
+        ResolveMonitor(true);
+        mon = monitor_.handle;
+    }
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
         inAppBarUpdate_ = false;
         return;
     }
@@ -631,6 +675,18 @@ void DockWindow::OnIconReady(uint64_t token) {
     log::Line(L"Dock: icon ready '%ls' (%dx%d)", it.name.c_str(), px.width, px.height);
 }
 
+void DockWindow::SetMonitor(const std::wstring& device) {
+    if (monitorDevice_ == device) return;
+    monitorDevice_ = device;
+    if (!hwnd_) return;
+    ResolveMonitor(true);
+    const bool wasAppBar = appBarRegistered_;
+    if (wasAppBar) UnregisterAppBar();
+    if (visible_ && wasAppBar) RegisterAppBar();
+    if (visible_ && appBarRegistered_) UpdateAppBarPos();
+    Layout();
+}
+
 void DockWindow::Show() {
     if (!hwnd_) return;
     autoHidden_ = false;
@@ -814,12 +870,19 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
-        case WM_DPICHANGED:
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wp) ? HIWORD(wp) : LOWORD(wp);
+            if (newDpi && newDpi != dpi_) {
+                dpi_ = newDpi;
+                log::Line(L"Dock: dpi -> %u (scale %.2f)", dpi_, DpiScale());
+            }
             UpdateAppBarPos();
             Layout();
             return 0;
+        }
         case WM_DISPLAYCHANGE:
-            UpdateAppBarPos();
+            ResolveMonitor(true);
+            if (visible_) UpdateAppBarPos();
             Layout();
             return 0;
         case WM_SETTINGCHANGE:

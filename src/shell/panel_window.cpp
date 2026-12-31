@@ -135,10 +135,19 @@ PanelWindow::~PanelWindow() {
     if (hinst_) UnregisterClassW(kPanelClass, hinst_);
 }
 
-float PanelWindow::DpiScale() const {
-    UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
-    if (dpi == 0) dpi = 96;
-    return static_cast<float>(dpi) / 96.0f;
+float PanelWindow::DpiScale() const { return scale_ > 0.0f ? scale_ : 1.0f; }
+
+void PanelWindow::UpdateScaleFor(const MonitorInfo& m) {
+    monitor_ = m.handle;
+    dpi_ = m.dpiX ? m.dpiX : 96;
+    scale_ = UiFitScale(dpi_, RectWidth(m.work), RectHeight(m.work), kWidth, kHeight);
+}
+
+RECT PanelWindow::WorkArea() const {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (monitor_ && GetMonitorInfoW(monitor_, &mi)) return mi.rcWork;
+    return PrimaryMonitor().work;
 }
 
 bool PanelWindow::EnsureWindow() {
@@ -206,13 +215,51 @@ void PanelWindow::PlaceWindow() {
     const float s = DpiScale();
     const int w = static_cast<int>(std::lround(kWidth * s));
     const int h = static_cast<int>(std::lround(kHeight * s));
-    RECT wa{};
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    const RECT rc = CenterRectIn(WorkArea(), w, h);
+    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
+}
+
+void PanelWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
+    // WM_DPICHANGED 的 wParam 给出新 DPI，lParam 给出系统建议的矩形（位于新显示器上）。
+    // 面板可拖动：保留建议位置并收拢进新显示器工作区；尺寸按新缩放重算。
+    MonitorInfo target = suggested ? MonitorForRect(*suggested) : MonitorForWindow(hwnd_);
+    const UINT oldDpi = dpi_;
+    monitor_ = target.handle;
+    dpi_ = newDpi ? newDpi : target.dpiX;
+    if (!dpi_) dpi_ = 96;
+    const RECT work = WorkArea();
+    scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    const int w = static_cast<int>(std::lround(kWidth * scale_));
+    const int h = static_cast<int>(std::lround(kHeight * scale_));
+    RECT want;
+    if (suggested) {
+        RECT rc{suggested->left, suggested->top, suggested->left + w, suggested->top + h};
+        want = ClampRectIn(rc, work);
+    } else {
+        want = CenterRectIn(work, w, h);
     }
-    const int x = wa.left + ((wa.right - wa.left) - w) / 2;
-    const int y = wa.top + ((wa.bottom - wa.top) - h) / 2;
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    SetWindowPos(hwnd_, HWND_TOPMOST, want.left, want.top, w, h, SWP_NOACTIVATE);
+    if (RecreateSurface()) Render();
+    log::Line(L"Panel: dpi %u -> %u on '%ls' (%dx%d, scale %.2f)", oldDpi, dpi_, target.device.c_str(), w, h, scale_);
+}
+
+void PanelWindow::HandleDisplayChange() {
+    if (!visible_ || !renderer_ || !hwnd_) return;
+    const MonitorInfo target = MonitorForWindow(hwnd_);
+    monitor_ = target.handle;
+    dpi_ = target.dpiX ? target.dpiX : 96;
+    const RECT work = WorkArea();
+    scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    const int w = static_cast<int>(std::lround(kWidth * scale_));
+    const int h = static_cast<int>(std::lround(kHeight * scale_));
+    RECT cur{};
+    GetWindowRect(hwnd_, &cur);
+    const RECT want = ClampRectIn(RECT{cur.left, cur.top, cur.left + w, cur.top + h}, work);
+    SetWindowPos(hwnd_, HWND_TOPMOST, want.left, want.top, w, h, SWP_NOACTIVATE);
+    const bool resized = !surface_.valid() || surface_.width() != static_cast<UINT>(w) ||
+                         surface_.height() != static_cast<UINT>(h);
+    if (!resized || RecreateSurface()) Render();
+    log::Line(L"Panel: display change on '%ls' (%dx%d, scale %.2f)", target.device.c_str(), w, h, scale_);
 }
 
 void PanelWindow::ShowSettings() { ShowView(View::Settings); }
@@ -222,8 +269,24 @@ void PanelWindow::ShowLibrary() { ShowView(View::Library); }
 void PanelWindow::ShowView(View view) {
     view_ = view;
     if (!EnsureWindow()) return;
+    // 在鼠标所在显示器上打开（多显示器下符合「在哪块屏幕点就在哪块屏幕弹」的直觉）
+    POINT cursor{};
+    if (!GetCursorPos(&cursor)) cursor = POINT{0, 0};
+    const MonitorInfo active = MonitorForPoint(cursor);
+    const HMONITOR oldMonitor = monitor_;
+    const float oldScale = scale_;
+    UpdateScaleFor(active);
+    const bool monitorChanged = active.handle != oldMonitor || scale_ != oldScale;
     PlaceWindow();
     if (!EnsureRenderer()) return;
+    const UINT ew = static_cast<UINT>(std::lround(kWidth * scale_));
+    const UINT eh = static_cast<UINT>(std::lround(kHeight * scale_));
+    if (surface_.width() != ew || surface_.height() != eh) {
+        if (!RecreateSurface()) return;
+    }
+    if (!visible_ || monitorChanged) {
+        log::Line(L"Panel: open on '%ls' (%ux%u, dpi %u, scale %.2f)", active.device.c_str(), ew, eh, dpi_, scale_);
+    }
     if (!visible_) {
         ShowWindow(hwnd_, SW_SHOW);
         visible_ = true;
@@ -844,11 +907,12 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == HTCAPTION) return 0;
             break;
         case WM_DPICHANGED:
-        case WM_DISPLAYCHANGE:
             if (visible_ && renderer_) {
-                PlaceWindow();
-                if (RecreateSurface()) Render();
+                ApplyDpiChange(HIWORD(wp) ? HIWORD(wp) : LOWORD(wp), reinterpret_cast<const RECT*>(lp));
             }
+            return 0;
+        case WM_DISPLAYCHANGE:
+            HandleDisplayChange();
             return 0;
         case WM_CLOSE:
             Hide();

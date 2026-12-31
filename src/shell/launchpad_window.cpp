@@ -66,10 +66,19 @@ LaunchpadWindow::~LaunchpadWindow() {
     if (hinst_) UnregisterClassW(kClass, hinst_);
 }
 
-float LaunchpadWindow::DpiScale() const {
-    UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 0;
-    if (dpi == 0) dpi = 96;
-    return static_cast<float>(dpi) / 96.0f;
+float LaunchpadWindow::DpiScale() const { return scale_ > 0.0f ? scale_ : 1.0f; }
+
+void LaunchpadWindow::UpdateScaleFor(const MonitorInfo& m) {
+    monitor_ = m.handle;
+    dpi_ = m.dpiX ? m.dpiX : 96;
+    scale_ = UiFitScale(dpi_, RectWidth(m.work), RectHeight(m.work), kWidth, kHeight);
+}
+
+RECT LaunchpadWindow::WorkArea() const {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (monitor_ && GetMonitorInfoW(monitor_, &mi)) return mi.rcWork;
+    return PrimaryMonitor().work;
 }
 
 bool LaunchpadWindow::EnsureWindow() {
@@ -160,15 +169,51 @@ void LaunchpadWindow::PlaceWindow() {
     const float s = DpiScale();
     const int w = static_cast<int>(std::lround(kWidth * s));
     const int h = static_cast<int>(std::lround(kHeight * s));
-    RECT wa{};
-    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        wa = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    const RECT rc = CenterRectIn(WorkArea(), w, h);
+    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
+}
+
+void LaunchpadWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
+    if (!hwnd_ || !visible_) return;
+    const MonitorInfo target = suggested ? MonitorForRect(*suggested) : MonitorForWindow(hwnd_);
+    const UINT oldDpi = dpi_;
+    monitor_ = target.handle;
+    dpi_ = newDpi ? newDpi : target.dpiX;
+    if (!dpi_) dpi_ = 96;
+    const RECT work = WorkArea();
+    scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    const int w = static_cast<int>(std::lround(kWidth * scale_));
+    const int h = static_cast<int>(std::lround(kHeight * scale_));
+    const RECT rc = CenterRectIn(work, w, h);
+    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
+    if (renderer_) {
+        // 图标位图与渲染器仍有效，只需按新尺寸重建三块表面并重画当前页
+        if (RecreateSurface()) {
+            ResetPageView();
+            EnsurePageIcons();
+        }
     }
-    const int waW = static_cast<int>(wa.right - wa.left);
-    const int waH = static_cast<int>(wa.bottom - wa.top);
-    const int x = static_cast<int>(wa.left) + std::max(0, (waW - w) / 2);
-    const int y = static_cast<int>(wa.top) + std::max(0, (waH - h) / 2);
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    log::Line(L"Launchpad: dpi %u -> %u on '%ls' (%dx%d, scale %.2f)", oldDpi, dpi_, target.device.c_str(), w, h,
+              scale_);
+}
+
+void LaunchpadWindow::HandleDisplayChange() {
+    if (!hwnd_ || !visible_) return;
+    const MonitorInfo target = MonitorForWindow(hwnd_);
+    monitor_ = target.handle;
+    dpi_ = target.dpiX ? target.dpiX : 96;
+    const RECT work = WorkArea();
+    scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    const int w = static_cast<int>(std::lround(kWidth * scale_));
+    const int h = static_cast<int>(std::lround(kHeight * scale_));
+    const RECT rc = CenterRectIn(work, w, h);
+    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
+    if (renderer_) {
+        if (!RecreateSurface()) return;
+        ResetPageView();
+        EnsurePageIcons();
+    }
+    log::Line(L"Launchpad: display change on '%ls' (%dx%d, scale %.2f)", target.device.c_str(), w, h, scale_);
 }
 
 // ---------------------------------------------------------------------------
@@ -534,8 +579,24 @@ void LaunchpadWindow::OnIconReady() {
 
 void LaunchpadWindow::Show() {
     if (!EnsureWindow()) return;
+    // 在鼠标所在显示器上居中打开；缩放取该显示器 DPI 与工作区可容纳值的较小者
+    POINT cursor{};
+    if (!GetCursorPos(&cursor)) cursor = POINT{0, 0};
+    const MonitorInfo active = MonitorForPoint(cursor);
+    const HMONITOR oldMonitor = monitor_;
+    const float oldScale = scale_;
+    UpdateScaleFor(active);
+    const bool monitorChanged = active.handle != oldMonitor || scale_ != oldScale;
     PlaceWindow();
     if (!EnsureRenderer()) return;
+    const UINT ew = static_cast<UINT>(std::lround(kWidth * scale_));
+    const UINT eh = static_cast<UINT>(std::lround(kHeight * scale_));
+    if (surface_.width() != ew || surface_.height() != eh) {
+        if (!RecreateSurface()) return;
+    }
+    if (!visible_ || monitorChanged) {
+        log::Line(L"Launchpad: open on '%ls' (%ux%u, dpi %u, scale %.2f)", active.device.c_str(), ew, eh, dpi_, scale_);
+    }
     query_.clear();
     page_ = 0;
     hovered_ = -1;
@@ -896,17 +957,10 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEACTIVATE:
             return MA_ACTIVATE;
         case WM_DPICHANGED:
+            ApplyDpiChange(HIWORD(wp) ? HIWORD(wp) : LOWORD(wp), reinterpret_cast<const RECT*>(lp));
+            return 0;
         case WM_DISPLAYCHANGE:
-            if (visible_ && renderer_) {
-                PlaceWindow();
-                if (RecreateSurface()) {
-                    icons_.clear();
-                    requested_.clear();
-                    hovered_ = -1;
-                    ResetPageView();
-                    EnsurePageIcons();
-                }
-            }
+            HandleDisplayChange();
             return 0;
         case WM_CLOSE:
             Hide();

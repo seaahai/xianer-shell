@@ -17,6 +17,7 @@
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
+#include "platform/monitor.h"
 #include "platform/shell_icon.h"
 #include "services/app_index.h"
 #include "services/icon_cache.h"
@@ -98,7 +99,11 @@ private:
     bool EnsureRenderer();
     bool RecreateSurface();
     void ReleaseRenderer();
+    void UpdateScaleFor(const MonitorInfo& m);
+    RECT WorkArea() const;
     void PlaceWindow();
+    void ApplyDpiChange(UINT newDpi, const RECT* suggested);
+    void HandleDisplayChange();
     float DpiScale() const;
 
     void EnsureApps();
@@ -134,6 +139,9 @@ private:
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
+    HMONITOR monitor_ = nullptr;  // 当前所在显示器
+    UINT dpi_ = 96;               // 该显示器的有效 DPI
+    float scale_ = 1.0f;          // 实际界面缩放（按工作区适配后的值）
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;        // 外框：背景、标题、搜索框、关闭按钮、分页圆点、页脚
     Surface pages_[2];       // 页面磁贴：静止时 curSlot_ 在 (0,0)，另一块停在右侧屏外

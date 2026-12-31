@@ -101,6 +101,7 @@ std::string SettingsStore::ToJson(const Settings& s) {
 
     JsonValue dock = JsonValue::MakeObject();
     dock["visible"] = JsonValue(s.dockVisible);
+    dock["monitor"] = JsonValue(Utf8FromWide(s.dockMonitor));
     JsonValue items = JsonValue::MakeArray();
     for (const auto& it : s.dockItems) {
         JsonValue entry = JsonValue::MakeObject();
@@ -119,6 +120,7 @@ std::string SettingsStore::ToJson(const Settings& s) {
 
     JsonValue island = JsonValue::MakeObject();
     island["visible"] = JsonValue(s.islandVisible);
+    island["monitor"] = JsonValue(Utf8FromWide(s.islandMonitor));
     root["island"] = std::move(island);
 
     JsonValue account = JsonValue::MakeObject();
@@ -146,6 +148,11 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
     if (const JsonValue* dock = root.Find("dock"); dock && dock->is_object()) {
         if (const JsonValue* vis = dock->Find("visible"); vis && vis->is_bool()) {
             s.dockVisible = vis->as_bool();
+        }
+        if (const JsonValue* mon = dock->Find("monitor"); mon && mon->is_string()) {
+            std::wstring w = WideFromUtf8(mon->as_string());
+            if (w.size() > 128) w.resize(128);
+            s.dockMonitor = std::move(w);
         }
         if (const JsonValue* items = dock->Find("items"); items && items->is_array()) {
             for (const JsonValue& entry : items->items()) {
@@ -181,6 +188,11 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
 
     if (const JsonValue* island = root.Find("island"); island && island->is_object()) {
         if (const JsonValue* v = island->Find("visible"); v && v->is_bool()) s.islandVisible = v->as_bool();
+        if (const JsonValue* v = island->Find("monitor"); v && v->is_string()) {
+            std::wstring w = WideFromUtf8(v->as_string());
+            if (w.size() > 128) w.resize(128);
+            s.islandMonitor = std::move(w);
+        }
     }
 
     if (const JsonValue* acct = root.Find("account"); acct && acct->is_object()) {

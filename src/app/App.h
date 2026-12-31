@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "platform/monitor.h"
 #include "platform/tray.h"
 #include "services/settings.h"
 #include "services/wallpaper.h"
@@ -55,6 +56,8 @@ private:
     void RemovePinnedItem(const DockContextTarget& target);
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
+    void SetDockMonitor(const std::wstring& device);
+    void SetIslandMonitor(const std::wstring& device);
     void SetDockItems(std::vector<DockItem> items);
     void AddDockApp();
     void Shutdown();
@@ -72,6 +75,8 @@ private:
     std::unique_ptr<TaskbarMirror> mirror_;
     std::unique_ptr<IslandWindow> island_;
     UINT taskbarCreatedMsg_ = 0;
+    bool testHooks_ = false;                 // 仅当环境变量 XIANER_TEST_HOOKS=1 时开启合成 DPI 测试消息
+    std::vector<MonitorInfo> menuMonitors_;  // 托盘菜单构建时的显示器快照，供命令下标查找
 
     WallpaperWorker wallpaperWorker_;
     std::wstring applyingSource_;

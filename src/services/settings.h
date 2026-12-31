@@ -30,6 +30,8 @@ struct AccountSettings {
 struct Settings {
     bool dockVisible = true;
     bool islandVisible = true;        // 顶部灵动岛是否显示
+    std::wstring dockMonitor;         // Dock 所在显示器设备名（空 = 主显示器）
+    std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）
     std::vector<DockItem> dockItems;  // 空 = 使用内置默认项（DefaultDockItems）
     WallpaperSettings wallpaper;
     AccountSettings account;

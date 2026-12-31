@@ -43,6 +43,7 @@ endfunction()
 set(XIANER_CORE_SOURCES
   src/core/json.cpp
   src/platform/log.cpp
+  src/platform/monitor.cpp
   src/platform/paths.cpp
   src/services/account.cpp
   src/services/app_index.cpp
@@ -99,6 +100,7 @@ target_link_libraries(XianerShell PRIVATE
   dwmapi
   windowsapp
   iphlpapi
+  shcore
 )
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "XianerShell"
@@ -111,6 +113,6 @@ if(XIANER_BUILD_TESTS)
     ${XIANER_CORE_SOURCES}
   )
   xianer_configure_target(XianerSettingsTests)
-  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi windowsapp iphlpapi)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi windowsapp iphlpapi shcore)
   add_test(NAME settings COMMAND XianerSettingsTests)
 endif()
