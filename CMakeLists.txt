@@ -16,8 +16,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_executable(XianerShell WIN32
   src/main.cpp
   src/app/App.cpp
+  src/core/renderer.cpp
   src/platform/log.cpp
   src/platform/tray.cpp
+  src/shell/dock_window.cpp
   res/app.rc
 )
 
@@ -28,6 +30,8 @@ target_compile_definitions(XianerShell PRIVATE
   _UNICODE
   NOMINMAX
   WIN32_LEAN_AND_MEAN
+  _WIN32_WINNT=0x0A00
+  WINVER=0x0A00
   APP_VERSION="${PROJECT_VERSION}"
   APP_VERSION_W=L"${PROJECT_VERSION}"
 )
@@ -51,6 +55,10 @@ endif()
 target_link_libraries(XianerShell PRIVATE
   user32
   shell32
+  d3d11
+  dxgi
+  d2d1
+  dcomp
 )
 
 set_target_properties(XianerShell PROPERTIES

@@ -10,6 +10,7 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"XianerShell.Host";
 constexpr wchar_t kMutexName[] = L"Local\\XianerShell.SingleInstance.v1";
 constexpr UINT kMsgTray = WM_APP + 1;
+constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdExit = 1001;
 
 }  // namespace
@@ -38,6 +39,13 @@ int App::Run(int showCmd) {
         rc = 1;
     } else {
         EnsureTray();
+        dock_ = std::make_unique<DockWindow>(hinst_);
+        if (dock_->Create()) {
+            dock_->Show();
+        } else {
+            log::Line(L"Dock window unavailable; continuing with tray only.");
+            dock_.reset();
+        }
         MSG msg{};
         while (true) {
             const BOOL r = GetMessageW(&msg, nullptr, 0, 0);
@@ -82,6 +90,10 @@ void App::EnsureTray() {
 void App::ShowTrayMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    if (dock_) {
+        AppendMenuW(menu, MF_STRING, kCmdToggleDock, dock_->visible() ? L"隐藏 Dock" : L"显示 Dock");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer Shell");
 
     POINT pt{};
@@ -93,6 +105,7 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
+    dock_.reset();
     if (tray_) {
         tray_->Remove();
         tray_.reset();
@@ -135,6 +148,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND:
             if (LOWORD(wp) == kCmdExit) {
                 DestroyWindow(hwnd);
+                return 0;
+            }
+            if (LOWORD(wp) == kCmdToggleDock) {
+                if (dock_) dock_->Toggle();
                 return 0;
             }
             break;

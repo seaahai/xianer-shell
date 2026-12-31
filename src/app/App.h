@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "platform/tray.h"
+#include "shell/dock_window.h"
 
 namespace xs {
 
@@ -32,6 +33,7 @@ private:
     HWND hwnd_ = nullptr;
     HICON icon_ = nullptr;
     std::unique_ptr<TrayIcon> tray_;
+    std::unique_ptr<DockWindow> dock_;
     UINT taskbarCreatedMsg_ = 0;
 };
 
