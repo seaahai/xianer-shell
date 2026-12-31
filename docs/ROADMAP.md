@@ -6,12 +6,15 @@
 - Single-instance host process, hidden message window, tray icon, log file
 - Per-monitor-V2 DPI manifest, static CRT, no runtime dependencies yet
 
-## M1 — Renderer + wallpaper + settings
+## M1 — Renderer + Dock icons + hover + wallpaper + settings
 
-- D3D11/D2D/DirectComposition core, animation scheduler, text and icon atlases
-- Settings store (JSON, atomic write) and a settings panel
-- Static wallpaper: local file to desktop via `IDesktopWallpaper`
-- Online library backed by xianer.vip REST API, thumbnail cache
+- [x] D3D11/D2D/DirectComposition core; one surface/visual per element, rasterized once
+- [x] Compositor-only hover magnification (transform animation, timer stops when settled)
+- [x] App icon extraction on a worker thread (`IShellItemImageFactory`) and click-to-launch
+- [ ] Settings store (JSON, atomic write) and a settings panel
+- [ ] Text rendering (DirectWrite) and generic icon/thumbnail atlas cache
+- [ ] Static wallpaper: local file to desktop via `IDesktopWallpaper`
+- [ ] Online library backed by xianer.vip REST API, thumbnail cache
 
 ## M2 — Account + Dock + taskbar mirroring
 

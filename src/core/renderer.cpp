@@ -18,15 +18,13 @@ D2D1_BITMAP_PROPERTIES1 TargetBitmapProps() {
 }  // namespace
 
 Renderer::~Renderer() {
-    for (auto& e : targets_) e.bitmap.Reset();
-    brush_.Reset();
-    dc_.Reset();
     root_.Reset();
     target_.Reset();
     dcomp_.Reset();
-    swap_.Reset();
+    dc_.Reset();
     d2dDevice_.Reset();
     d2dFactory_.Reset();
+    factory_.Reset();
     dxgiDevice_.Reset();
     d3dCtx_.Reset();
     d3d_.Reset();
@@ -34,9 +32,6 @@ Renderer::~Renderer() {
 
 bool Renderer::Init(HWND hwnd) {
     hwnd_ = hwnd;
-    dpi_ = GetDpiForWindow(hwnd);
-    if (dpi_ == 0) dpi_ = 96;
-
     if (!CreateDevice()) return false;
     if (!CreateComposition(hwnd)) return false;
     return true;
@@ -69,6 +64,13 @@ bool Renderer::CreateDevice() {
     hr = d3d_->QueryInterface(IID_PPV_ARGS(dxgiDevice_.Put()));
     if (FAILED(hr)) {
         log::Line(L"Renderer: QI IDXGIDevice failed (0x%08X)", hr);
+        return false;
+    }
+
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDevice_->GetAdapter(adapter.Put())) ||
+        FAILED(adapter->GetParent(IID_PPV_ARGS(factory_.Put())))) {
+        log::Line(L"Renderer: GetParent(IDXGIFactory2) failed");
         return false;
     }
 
@@ -118,17 +120,9 @@ bool Renderer::CreateComposition(HWND hwnd) {
     return true;
 }
 
-bool Renderer::CreateSwapChain(UINT width, UINT height) {
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgiDevice_->GetAdapter(adapter.Put()))) {
-        log::Line(L"Renderer: GetAdapter failed");
-        return false;
-    }
-    ComPtr<IDXGIFactory2> factory;
-    if (FAILED(adapter->GetParent(IID_PPV_ARGS(factory.Put())))) {
-        log::Line(L"Renderer: GetParent(IDXGIFactory2) failed");
-        return false;
-    }
+bool Renderer::CreateSurface(UINT width, UINT height, ComPtr<IDXGISwapChain1>& outSwap,
+                             ComPtr<IDCompositionVisual>& outVisual) {
+    if (!factory_ || !dcomp_ || !root_) return false;
 
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = width;
@@ -141,133 +135,44 @@ bool Renderer::CreateSwapChain(UINT width, UINT height) {
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
-    HRESULT hr = factory->CreateSwapChainForComposition(d3d_.Get(), &desc, nullptr, swap_.Put());
+    HRESULT hr = factory_->CreateSwapChainForComposition(d3d_.Get(), &desc, nullptr, outSwap.Put());
     if (FAILED(hr)) {
-        log::Line(L"Renderer: CreateSwapChainForComposition failed (0x%08X)", hr);
+        log::Line(L"Renderer: CreateSwapChainForComposition(%ux%u) failed (0x%08X)", width, height, hr);
         return false;
     }
 
-    hr = root_->SetContent(swap_.Get());
+    hr = dcomp_->CreateVisual(outVisual.Put());
     if (FAILED(hr)) {
-        log::Line(L"Renderer: SetContent failed (0x%08X)", hr);
+        outSwap.Reset();
         return false;
     }
-    hr = dcomp_->Commit();
+    hr = outVisual->SetContent(outSwap.Get());
     if (FAILED(hr)) {
-        log::Line(L"Renderer: Commit failed (0x%08X)", hr);
+        outVisual.Reset();
+        outSwap.Reset();
+        return false;
+    }
+    hr = root_->AddVisual(outVisual.Get(), TRUE, nullptr);
+    if (FAILED(hr)) {
+        outVisual.Reset();
+        outSwap.Reset();
         return false;
     }
     return true;
 }
 
-bool Renderer::Resize(UINT width, UINT height) {
-    if (width == 0 || height == 0) return false;
-    if (width == width_ && height == height_ && swap_) return true;
-
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    if (dpi != 0) dpi_ = dpi;
-
-    if (!swap_) {
-        if (!CreateSwapChain(width, height)) return false;
-        width_ = width;
-        height_ = height;
-        return true;
-    }
-
-    for (auto& e : targets_) {
-        e.bitmap.Reset();
-        e.surface = nullptr;
-    }
-    HRESULT hr = swap_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
-    if (FAILED(hr)) {
-        log::Line(L"Renderer: ResizeBuffers failed (0x%08X)", hr);
-        return false;
-    }
-    width_ = width;
-    height_ = height;
-    return true;
-}
-
-ID2D1Bitmap1* Renderer::GetTargetForCurrentBuffer() {
+bool Renderer::CreateBackBufferTarget(IDXGISwapChain1* swap, ComPtr<ID2D1Bitmap1>& outBitmap) {
     ComPtr<IDXGISurface> surface;
-    if (FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(surface.Put())))) return nullptr;
-
-    for (auto& e : targets_) {
-        if (e.surface == surface.Get() && e.bitmap) return e.bitmap.Get();
-    }
-
-    auto& entry = targets_[nextTarget_];
-    nextTarget_ ^= 1;
-    entry.bitmap.Reset();
-    entry.surface = surface.Get();
-
+    HRESULT hr = swap->GetBuffer(0, IID_PPV_ARGS(surface.Put()));
+    if (FAILED(hr)) return false;
     const D2D1_BITMAP_PROPERTIES1 props = TargetBitmapProps();
-    if (FAILED(dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, entry.bitmap.Put()))) {
-        entry.surface = nullptr;
-        log::Line(L"Renderer: CreateBitmapFromDxgiSurface failed");
-        return nullptr;
-    }
-    return entry.bitmap.Get();
+    hr = dc_->CreateBitmapFromDxgiSurface(surface.Get(), &props, outBitmap.Put());
+    return SUCCEEDED(hr);
 }
 
-bool Renderer::Render() {
-    if (!swap_ || width_ == 0 || height_ == 0) return false;
-
-    ID2D1Bitmap1* target = GetTargetForCurrentBuffer();
-    if (!target) return false;
-
-    if (!brush_) {
-        if (FAILED(dc_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f), brush_.Put()))) return false;
-    }
-
-    dc_->SetTarget(target);
-    dc_->BeginDraw();
-    dc_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-
-    const float w = static_cast<float>(width_);
-    const float h = static_cast<float>(height_);
-    const float stroke = 1.0f;
-    const float radius = (h - stroke) * 0.5f;
-
-    // 深色玻璃胶囊底
-    const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(
-        D2D1::RectF(stroke * 0.5f, stroke * 0.5f, w - stroke * 0.5f, h - stroke * 0.5f), radius, radius);
-    brush_->SetColor(D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.66f));
-    dc_->FillRoundedRectangle(&body, brush_.Get());
-    brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-    dc_->DrawRoundedRectangle(&body, brush_.Get(), stroke);
-
-    // 5 个图标占位块（M2 换成真实图标）
-    const int count = 5;
-    const float size = h * 0.50f;
-    const float gap = (w - static_cast<float>(count) * size) / static_cast<float>(count + 1);
-    for (int i = 0; i < count; ++i) {
-        const float x = gap + static_cast<float>(i) * (size + gap);
-        const float y = (h - size) * 0.5f;
-        const float r = size * 0.28f;
-        const D2D1_ROUNDED_RECT tile = D2D1::RoundedRect(D2D1::RectF(x, y, x + size, y + size), r, r);
-        brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, i == 0 ? 0.32f : 0.16f));
-        dc_->FillRoundedRectangle(&tile, brush_.Get());
-    }
-
-    const HRESULT hr = dc_->EndDraw();
-    dc_->SetTarget(nullptr);
-    if (hr == D2DERR_RECREATE_TARGET) {
-        for (auto& e : targets_) {
-            e.bitmap.Reset();
-            e.surface = nullptr;
-        }
-        brush_.Reset();
-        log::Line(L"Renderer: target recreated");
-        return false;
-    }
-    if (FAILED(hr)) {
-        log::Line(L"Renderer: EndDraw failed (0x%08X)", hr);
-        return false;
-    }
-
-    swap_->Present(1, 0);
-    return true;
+bool Renderer::Commit() {
+    if (!dcomp_) return false;
+    return SUCCEEDED(dcomp_->Commit());
 }
 
 }  // namespace xs

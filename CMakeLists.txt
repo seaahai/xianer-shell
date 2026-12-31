@@ -17,7 +17,9 @@ add_executable(XianerShell WIN32
   src/main.cpp
   src/app/App.cpp
   src/core/renderer.cpp
+  src/core/surface.cpp
   src/platform/log.cpp
+  src/platform/shell_icon.cpp
   src/platform/tray.cpp
   src/shell/dock_window.cpp
   res/app.rc
@@ -55,6 +57,7 @@ endif()
 target_link_libraries(XianerShell PRIVATE
   user32
   shell32
+  ole32
   d3d11
   dxgi
   d2d1

@@ -44,10 +44,10 @@ DirectComposition visual tree
   └─ Panel visuals (launchpad, settings, wallpaper library — created on open, released on close)
 ```
 
-- Each surface is a DComp visual with its own offset/scale/opacity; hover grow, fades and slides are `SetOffset/SetScale/SetOpacity` + a single `Commit`.
-- Text and icons are cached as atlases; no per-frame glyph layout.
+- Each surface is a DComp visual with its own transform/opacity; hover grow, fades and slides are `SetTransform`/`SetOffset`/`SetScale`/`SetOpacity` + a single `Commit`. The dock follows this today: glass bar = one surface, each icon tile = one surface rasterized once, hover magnification = `SetTransform` only.
+- Text and icons are cached as atlases; no per-frame glyph layout. App icons are extracted with `IShellItemImageFactory` on a worker STA thread and uploaded to a D2D bitmap on the UI thread via a posted message.
 - Glass: Win11 uses DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`); Win10 uses a translucent solid tint. No screen-grab blur.
-- Frame loop: a vsync-driven scheduler that only runs while an animation or a live widget (e.g. spectrum) is active and stops itself when settled.
+- Frame loop: a timer-driven scheduler (`SetTimer` ~16 ms) that only runs while an animation or a live widget (e.g. spectrum) is active and kills itself when settled. It moves transforms, never re-rasterizes.
 
 ## Feature designs
 

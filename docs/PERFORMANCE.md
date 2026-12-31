@@ -64,3 +64,20 @@ Local build on the development machine (same display setup, MSVC 19.44.35230 / W
 | Idle CPU over 10 s | 0.00 s (0%) |
 | Package zip | 92,753 bytes (90.6 KB) |
 | Local clean configure + build | ~8 s configure, build incremental afterwards |
+
+## M1 second slice — app icons + compositor hover magnification
+
+Measured on the development machine (3840×2160 @ 150% scaling, 5 icons), `102fd9c` + local build of the icon/hover change:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 192,512 bytes (188 KB) | ≤ 5 MB |
+| Package zip | 101,891 bytes (99.5 KB) | ≤ 3 MB |
+| Working set (dock + 5 icon surfaces) | 52.5 MB | ≤ 60 MB full, ~40 MB baseline |
+| Private bytes | 59.1 MB | — |
+| Idle CPU, cursor away, 10 s | 0.16% of one core | ≤ 0.3% |
+| CPU with hover magnification settled, 6 s | 0.000 s (0%) — timer stopped | 0 |
+| CPU while sweeping cursor across icons, 6 s | 1.02% of one core — transform commits only | — |
+| Icon extraction (5 apps, 79×79 px) | ~0.4 s total, off the UI thread | — |
+
+How it works: the dock is one `Surface` for the glass bar plus one `Surface` per icon tile (each a 109×109 px composition swapchain, rendered once at 1.3× the resting size). Hovering updates only `IDCompositionVisual::SetTransform` per icon (scale anchored at bottom-center, wave 1.30 / 1.12 / 1.04) and a single `Commit` per 16 ms tick; nothing is rasterized during the animation, and the timer is killed when all scales reach their targets.
