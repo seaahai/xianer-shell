@@ -1,0 +1,409 @@
+// 设置存储与 JSON 的单元测试：不依赖测试框架，失败时返回非零退出码。
+#include <windows.h>
+
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "core/json.h"
+#include "services/settings.h"
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                 \
+    do {                                                            \
+        if (!(cond)) {                                              \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++g_failures;                                           \
+        }                                                           \
+    } while (false)
+
+using xs::JsonValue;
+using xs::Settings;
+using xs::SettingsStore;
+
+bool FileExists(const std::wstring& path) {
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool WriteBytes(const std::wstring& path, std::string_view bytes) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(h);
+    return ok && written == static_cast<DWORD>(bytes.size());
+}
+
+std::string ReadBytes(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::string out;
+    char buf[4096];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(h, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+        out.append(buf, got);
+    }
+    CloseHandle(h);
+    return out;
+}
+
+// 每个用例一个独立临时目录；析构时只清理自己创建的少量文件
+struct TempDir {
+    std::wstring path;
+
+    TempDir() {
+        wchar_t base[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, base);
+        path = std::wstring(base) + L"XianerShellTests-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+               std::to_wstring(GetTickCount64());
+        CreateDirectoryW(path.c_str(), nullptr);
+    }
+
+    ~TempDir() {
+        WIN32_FIND_DATAW fd{};
+        const std::wstring pattern = path + L"\\*";
+        HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                DeleteFileW((path + L"\\" + fd.cFileName).c_str());
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        RemoveDirectoryW(path.c_str());
+    }
+};
+
+void TestJsonParse() {
+    JsonValue v;
+    std::string err;
+    CHECK(JsonValue::Parse(
+        "{\"a\": 1, \"b\": [true, false, null, \"x\\n\\u4e2d\\u6587\\ud83d\\ude00\"], \"c\": {\"k\": -2.5e1}}", v,
+        &err));
+    CHECK(v.is_object());
+    const JsonValue* a = v.Find("a");
+    CHECK(a && a->is_number() && a->as_number() == 1.0);
+    const JsonValue* b = v.Find("b");
+    CHECK(b && b->is_array() && b->items().size() == 4);
+    if (b && b->items().size() == 4) {
+        CHECK(b->items()[0].is_bool() && b->items()[0].as_bool() == true);
+        CHECK(b->items()[1].is_bool() && b->items()[1].as_bool() == false);
+        CHECK(b->items()[2].is_null());
+        CHECK(b->items()[3].as_string() == "x\n\xe4\xb8\xad\xe6\x96\x87\xf0\x9f\x98\x80");
+    }
+    const JsonValue* c = v.Find("c");
+    CHECK(c && c->is_object());
+    CHECK(c && c->Find("k") && c->Find("k")->as_number() == -25.0);
+
+    // 转义、类型与序列化往返
+    JsonValue root = JsonValue::MakeObject();
+    root["s"] = JsonValue("quote\" slash\\ ctrl\x01 tab\t utf8 中文");
+    JsonValue arr = JsonValue::MakeArray();
+    arr.items().push_back(JsonValue(static_cast<double>(42)));
+    arr.items().push_back(JsonValue(3.5));
+    arr.items().push_back(JsonValue(true));
+    arr.items().push_back(JsonValue());
+    root["arr"] = std::move(arr);
+    root["empty_obj"] = JsonValue::MakeObject();
+    root["empty_arr"] = JsonValue::MakeArray();
+
+    const std::string dumped = root.Dump(2);
+    CHECK(dumped.find("\\u0001") != std::string::npos);
+    JsonValue back;
+    CHECK(JsonValue::Parse(dumped, back, &err));
+    const JsonValue* s = back.Find("s");
+    CHECK(s && s->as_string() == "quote\" slash\\ ctrl\x01 tab\t utf8 中文");
+    const JsonValue* arrBack = back.Find("arr");
+    CHECK(arrBack && arrBack->items().size() == 4);
+    if (arrBack && arrBack->items().size() == 4) {
+        CHECK(arrBack->items()[0].as_number() == 42.0);
+        CHECK(arrBack->items()[1].as_number() == 3.5);
+        CHECK(arrBack->items()[2].as_bool() == true);
+        CHECK(arrBack->items()[3].is_null());
+    }
+    CHECK(back.Find("empty_obj") && back.Find("empty_obj")->is_object());
+    CHECK(back.Find("empty_arr") && back.Find("empty_arr")->is_array());
+    const std::string compact = root.Dump(0);
+    CHECK(compact.find('\n') == compact.size() - 1);  // 紧凑模式只在末尾换行
+    CHECK(compact.find(":") != std::string::npos);
+    CHECK(compact.find(": ") == std::string::npos);
+
+    // 重复键后者生效；对象保持插入顺序
+    JsonValue dup;
+    CHECK(JsonValue::Parse("{\"k\":1,\"k\":2}", dup, &err));
+    CHECK(dup.Find("k") && dup.Find("k")->as_number() == 2.0);
+    CHECK(JsonValue::Parse("{\"z\":1,\"a\":2}", dup, &err));
+    CHECK(dup.members().size() == 2 && dup.members()[0].first == "z" && dup.members()[1].first == "a");
+
+    CHECK(JsonValue::Parse("[]", v, &err) && v.is_array() && v.items().empty());
+    CHECK(JsonValue::Parse("{}", v, &err) && v.is_object() && v.members().empty());
+    CHECK(JsonValue::Parse("  \"hi\"  ", v, &err) && v.as_string() == "hi");
+    CHECK(JsonValue::Parse("0.5e1", v, &err) && v.as_number() == 5.0);
+    CHECK(JsonValue::Parse("null", v, &err) && v.is_null());
+    // 非对象/非数组的视图访问
+    CHECK(v.items().empty() && v.members().empty() && v.Find("x") == nullptr);
+}
+
+void TestJsonRejects() {
+    const char* bad[] = {
+        "",      "   ",         "{",          "}",            "[1,]",      "{\"a\":}",  "{\"a\" 1}",
+        "01",    "+1",          ".5",         "1.",           "1e",        "-",         "tru",
+        "nul",   "true false",  "\"unterminated", "\"\\x\"",  "\"\\u12\"", "\"\\ud83d\"",
+        "\"\\ud83d\\u0041\"", "\"\\ude00\"", "\"a\nb\"", "{'a':1}", "[1 2]", "{\"a\":1,}",
+    };
+    for (const char* text : bad) {
+        JsonValue v;
+        std::string err;
+        const bool ok = JsonValue::Parse(text, v, &err);
+        if (ok) std::printf("FAIL: accepted invalid JSON: %s\n", text);
+        CHECK(!ok);
+        CHECK(!err.empty());
+    }
+    // 嵌套过深必须被拒绝，而不是爆栈
+    std::string deep(70, '[');
+    deep += std::string(70, ']');
+    JsonValue v;
+    CHECK(!JsonValue::Parse(deep, v, nullptr));
+    // 解析失败不改动 out
+    CHECK(JsonValue::Parse("123", v, nullptr) && v.as_number() == 123.0);
+    CHECK(!JsonValue::Parse("{bad", v, nullptr) && v.as_number() == 123.0);
+}
+
+void TestSettingsDefaults() {
+    Settings s;
+    CHECK(s.dockVisible == true);
+    CHECK(s.dockItems.empty());
+    CHECK(s.wallpaper.source == L"none");
+    CHECK(s.wallpaper.path.empty());
+    CHECK(s.wallpaper.fit == L"fill");
+    CHECK(xs::DefaultDockItems().size() == 5);
+
+    const std::string json = SettingsStore::ToJson(s);
+    JsonValue root;
+    CHECK(JsonValue::Parse(json, root, nullptr));
+    CHECK(root.Find("version") && root.Find("version")->as_number() == 1.0);
+    const JsonValue* dock = root.Find("dock");
+    CHECK(dock && dock->is_object());
+    CHECK(dock && dock->Find("visible") && dock->Find("visible")->is_bool() && dock->Find("visible")->as_bool());
+    CHECK(dock && dock->Find("items") && dock->Find("items")->is_array() && dock->Find("items")->items().empty());
+    const JsonValue* wp = root.Find("wallpaper");
+    CHECK(wp && wp->is_object());
+    CHECK(wp && wp->Find("source") && wp->Find("source")->as_string() == "none");
+    CHECK(wp && wp->Find("path") && wp->Find("path")->as_string().empty());
+    CHECK(wp && wp->Find("fit") && wp->Find("fit")->as_string() == "fill");
+
+    Settings back;
+    CHECK(SettingsStore::FromJson(json, back, nullptr));
+    CHECK(back.dockVisible == s.dockVisible && back.dockItems.empty());
+    CHECK(back.wallpaper.source == L"none" && back.wallpaper.fit == L"fill");
+}
+
+void TestSettingsRoundTrip() {
+    Settings s;
+    s.dockVisible = false;
+    s.dockItems = {
+        {L"记事本", L"C:\\Windows\\System32\\notepad.exe"},
+        {L"中文 名称 \"引号\"", L"D:\\应用\\工具.lnk"},
+    };
+    s.wallpaper.source = L"local";
+    s.wallpaper.path = L"D:\\壁纸\\山景 4K.jpg";
+    s.wallpaper.fit = L"center";
+
+    const std::string json = SettingsStore::ToJson(s);
+    Settings back;
+    std::string err;
+    CHECK(SettingsStore::FromJson(json, back, &err));
+    CHECK(back.dockVisible == false);
+    CHECK(back.dockItems.size() == 2);
+    if (back.dockItems.size() == 2) {
+        CHECK(back.dockItems[0].name == s.dockItems[0].name);
+        CHECK(back.dockItems[0].target == s.dockItems[0].target);
+        CHECK(back.dockItems[1].name == s.dockItems[1].name);
+        CHECK(back.dockItems[1].target == s.dockItems[1].target);
+    }
+    CHECK(back.wallpaper.source == L"local");
+    CHECK(back.wallpaper.path == s.wallpaper.path);
+    CHECK(back.wallpaper.fit == L"center");
+}
+
+void TestSettingsSanitize() {
+    const char* text = R"({
+      "version": 99,
+      "dock": { "visible": "yes", "items": [
+        { "target": "C:\\Windows\\System32\\notepad.exe" },
+        { "name": "无目标" },
+        { "name": "坏目标类型", "target": 5 },
+        "junk",
+        { "name": "", "target": "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" },
+        { "name": "计算器", "target": "C:\\Windows\\System32\\calc.exe" }
+      ]},
+      "wallpaper": { "source": "ftp", "path": 42, "fit": "zoom" },
+      "unknown": { "keep": true }
+    })";
+    Settings s;
+    CHECK(SettingsStore::FromJson(text, s, nullptr));
+    CHECK(s.dockVisible == true);  // "yes" 不是布尔值 → 保持默认
+    CHECK(s.dockItems.size() == 3);
+    if (s.dockItems.size() == 3) {
+        // 名称缺失时：普通路径派生文件名，shell: 目标原样保留
+        CHECK(s.dockItems[0].name == L"notepad");
+        CHECK(s.dockItems[1].name == L"shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        CHECK(s.dockItems[2].name == L"计算器");
+        CHECK(s.dockItems[2].target == L"C:\\Windows\\System32\\calc.exe");
+    }
+    // 未知取值一律回退默认
+    CHECK(s.wallpaper.source == L"none");
+    CHECK(s.wallpaper.path.empty());
+    CHECK(s.wallpaper.fit == L"fill");
+
+    // 去掉名称中的 .exe/.lnk 后缀
+    Settings d;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"items\":[{\"target\":\"D:\\\\Apps\\\\My Tool.lnk\"}]}}", d, nullptr));
+    CHECK(d.dockItems.size() == 1 && d.dockItems[0].name == L"My Tool");
+
+    // 条目数量有上限，防止异常文件撑大 Dock
+    std::string many = "{\"dock\":{\"items\":[";
+    for (int i = 0; i < 100; ++i) {
+        if (i > 0) many += ",";
+        many += "{\"name\":\"a\",\"target\":\"C:\\\\x.exe\"}";
+    }
+    many += "]}}";
+    Settings capped;
+    CHECK(SettingsStore::FromJson(many, capped, nullptr));
+    CHECK(capped.dockItems.size() == 64);
+
+    // 根不是对象 / 非法 JSON：拒绝并保持 out 不变
+    Settings keep;
+    keep.dockVisible = false;
+    CHECK(!SettingsStore::FromJson("[]", keep, nullptr));
+    CHECK(!SettingsStore::FromJson("{oops", keep, nullptr));
+    CHECK(keep.dockVisible == false);
+}
+
+void TestStoreSaveLoad() {
+    TempDir dir;
+    const std::wstring path = dir.path + L"\\settings.json";
+    SettingsStore store(path);
+    CHECK(store.path() == path);
+    CHECK((store.path() == path));
+
+    Settings s;
+    s.dockVisible = false;
+    s.dockItems = {{L"记事本", L"C:\\Windows\\System32\\notepad.exe"}};
+    s.wallpaper.source = L"online";
+    s.wallpaper.path = L"C:\\Users\\测试\\AppData\\Local\\XianerShell\\cache\\wall.jpg";
+    s.wallpaper.fit = L"tile";
+    CHECK(store.Save(s));
+    CHECK(FileExists(path));
+
+    // 原子写的临时文件不能残留
+    const std::wstring tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    CHECK(!FileExists(tmp));
+    CHECK(!FileExists(path + L".tmp"));
+
+    // 落盘内容：UTF-8 无 BOM，中文原样写入，可直接被 JSON 解析
+    const std::string bytes = ReadBytes(path);
+    CHECK(bytes.size() > 2);
+    CHECK(!(bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
+            static_cast<unsigned char>(bytes[1]) == 0xBB));
+    CHECK(bytes.find("记事本") != std::string::npos);
+    CHECK(bytes.find("\\u4e2d") == std::string::npos);
+    JsonValue parsed;
+    CHECK(JsonValue::Parse(bytes, parsed, nullptr));
+
+    Settings loaded;
+    CHECK(store.Load(loaded) == SettingsStore::LoadResult::Loaded);
+    CHECK(loaded.dockVisible == false);
+    CHECK(loaded.dockItems.size() == 1 && loaded.dockItems[0].name == L"记事本" &&
+          loaded.dockItems[0].target == L"C:\\Windows\\System32\\notepad.exe");
+    CHECK(loaded.wallpaper.source == L"online");
+    CHECK(loaded.wallpaper.path == s.wallpaper.path);
+    CHECK(loaded.wallpaper.fit == L"tile");
+
+    // 覆盖写：第二次保存整体替换旧文件
+    s.dockVisible = true;
+    s.dockItems.clear();
+    CHECK(store.Save(s));
+    CHECK(store.Load(loaded) == SettingsStore::LoadResult::Loaded);
+    CHECK(loaded.dockVisible == true && loaded.dockItems.empty());
+    CHECK(!FileExists(path + L".bak"));  // 正常覆盖不产生备份
+}
+
+void TestStoreMissing() {
+    TempDir dir;
+    SettingsStore store(dir.path + L"\\missing.json");
+    Settings s;
+    s.dockVisible = false;
+    CHECK(store.Load(s) == SettingsStore::LoadResult::DefaultsMissing);
+    CHECK(s.dockVisible == true && s.dockItems.empty());
+
+    // 空路径：不得崩溃，按失败处理
+    SettingsStore empty(L"");
+    Settings e;
+    CHECK(empty.Load(e) == SettingsStore::LoadResult::Failed);
+    CHECK(!empty.Save(e));
+}
+
+void TestStoreCorrupt() {
+    TempDir dir;
+    const std::wstring path = dir.path + L"\\settings.json";
+    CHECK(WriteBytes(path, "{ this is not json"));
+    SettingsStore store(path);
+    Settings s;
+    s.dockVisible = false;
+    CHECK(store.Load(s) == SettingsStore::LoadResult::CorruptBackedUp);
+    CHECK(s.dockVisible == true && s.dockItems.empty());
+    CHECK(!FileExists(path));
+    CHECK(FileExists(path + L".bak"));
+    CHECK(ReadBytes(path + L".bak") == "{ this is not json");
+
+    // 合法 JSON 但根不是对象，同样按损坏处理并覆盖旧备份
+    CHECK(WriteBytes(path, "[1,2,3]"));
+    CHECK(store.Load(s) == SettingsStore::LoadResult::CorruptBackedUp);
+    CHECK(ReadBytes(path + L".bak") == "[1,2,3]");
+
+    // 恢复后可以继续正常保存/加载
+    CHECK(store.Save(s));
+    CHECK(FileExists(path));
+    Settings again;
+    CHECK(store.Load(again) == SettingsStore::LoadResult::Loaded);
+}
+
+void TestStoreOversize() {
+    TempDir dir;
+    const std::wstring path = dir.path + L"\\settings.json";
+    const std::string big(300 * 1024, ' ');
+    CHECK(WriteBytes(path, big));
+    SettingsStore store(path);
+    Settings s;
+    CHECK(store.Load(s) == SettingsStore::LoadResult::CorruptBackedUp);
+    CHECK(FileExists(path + L".bak"));
+}
+
+}  // namespace
+
+int main() {
+    TestJsonParse();
+    TestJsonRejects();
+    TestSettingsDefaults();
+    TestSettingsRoundTrip();
+    TestSettingsSanitize();
+    TestStoreSaveLoad();
+    TestStoreMissing();
+    TestStoreCorrupt();
+    TestStoreOversize();
+
+    if (g_failures == 0) {
+        std::printf("settings_tests: all passed\n");
+        return 0;
+    }
+    std::printf("settings_tests: %d failure(s)\n", g_failures);
+    return 1;
+}

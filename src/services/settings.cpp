@@ -1,0 +1,243 @@
+#include "services/settings.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <utility>
+
+#include "core/json.h"
+#include "core/utf.h"
+#include "platform/log.h"
+#include "platform/paths.h"
+
+namespace xs {
+namespace {
+
+constexpr int kSchemaVersion = 1;
+constexpr wchar_t kFileName[] = L"settings.json";
+constexpr size_t kMaxSettingsBytes = 256 * 1024;
+constexpr size_t kMaxDockItems = 64;
+constexpr size_t kMaxStringChars = 4096;
+
+bool IsKnownWallpaperSource(const std::wstring& s) {
+    return s == L"none" || s == L"local" || s == L"online";
+}
+
+bool IsKnownWallpaperFit(const std::wstring& s) {
+    return s == L"fill" || s == L"fit" || s == L"stretch" || s == L"center" || s == L"tile";
+}
+
+std::wstring Bounded(std::wstring w) {
+    if (w.size() > kMaxStringChars) w.resize(kMaxStringChars);
+    return w;
+}
+
+// 从 "C:\Windows\System32\notepad.exe" 推出 "notepad"；shell:/ms- 目标原样返回
+std::wstring DeriveName(const std::wstring& target) {
+    if (target.rfind(L"shell:", 0) == 0 || target.rfind(L"ms-", 0) == 0) return Bounded(target);
+    size_t end = target.size();
+    while (end > 0 && (target[end - 1] == L'\\' || target[end - 1] == L'/')) --end;
+    const size_t sep = target.find_last_of(L"\\/", end > 0 ? end - 1 : 0);
+    const size_t begin = sep == std::wstring::npos ? 0 : sep + 1;
+    std::wstring base = target.substr(begin, end - begin);
+    // 只去掉像扩展名的短后缀，避免把 "Microsoft.WindowsCalculator_...!App" 截成 "Microsoft"
+    const size_t dot = base.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0 && base.size() - dot <= 10) base.resize(dot);
+    if (base.empty()) base = target;
+    return Bounded(std::move(base));
+}
+
+bool ReadAllBytes(const std::wstring& path, std::string& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) != FALSE && size.QuadPart >= 0 &&
+              size.QuadPart <= static_cast<LONGLONG>(kMaxSettingsBytes);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        size_t total = 0;
+        while (total < out.size()) {
+            DWORD got = 0;
+            const DWORD want = static_cast<DWORD>(out.size() - total);
+            if (!ReadFile(h, out.data() + total, want, &got, nullptr)) {
+                ok = false;
+                break;
+            }
+            if (got == 0) break;
+            total += got;
+        }
+        out.resize(total);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+}  // namespace
+
+std::vector<DockItem> DefaultDockItems() {
+    return {
+        {L"文件资源管理器", L"C:\\Windows\\explorer.exe"},
+        {L"记事本", L"C:\\Windows\\System32\\notepad.exe"},
+        {L"计算器", L"C:\\Windows\\System32\\calc.exe"},
+        {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
+        {L"设置", L"C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe"},
+    };
+}
+
+SettingsStore::SettingsStore(std::wstring path) : path_(std::move(path)) {}
+
+std::wstring SettingsStore::DefaultPath() {
+    const std::wstring dir = paths::AppDataDir();
+    if (dir.empty()) return {};
+    return dir + L"\\" + kFileName;
+}
+
+std::string SettingsStore::ToJson(const Settings& s) {
+    JsonValue root = JsonValue::MakeObject();
+    root["version"] = JsonValue(static_cast<double>(kSchemaVersion));
+
+    JsonValue dock = JsonValue::MakeObject();
+    dock["visible"] = JsonValue(s.dockVisible);
+    JsonValue items = JsonValue::MakeArray();
+    for (const auto& it : s.dockItems) {
+        JsonValue entry = JsonValue::MakeObject();
+        entry["name"] = JsonValue(Utf8FromWide(it.name));
+        entry["target"] = JsonValue(Utf8FromWide(it.target));
+        items.items().push_back(std::move(entry));
+    }
+    dock["items"] = std::move(items);
+    root["dock"] = std::move(dock);
+
+    JsonValue wallpaper = JsonValue::MakeObject();
+    wallpaper["source"] = JsonValue(Utf8FromWide(s.wallpaper.source));
+    wallpaper["path"] = JsonValue(Utf8FromWide(s.wallpaper.path));
+    wallpaper["fit"] = JsonValue(Utf8FromWide(s.wallpaper.fit));
+    root["wallpaper"] = std::move(wallpaper);
+
+    return root.Dump(2);
+}
+
+bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* error) {
+    JsonValue root;
+    if (!JsonValue::Parse(text, root, error)) return false;
+    if (!root.is_object()) {
+        if (error) *error = "root is not an object";
+        return false;
+    }
+
+    // 任何字段缺失、类型不符或取值未知时保留默认值，不让一份坏数据拖垮整个外壳
+    Settings s;
+
+    if (const JsonValue* dock = root.Find("dock"); dock && dock->is_object()) {
+        if (const JsonValue* vis = dock->Find("visible"); vis && vis->is_bool()) {
+            s.dockVisible = vis->as_bool();
+        }
+        if (const JsonValue* items = dock->Find("items"); items && items->is_array()) {
+            for (const JsonValue& entry : items->items()) {
+                if (s.dockItems.size() >= kMaxDockItems) break;
+                if (!entry.is_object()) continue;
+                const JsonValue* target = entry.Find("target");
+                if (!target || !target->is_string()) continue;
+                DockItem item;
+                item.target = Bounded(WideFromUtf8(target->as_string()));
+                if (item.target.empty()) continue;
+                if (const JsonValue* name = entry.Find("name"); name && name->is_string()) {
+                    item.name = Bounded(WideFromUtf8(name->as_string()));
+                }
+                if (item.name.empty()) item.name = DeriveName(item.target);
+                s.dockItems.push_back(std::move(item));
+            }
+        }
+    }
+
+    if (const JsonValue* wp = root.Find("wallpaper"); wp && wp->is_object()) {
+        if (const JsonValue* v = wp->Find("source"); v && v->is_string()) {
+            std::wstring w = Bounded(WideFromUtf8(v->as_string()));
+            if (IsKnownWallpaperSource(w)) s.wallpaper.source = std::move(w);
+        }
+        if (const JsonValue* v = wp->Find("path"); v && v->is_string()) {
+            s.wallpaper.path = Bounded(WideFromUtf8(v->as_string()));
+        }
+        if (const JsonValue* v = wp->Find("fit"); v && v->is_string()) {
+            std::wstring w = Bounded(WideFromUtf8(v->as_string()));
+            if (IsKnownWallpaperFit(w)) s.wallpaper.fit = std::move(w);
+        }
+    }
+
+    out = std::move(s);
+    return true;
+}
+
+SettingsStore::LoadResult SettingsStore::Load(Settings& out) const {
+    out = Settings{};
+    if (path_.empty()) return LoadResult::Failed;
+
+    HANDLE probe = CreateFileW(path_.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (probe == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return LoadResult::DefaultsMissing;
+        log::Line(L"Settings: open '%ls' failed: %lu", path_.c_str(), err);
+        return LoadResult::Failed;
+    }
+    CloseHandle(probe);
+
+    std::string bytes;
+    std::string error;
+    Settings loaded;
+    if (ReadAllBytes(path_, bytes) && FromJson(bytes, loaded, &error)) {
+        out = std::move(loaded);
+        return LoadResult::Loaded;
+    }
+
+    // 损坏或超限：先备份原文件再回退默认值，避免用户手写的文件被下一次保存直接覆盖掉
+    const std::wstring backup = path_ + L".bak";
+    const BOOL moved = MoveFileExW(path_.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING);
+    log::Line(L"Settings: '%ls' unusable (%hs); %s '%ls'", path_.c_str(),
+              error.empty() ? "read failed or too large" : error.c_str(),
+              moved ? L"backed up to" : L"backup failed for", backup.c_str());
+    out = Settings{};
+    return moved ? LoadResult::CorruptBackedUp : LoadResult::Failed;
+}
+
+bool SettingsStore::Save(const Settings& settings) const {
+    if (path_.empty() || !paths::EnsureAppDataDir()) {
+        log::Line(L"Settings: app data directory unavailable");
+        return false;
+    }
+
+    const std::string body = ToJson(settings);
+    const std::wstring tmp = path_ + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        log::Line(L"Settings: create '%ls' failed: %lu", tmp.c_str(), GetLastError());
+        return false;
+    }
+
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, body.data(), static_cast<DWORD>(body.size()), &written, nullptr);
+    if (!ok || written != static_cast<DWORD>(body.size())) ok = FALSE;
+    if (ok) ok = FlushFileBuffers(h) != FALSE;
+    const DWORD writeErr = ok ? 0 : GetLastError();
+    CloseHandle(h);
+
+    if (!ok) {
+        log::Line(L"Settings: write '%ls' failed: %lu", tmp.c_str(), writeErr);
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        log::Line(L"Settings: replace '%ls' failed: %lu", path_.c_str(), GetLastError());
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+}  // namespace xs

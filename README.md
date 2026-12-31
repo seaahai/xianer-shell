@@ -6,9 +6,9 @@ A lightweight, GPU-composited Windows desktop shell — Dock, Dynamic Island, wi
 
 ## Status
 
-**M0 done / M1 in progress.** The repository builds a single-process Win32 host with single-instance guard, tray icon, and a GPU-composited dock: a `WS_EX_NOREDIRECTIONBITMAP` window holding one DirectComposition visual per element (glass bar + one surface per app icon), each an `IDXGISwapChain1` drawn with Direct2D. App icons are extracted off the UI thread through `IShellItemImageFactory` and rasterized once; hovering magnifies icons in a wave by changing only compositor transforms (no re-rasterization), and the animation timer stops as soon as the motion settles. Clicking an icon launches the app. Settings and wallpaper come next.
+**M0 done / M1 in progress.** The repository builds a single-process Win32 host with single-instance guard, tray icon, and a GPU-composited dock: a `WS_EX_NOREDIRECTIONBITMAP` window holding one DirectComposition visual per element (glass bar + one surface per app icon), each an `IDXGISwapChain1` drawn with Direct2D. App icons are extracted off the UI thread through `IShellItemImageFactory` and rasterized once; hovering magnifies icons in a wave by changing only compositor transforms (no re-rasterization), and the animation timer stops as soon as the motion settles. Clicking an icon launches the app. A JSON settings store (`%LOCALAPPDATA%\XianerShell\settings.json`; atomic replace, corrupt-file backup, 300 ms debounced save) persists Dock visibility and pinned items, and the Dock falls back to built-in defaults when `dock.items` is empty. Next: text rendering with a settings panel, then wallpaper (local files and the xianer.vip library).
 
-Measured: `XianerShell.exe` ≈ 188 KB, working set ≈ 52 MB with the dock and five icons, 0% idle CPU, ~1% of one core only while the hover animation is moving.
+Measured: `XianerShell.exe` ≈ 390 KB, working set ≈ 52.6 MB with the dock, five icons and settings, 0% idle CPU, ~1% of one core only while the hover animation is moving.
 
 ## Performance targets
 
@@ -65,9 +65,15 @@ cmake --preset vs2022-x64
 cmake --build --preset release
 ```
 
-The built binary is `build\vs2022-x64\Release\XianerShell.exe`. Logs go to `%LOCALAPPDATA%\XianerShell\shell.log`.
+The built binary is `build\vs2022-x64\Release\XianerShell.exe`. Logs go to `%LOCALAPPDATA%\XianerShell\shell.log`, settings to `%LOCALAPPDATA%\XianerShell\settings.json`.
 
-CI: GitHub Actions builds and uploads the zip on every push.
+Tests (built alongside the app, no framework needed):
+
+```powershell
+build\vs2022-x64\Release\XianerSettingsTests.exe
+```
+
+CI: GitHub Actions configures, builds, runs the tests with CTest and uploads the zip on every push.
 
 ## Repository layout
 

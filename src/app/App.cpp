@@ -12,6 +12,8 @@ constexpr wchar_t kMutexName[] = L"Local\\XianerShell.SingleInstance.v1";
 constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdExit = 1001;
+constexpr UINT_PTR kSaveTimerId = 1;
+constexpr UINT kSaveDelayMs = 300;
 
 }  // namespace
 
@@ -39,9 +41,10 @@ int App::Run(int showCmd) {
         rc = 1;
     } else {
         EnsureTray();
-        dock_ = std::make_unique<DockWindow>(hinst_);
+        InitSettings();
+        dock_ = std::make_unique<DockWindow>(hinst_, settingsData_.dockItems);
         if (dock_->Create()) {
-            dock_->Show();
+            if (settingsData_.dockVisible) dock_->Show();
         } else {
             log::Line(L"Dock window unavailable; continuing with tray only.");
             dock_.reset();
@@ -87,6 +90,29 @@ void App::EnsureTray() {
     tray_->Add(hwnd_, kMsgTray, icon_, L"Xianer Shell");
 }
 
+void App::InitSettings() {
+    settings_ = std::make_unique<SettingsStore>(SettingsStore::DefaultPath());
+    const SettingsStore::LoadResult r = settings_->Load(settingsData_);
+    log::Line(L"Settings: load '%ls' -> result %d", settings_->path().c_str(), static_cast<int>(r));
+    // 首次运行或从损坏中恢复时立刻落一份默认文件，方便用户直接查看/编辑
+    if (r == SettingsStore::LoadResult::DefaultsMissing || r == SettingsStore::LoadResult::CorruptBackedUp) {
+        if (!settings_->Save(settingsData_)) log::Line(L"Settings: initial save failed");
+    }
+}
+
+void App::MarkSettingsDirty() {
+    if (!hwnd_ || !settings_) return;
+    if (saveTimer_ == 0) saveTimer_ = SetTimer(hwnd_, kSaveTimerId, kSaveDelayMs, nullptr);
+    if (saveTimer_ == 0) FlushSettings();  // SetTimer 失败时直接落盘，保证状态不丢
+}
+
+void App::FlushSettings() {
+    if (saveTimer_ && hwnd_) KillTimer(hwnd_, kSaveTimerId);
+    saveTimer_ = 0;
+    if (!settings_) return;
+    if (!settings_->Save(settingsData_)) log::Line(L"Settings: save failed");
+}
+
 void App::ShowTrayMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -105,6 +131,8 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
+    FlushSettings();
+    settings_.reset();
     dock_.reset();
     if (tray_) {
         tray_->Remove();
@@ -151,7 +179,17 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (LOWORD(wp) == kCmdToggleDock) {
-                if (dock_) dock_->Toggle();
+                if (dock_) {
+                    dock_->Toggle();
+                    settingsData_.dockVisible = dock_->visible();
+                    MarkSettingsDirty();
+                }
+                return 0;
+            }
+            break;
+        case WM_TIMER:
+            if (wp == kSaveTimerId) {
+                FlushSettings();
                 return 0;
             }
             break;

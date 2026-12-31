@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 #include "platform/log.h"
 
@@ -39,9 +40,17 @@ constexpr UINT kMsgIconReady = WM_APP + 100;
 // 指数平滑的时间常数（秒）：60fps 下约 4 帧收敛 60%
 constexpr float kSmoothTau = 0.045f;
 
+// 支持 shell: / ms- 这类由 ShellExecute 解释的目标；其余按文件路径检查是否存在
+bool TargetExists(const std::wstring& target) {
+    if (target.empty()) return false;
+    if (target.rfind(L"shell:", 0) == 0 || target.rfind(L"ms-", 0) == 0) return true;
+    return GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 }  // namespace
 
-DockWindow::DockWindow(HINSTANCE hinst) : hinst_(hinst) {}
+DockWindow::DockWindow(HINSTANCE hinst, std::vector<DockItem> items)
+    : hinst_(hinst), configuredItems_(std::move(items)) {}
 
 DockWindow::~DockWindow() {
     StopIconLoader();
@@ -108,31 +117,23 @@ bool DockWindow::Create() {
 }
 
 void DockWindow::BuildItems() {
-    struct Spec {
-        const wchar_t* name;
-        const wchar_t* path;
-    };
-    static const Spec kSpecs[] = {
-        {L"文件资源管理器", L"C:\\Windows\\explorer.exe"},
-        {L"记事本", L"C:\\Windows\\System32\\notepad.exe"},
-        {L"计算器", L"C:\\Windows\\System32\\calc.exe"},
-        {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
-        {L"设置", L"C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe"},
-    };
+    // 设置里没有固定项时回落到内置默认列表
+    const std::vector<DockItem> defaults = configuredItems_.empty() ? DefaultDockItems() : configuredItems_;
 
     items_.clear();
-    items_.reserve(std::size(kSpecs));
-    for (const auto& spec : kSpecs) {
-        if (GetFileAttributesW(spec.path) == INVALID_FILE_ATTRIBUTES) {
-            log::Line(L"Dock: skip missing app '%ls'", spec.path);
+    items_.reserve(defaults.size());
+    for (const auto& spec : defaults) {
+        if (!TargetExists(spec.target)) {
+            log::Line(L"Dock: skip missing app '%ls'", spec.target.c_str());
             continue;
         }
         Item it;
-        it.name = spec.name;
-        it.path = spec.path;
+        it.name = spec.name.empty() ? spec.target : spec.name;
+        it.path = spec.target;
         items_.push_back(std::move(it));
     }
     if (items_.empty()) {
+        log::Line(L"Dock: no configured item available, falling back to explorer.exe");
         Item it;
         it.name = L"文件资源管理器";
         it.path = L"C:\\Windows\\explorer.exe";

@@ -5,11 +5,12 @@
 #include <memory>
 
 #include "platform/tray.h"
+#include "services/settings.h"
 #include "shell/dock_window.h"
 
 namespace xs {
 
-// 应用外壳：M0 只负责单实例、隐藏宿主窗口、托盘图标与消息循环。
+// 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，并持有设置存储。
 class App {
 public:
     explicit App(HINSTANCE hinst);
@@ -27,12 +28,18 @@ private:
     bool CreateHostWindow();
     void EnsureTray();
     void ShowTrayMenu();
+    void InitSettings();
+    void MarkSettingsDirty();
+    void FlushSettings();
     void Shutdown();
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
     HICON icon_ = nullptr;
     std::unique_ptr<TrayIcon> tray_;
+    std::unique_ptr<SettingsStore> settings_;
+    Settings settingsData_;
+    UINT_PTR saveTimer_ = 0;
     std::unique_ptr<DockWindow> dock_;
     UINT taskbarCreatedMsg_ = 0;
 };

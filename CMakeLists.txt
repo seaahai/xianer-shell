@@ -13,39 +13,52 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 静态链接 CRT：单文件发布，不依赖 VC++ 运行库
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+option(XIANER_BUILD_TESTS "Build console test executables" ON)
+
+function(xianer_configure_target target)
+  target_include_directories(${target} PRIVATE src res)
+  target_compile_definitions(${target} PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    _WIN32_WINNT=0x0A00
+    WINVER=0x0A00
+    APP_VERSION="${PROJECT_VERSION}"
+    APP_VERSION_W=L"${PROJECT_VERSION}"
+  )
+  if(MSVC)
+    target_compile_options(${target} PRIVATE
+      /W4
+      /permissive-
+      /utf-8
+      /Zc:__cplusplus
+      /EHsc
+    )
+  endif()
+endfunction()
+
+# 不依赖 UI 的基础模块：JSON、路径、日志、设置存储（主程序与单元测试共用）
+set(XIANER_CORE_SOURCES
+  src/core/json.cpp
+  src/platform/log.cpp
+  src/platform/paths.cpp
+  src/services/settings.cpp
+)
+
 add_executable(XianerShell WIN32
   src/main.cpp
   src/app/App.cpp
   src/core/renderer.cpp
   src/core/surface.cpp
-  src/platform/log.cpp
   src/platform/shell_icon.cpp
   src/platform/tray.cpp
   src/shell/dock_window.cpp
+  ${XIANER_CORE_SOURCES}
   res/app.rc
 )
-
-target_include_directories(XianerShell PRIVATE src res)
-
-target_compile_definitions(XianerShell PRIVATE
-  UNICODE
-  _UNICODE
-  NOMINMAX
-  WIN32_LEAN_AND_MEAN
-  _WIN32_WINNT=0x0A00
-  WINVER=0x0A00
-  APP_VERSION="${PROJECT_VERSION}"
-  APP_VERSION_W=L"${PROJECT_VERSION}"
-)
-
+xianer_configure_target(XianerShell)
 if(MSVC)
-  target_compile_options(XianerShell PRIVATE
-    /W4
-    /permissive-
-    /utf-8
-    /Zc:__cplusplus
-    /EHsc
-  )
   target_link_options(XianerShell PRIVATE
     /SUBSYSTEM:WINDOWS
     /MANIFEST:NO
@@ -53,7 +66,6 @@ if(MSVC)
     /OPT:ICF
   )
 endif()
-
 target_link_libraries(XianerShell PRIVATE
   user32
   shell32
@@ -63,7 +75,17 @@ target_link_libraries(XianerShell PRIVATE
   d2d1
   dcomp
 )
-
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "XianerShell"
 )
+
+if(XIANER_BUILD_TESTS)
+  enable_testing()
+  add_executable(XianerSettingsTests
+    tests/settings_tests.cpp
+    ${XIANER_CORE_SOURCES}
+  )
+  xianer_configure_target(XianerSettingsTests)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32)
+  add_test(NAME settings COMMAND XianerSettingsTests)
+endif()

@@ -81,3 +81,21 @@ Measured on the development machine (3840×2160 @ 150% scaling, 5 icons), `102fd
 | Icon extraction (5 apps, 79×79 px) | ~0.4 s total, off the UI thread | — |
 
 How it works: the dock is one `Surface` for the glass bar plus one `Surface` per icon tile (each a 109×109 px composition swapchain, rendered once at 1.3× the resting size). Hovering updates only `IDCompositionVisual::SetTransform` per icon (scale anchored at bottom-center, wave 1.30 / 1.12 / 1.04) and a single `Commit` per 16 ms tick; nothing is rasterized during the animation, and the timer is killed when all scales reach their targets.
+
+## M1 third slice — settings store (JSON, atomic write, debounced)
+
+Measured on the development machine (3840×2160 @ 150% scaling, 5 default dock items), local Release build:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 399,872 bytes (390.5 KB) | ≤ 5 MB |
+| Package zip | 191,047 bytes (186.6 KB) | ≤ 3 MB |
+| Working set (dock + 5 icon surfaces + settings) | 52.6 MB | ≤ 60 MB full, ~40 MB baseline |
+| Private bytes | 60.2 MB | — |
+| Threads / handles | 24 / 462 | — |
+| Idle CPU over 10 s | 0.000 s (0%) | ≤ 0.3% |
+| Settings file | ~150 bytes, one read at start, one atomic write per change (300 ms debounce + flush on exit) | — |
+
+The exe grew from 188 KB to 390 KB. The new code is only ~15 KB of it: the rest is the static CRT's locale-independent decimal conversion (`std::from_chars` / `std::to_chars` for `double`), which is table-heavy and lands in `.text`/`.rdata`. That is a deliberate trade for correct number handling in a single self-contained binary with no third-party JSON library; the binary is still under 8% of the 5 MB budget. If the budget ever gets tight, settings-only integers plus a hand-rolled decimal path would recover most of it.
+
+Settings I/O stays off every hot path: one ~150-byte read at startup, and writes are coalesced by a single one-shot timer (300 ms) and flushed synchronously on exit. Startup, idle CPU and memory numbers are unchanged within measurement noise (working set +0.1 MB for the parsed settings and JSON code pages touched once).

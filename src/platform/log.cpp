@@ -7,6 +7,8 @@
 #include <mutex>
 #include <string>
 
+#include "platform/paths.h"
+
 namespace xs::log {
 namespace {
 
@@ -16,13 +18,8 @@ std::wstring g_path;
 }  // namespace
 
 void Init() {
-    wchar_t local[MAX_PATH]{};
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return;
-
-    std::wstring dir = std::wstring(local) + L"\\XianerShell";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    g_path = dir + L"\\shell.log";
+    if (!paths::EnsureAppDataDir()) return;
+    g_path = paths::AppDataDir() + L"\\shell.log";
 }
 
 void Line(const wchar_t* fmt, ...) {

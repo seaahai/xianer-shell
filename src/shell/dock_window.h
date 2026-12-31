@@ -12,6 +12,7 @@
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "platform/shell_icon.h"
+#include "services/settings.h"
 
 namespace xs {
 
@@ -20,7 +21,8 @@ namespace xs {
 // 不重绘、不重排版。图标由后台 STA 线程用 IShellItemImageFactory 提取后回投 UI 线程。
 class DockWindow {
 public:
-    explicit DockWindow(HINSTANCE hinst);
+    // items 为空时使用内置默认项（DefaultDockItems）；不存在目标文件的项会被跳过。
+    DockWindow(HINSTANCE hinst, std::vector<DockItem> items);
     ~DockWindow();
 
     DockWindow(const DockWindow&) = delete;
@@ -69,6 +71,7 @@ private:
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
+    std::vector<DockItem> configuredItems_;
     std::unique_ptr<Renderer> renderer_;
     Surface background_;
     std::vector<Item> items_;

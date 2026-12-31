@@ -31,6 +31,10 @@ jobs:
         shell: pwsh
         run: ./scripts/ci-step.ps1 build
 
+      - name: Test
+        shell: pwsh
+        run: ./scripts/ci-step.ps1 test
+
       - name: Package
         shell: pwsh
         run: ./scripts/package.ps1

@@ -11,8 +11,9 @@
 - [x] D3D11/D2D/DirectComposition core; one surface/visual per element, rasterized once
 - [x] Compositor-only hover magnification (transform animation, timer stops when settled)
 - [x] App icon extraction on a worker thread (`IShellItemImageFactory`) and click-to-launch
-- [ ] Settings store (JSON, atomic write) and a settings panel
-- [ ] Text rendering (DirectWrite) and generic icon/thumbnail atlas cache
+- [x] Settings store: JSON, atomic replace, corrupt-file backup, debounced save (dock visibility/pins + wallpaper fields)
+- [ ] Settings panel and DirectWrite text rendering (toggles, Dock item management, wallpaper picker)
+- [ ] Generic icon/thumbnail atlas cache
 - [ ] Static wallpaper: local file to desktop via `IDesktopWallpaper`
 - [ ] Online library backed by xianer.vip REST API, thumbnail cache
 
