@@ -27,4 +27,13 @@ These numbers are part of the product definition, not an afterthought. A change 
 
 ## M0 baseline
 
-M0 (tray-only skeleton) is expected to be ~1–2 MB exe and < 15 MB working set; it will be recorded here once the first CI artifact exists.
+Measured on the first green CI build (run [52970687641](https://github.com/seaahai/xianer-shell/actions/runs/52970687641), commit `ae9f27b`, windows-latest, MSVC 14.52, Release, static CRT):
+
+| Metric | Value |
+|---|---|
+| `XianerShell.exe` | 164,864 bytes (161 KB) |
+| Release zip (`XianerShell-0.1.0-win64.zip`) | ~87.6 KB |
+| CI job time (configure + build + package) | ~38 s |
+| Runtime dependencies | none (user32, shell32 only) |
+
+The exe includes its manifest (PerMonitorV2 DPI, Common Controls v6) and is a single Win32 GUI binary; there is no runtime to install. Working-set numbers for the tray host will be recorded once measured on real hardware.
