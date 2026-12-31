@@ -3,10 +3,15 @@
 #include <windows.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "core/renderer.h"
@@ -16,9 +21,17 @@
 
 namespace xs {
 
+// 任务栏镜像出来、显示在 Dock 上的一个运行项（由 App 从 TaskbarMirror 的快照转换而来）。
+struct DockRunningItem {
+    std::wstring id;          // 交给 TaskbarMirror::Activate 的标识
+    std::wstring name;        // 显示名（清理过后缀）
+    std::wstring iconSource;  // 图标解析名（shell:AppsFolder\<aumid> 或 exe 路径）
+};
+
 // 屏幕底部的 Dock：纯 GPU 合成、无重定向位图、不可激活。
 // 背景与每个图标各占一块独立 Surface，只光栅化一次；悬停放大只改视觉的变换矩阵并 Commit，
-// 不重绘、不重排版。图标由后台 STA 线程用 IShellItemImageFactory 提取后回投 UI 线程。
+// 不重绘、不重排版。图标由后台 STA 线程（常驻任务队列）用 IShellItemImageFactory 提取后回投 UI 线程。
+// 布局 = 固定项 +（有运行项时）细分隔线 + 任务栏镜像项；与固定项重名/同目标的镜像项会被跳过。
 class DockWindow {
 public:
     // items 为空时使用内置默认项（DefaultDockItems）；不存在目标文件的项会被跳过。
@@ -33,23 +46,42 @@ public:
     void Hide();
     void Toggle();
     void SetItems(std::vector<DockItem> items);
+    // 更新镜像区；列表（含顺序、标题）完全一致时直接返回，不重建任何表面。
+    void SetRunningItems(std::vector<DockRunningItem> items);
+    // 点击镜像项时的回调（App 转发给 TaskbarMirror::Activate）。
+    void SetRunningActivateHandler(std::function<void(const std::wstring&)> handler);
     bool visible() const noexcept { return visible_; }
+    // 当前显示项数（含镜像项），诊断/测试用。
+    size_t itemCount() const noexcept { return items_.size(); }
 
 private:
     struct Item {
         std::wstring name;
-        std::wstring path;
+        std::wstring path;  // 固定项：启动目标；镜像项：图标解析名
+        std::wstring id;    // 镜像项 id（固定项为空）
+        bool running = false;
+        bool separatorBefore = false;
+        float x = 0.0f;  // 逻辑 x（左边缘）
         Surface surface;
         ComPtr<ID2D1Bitmap> iconBitmap;
         bool iconLoaded = false;
+        bool iconQueued = false;
+        uint64_t iconToken = 0;
         float scale = 1.0f;   // 当前缩放（1.0 = 静止尺寸）
         float target = 1.0f;  // 目标缩放
+    };
+
+    struct IconJob {
+        uint64_t token = 0;
+        std::wstring path;
+        int sizePx = 0;
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
-    void BuildItems();
+    // 合并固定项与镜像项（去重、保留旧项的图标与表面、重算 x），不创建任何表面。
+    void RebuildModel();
     void Layout();
     bool RenderBackground();
     bool RenderItemTile(size_t index);
@@ -64,18 +96,23 @@ private:
 
     void StartIconLoader();
     void StopIconLoader();
-    void OnIconReady(size_t index);
+    void EnsureIconJobs();
+    void OnIconReady(uint64_t token);
 
     float DpiScale() const;
     float LogicalWidth() const;
     float LogicalHeight() const;
+    int IconPixelSize() const;
 
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
     std::vector<DockItem> configuredItems_;
+    std::vector<DockRunningItem> runningItems_;
+    std::function<void(const std::wstring&)> runningActivate_;
     std::unique_ptr<Renderer> renderer_;
     Surface background_;
     std::vector<Item> items_;
+    float contentWidth_ = 0.0f;
     bool visible_ = false;
 
     int hovered_ = -1;
@@ -83,10 +120,13 @@ private:
     UINT_PTR animTimer_ = 0;
     ULONGLONG lastTick_ = 0;
 
+    uint64_t nextIconToken_ = 1;
     std::thread iconThread_;
     std::atomic<bool> iconStop_{false};
     std::mutex iconMutex_;
-    std::vector<IconPixels> pendingIcons_;
+    std::condition_variable iconCv_;
+    std::deque<IconJob> iconJobs_;
+    std::unordered_map<uint64_t, IconPixels> pendingIcons_;
 };
 
 }  // namespace xs

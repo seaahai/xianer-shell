@@ -12,6 +12,7 @@
 #include "services/app_index.h"
 #include "services/online_library.h"
 #include "services/settings.h"
+#include "services/taskbar_mirror.h"
 #include "services/wallpaper.h"
 
 namespace {
@@ -604,6 +605,54 @@ void TestAppIndex() {
     RemoveDirectoryW(root.c_str());
 }
 
+
+void TestTaskbarMirrorHelpers() {
+    using xs::MirrorAumidFromAutomationId;
+    using xs::MirrorDisplayName;
+    using xs::MirrorIconSourceForAumid;
+    using xs::MirrorItem;
+    using xs::MirrorItemsEqual;
+
+    // 任务栏按钮名称清理：中文/英文、单窗口/多窗口、已固定后缀
+    CHECK(MirrorDisplayName(L"记事本 - 1 个运行窗口") == L"记事本");
+    CHECK(MirrorDisplayName(L"文件资源管理器 - 2 个运行窗口 已固定") == L"文件资源管理器");
+    CHECK(MirrorDisplayName(L"Microsoft Edge - 1 个运行窗口 已固定") == L"Microsoft Edge");
+    CHECK(MirrorDisplayName(L"Notepad - 2 running windows Pinned") == L"Notepad");
+    CHECK(MirrorDisplayName(L"Google Chrome - 1 running window") == L"Google Chrome");
+    CHECK(MirrorDisplayName(L"Google Chrome") == L"Google Chrome");
+    CHECK(MirrorDisplayName(L"  终端 已固定  ") == L"终端");
+    // 不含计数后缀的连字符标题保持原样
+    CHECK(MirrorDisplayName(L"foo - bar") == L"foo - bar");
+    CHECK(MirrorDisplayName(L"foo - 3 things") == L"foo - 3 things");
+    CHECK(MirrorDisplayName(L"") == L"");
+
+    // AUMID 提取与图标解析名
+    CHECK(MirrorAumidFromAutomationId(L"Appid: MSEdge") == L"MSEdge");
+    CHECK(MirrorAumidFromAutomationId(L"Appid: Microsoft.WindowsNotepad_8wekyb3d8bbwe!App") ==
+          L"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App");
+    CHECK(MirrorAumidFromAutomationId(L"  Appid:   org.erb.vortex ") == L"org.erb.vortex");
+    CHECK(MirrorAumidFromAutomationId(L"plain-id") == L"plain-id");
+    CHECK(MirrorAumidFromAutomationId(L"") == L"");
+    CHECK(MirrorIconSourceForAumid(L"MSEdge") == L"shell:AppsFolder\\MSEdge");
+    CHECK(MirrorIconSourceForAumid(L"") == L"");
+
+    // 快照 diff：id / 标题 / 图标来源 / 顺序 任一变化都要算变化
+    std::vector<MirrorItem> a = {{L"MSEdge", L"Microsoft Edge", L"shell:AppsFolder\\MSEdge"},
+                                 {L"org.erb.vortex", L"蓝海加速", L"shell:AppsFolder\\org.erb.vortex"}};
+    std::vector<MirrorItem> b = a;
+    CHECK(MirrorItemsEqual(a, b));
+    b[1].title = L"蓝海加速 - 2";
+    CHECK(!MirrorItemsEqual(a, b));
+    b = a;
+    std::swap(b[0], b[1]);
+    CHECK(!MirrorItemsEqual(a, b));
+    b = a;
+    b.push_back({L"hwnd:1234", L"记事本", L"C:////Windows////System32////notepad.exe"});
+    CHECK(!MirrorItemsEqual(a, b));
+    b.clear();
+    CHECK(!MirrorItemsEqual(a, b));
+    CHECK(MirrorItemsEqual(b, {}));
+}
 }  // namespace
 
 int main() {
@@ -620,6 +669,7 @@ int main() {
     TestOnlineLibraryHelpers();
     TestAccountHelpers();
     TestAppIndex();
+    TestTaskbarMirrorHelpers();
 
     if (g_failures == 0) {
         std::printf("settings_tests: all passed\n");

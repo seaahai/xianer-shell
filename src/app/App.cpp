@@ -9,6 +9,7 @@
 #include "platform/file_dialog.h"
 #include "platform/log.h"
 #include "services/account.h"
+#include "services/taskbar_mirror.h"
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
 
@@ -19,6 +20,7 @@ constexpr wchar_t kWindowClass[] = L"XianerShell.Host";
 constexpr wchar_t kMutexName[] = L"Local\\XianerShell.SingleInstance.v1";
 constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kMsgWallpaperDone = WM_APP + 2;
+constexpr UINT kMsgMirrorSnap = WM_APP + 4;
 constexpr UINT kCmdExit = 1001;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
@@ -65,6 +67,12 @@ int App::Run(int showCmd) {
         dock_ = std::make_unique<DockWindow>(hinst_, settingsData_.dockItems);
         if (dock_->Create()) {
             if (settingsData_.dockVisible) dock_->Show();
+            // 任务栏镜像：专用 STA 线程读系统任务栏按钮，快照变化时 PostMessage(kMsgMirrorSnap) 回来
+            dock_->SetRunningActivateHandler([this](const std::wstring& id) {
+                if (mirror_) mirror_->Activate(id);
+            });
+            mirror_ = std::make_unique<TaskbarMirror>();
+            if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
         } else {
             log::Line(L"Dock window unavailable; continuing with tray only.");
             dock_.reset();
@@ -170,6 +178,23 @@ void App::ShowSettings() {
     if (panel_) panel_->ShowSettings();
 }
 
+void App::OnMirrorSnapshot() {
+    if (!mirror_ || !dock_) return;
+    const MirrorSnapshot snap = mirror_->TakeSnapshot();
+    std::vector<DockRunningItem> running;
+    running.reserve(snap.items.size());
+    for (const auto& it : snap.items) {
+        DockRunningItem r;
+        r.id = it.id;
+        r.name = it.title;
+        r.iconSource = it.iconSource;
+        running.push_back(std::move(r));
+    }
+    dock_->SetRunningItems(std::move(running));
+    log::Line(L"Mirror: applied generation %llu (%ls, %zu items)", snap.generation,
+              snap.fromUia ? L"UIA" : L"windows", snap.items.size());
+}
+
 void App::SetDockVisible(bool visible) {
     if (dock_) {
         if (visible) {
@@ -180,6 +205,14 @@ void App::SetDockVisible(bool visible) {
         settingsData_.dockVisible = dock_->visible();
     } else {
         settingsData_.dockVisible = visible;
+    }
+    // Dock 隐藏时停掉镜像线程：不占 UIA 线程、不扫描（静止即静止）
+    if (mirror_) {
+        if (settingsData_.dockVisible) {
+            if (!mirror_->running()) mirror_->Start(hwnd_, kMsgMirrorSnap);
+        } else {
+            mirror_->Stop();
+        }
     }
     MarkSettingsDirty();
     if (panel_) panel_->Refresh();
@@ -303,6 +336,10 @@ void App::ShowTrayMenu() {
 void App::Shutdown() {
     panel_.reset();
     launchpad_.reset();
+    if (mirror_) {
+        mirror_->Stop();
+        mirror_.reset();
+    }
     wallpaperWorker_.Stop();
     FlushSettings();
     settings_.reset();
@@ -332,13 +369,18 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == taskbarCreatedMsg_ && taskbarCreatedMsg_ != 0) {
-        // explorer 重启后托盘图标会消失，重新挂上
+        // explorer 重启后托盘图标会消失，重新挂上；镜像线程丢弃缓存重建
         if (tray_) tray_->Remove();
         EnsureTray();
+        if (mirror_) mirror_->RequestRebuild();
         return 0;
     }
     if (msg == kMsgWallpaperDone) {
         OnWallpaperDone();
+        return 0;
+    }
+    if (msg == kMsgMirrorSnap) {
+        OnMirrorSnapshot();
         return 0;
     }
 

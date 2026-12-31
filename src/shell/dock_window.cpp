@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -20,6 +21,8 @@ constexpr wchar_t kDockClass[] = L"XianerShell.Dock";
 constexpr float kTile = 56.0f;           // 图标块边长
 constexpr float kGap = 12.0f;            // 图标块间距
 constexpr float kPadX = 24.0f;           // 胶囊左右内边距
+constexpr float kSepWidth = 25.0f;       // 固定区与镜像区之间：12 + 1px 分隔线 + 12
+constexpr float kSepLine = 1.0f;         // 分隔线宽度（逻辑像素）
 constexpr float kBarHeight = 84.0f;      // 胶囊高度
 constexpr float kHeadroom = 36.0f;       // 胶囊上方的预留空间（放大时向上伸出）
 constexpr float kBottomMargin = 24.0f;   // 窗口底边距工作区底部
@@ -47,6 +50,14 @@ bool TargetExists(const std::wstring& target) {
     return GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+bool SameRunningSpecs(const std::vector<DockRunningItem>& a, const std::vector<DockRunningItem>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].id != b[i].id || a[i].name != b[i].name || a[i].iconSource != b[i].iconSource) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 DockWindow::DockWindow(HINSTANCE hinst, std::vector<DockItem> items)
@@ -59,6 +70,7 @@ DockWindow::~DockWindow() {
 
     // 先拆视觉，再释放渲染器
     for (auto& it : items_) it.surface.Destroy();
+    items_.clear();
     background_.Destroy();
     renderer_.reset();
 
@@ -76,12 +88,14 @@ float DockWindow::DpiScale() const {
 }
 
 float DockWindow::LogicalWidth() const {
-    const float n = static_cast<float>(items_.size());
-    if (n < 1.0f) return kPadX * 2.0f + kTile;
-    return kPadX * 2.0f + n * kTile + (n - 1.0f) * kGap;
+    return contentWidth_ > 0.0f ? contentWidth_ : (kPadX * 2.0f + kTile);
 }
 
 float DockWindow::LogicalHeight() const { return kBarHeight + kHeadroom; }
+
+int DockWindow::IconPixelSize() const {
+    return std::max(16, static_cast<int>(std::lround(kTile * DpiScale() * kRenderScale * kIconFill)));
+}
 
 bool DockWindow::Create() {
     WNDCLASSEXW wc{};
@@ -96,8 +110,8 @@ bool DockWindow::Create() {
     }
 
     const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    hwnd_ = CreateWindowExW(exStyle, kDockClass, L"Xianer Dock", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
-                            hinst_, this);
+    hwnd_ = CreateWindowExW(exStyle, kDockClass, L"Xianer Dock", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hinst_,
+                            this);
     if (!hwnd_) {
         log::Line(L"Dock: CreateWindowEx failed: %lu", GetLastError());
         return false;
@@ -110,35 +124,103 @@ bool DockWindow::Create() {
         return false;
     }
 
-    BuildItems();
+    RebuildModel();
     Layout();
-    StartIconLoader();
+    log::Line(L"Dock: created with %zu items", items_.size());
     return true;
 }
 
-void DockWindow::BuildItems() {
+void DockWindow::RebuildModel() {
     // 设置里没有固定项时回落到内置默认列表
     const std::vector<DockItem> defaults = configuredItems_.empty() ? DefaultDockItems() : configuredItems_;
 
+    // 旧项先搬出来：重建时按身份（固定项路径 / 镜像项 id）复用已有的图标位图与表面，
+    // 这样任务栏镜像增删一项时只有新项需要提取图标和光栅化，其余视觉保持不动。
+    std::vector<Item> oldItems = std::move(items_);
     items_.clear();
-    items_.reserve(defaults.size());
+    auto takeOldPinned = [&oldItems](const std::wstring& path, Item& out) {
+        for (auto& old : oldItems) {
+            if (!old.running && old.path == path) {
+                out = std::move(old);
+                return true;
+            }
+        }
+        return false;
+    };
+    auto takeOldRunning = [&oldItems](const std::wstring& id, Item& out) {
+        for (auto& old : oldItems) {
+            if (old.running && old.id == id) {
+                out = std::move(old);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<Item> pinned;
+    pinned.reserve(defaults.size());
     for (const auto& spec : defaults) {
         if (!TargetExists(spec.target)) {
             log::Line(L"Dock: skip missing app '%ls'", spec.target.c_str());
             continue;
         }
         Item it;
+        takeOldPinned(spec.target, it);
         it.name = spec.name.empty() ? spec.target : spec.name;
         it.path = spec.target;
-        items_.push_back(std::move(it));
+        it.running = false;
+        it.id.clear();
+        it.separatorBefore = false;
+        pinned.push_back(std::move(it));
     }
-    if (items_.empty()) {
+    if (pinned.empty()) {
         log::Line(L"Dock: no configured item available, falling back to explorer.exe");
         Item it;
+        takeOldPinned(L"C:\\Windows\\explorer.exe", it);
         it.name = L"文件资源管理器";
         it.path = L"C:\\Windows\\explorer.exe";
-        items_.push_back(std::move(it));
+        it.running = false;
+        it.id.clear();
+        it.separatorBefore = false;
+        pinned.push_back(std::move(it));
     }
+
+    std::vector<Item> running;
+    running.reserve(runningItems_.size());
+    for (const auto& spec : runningItems_) {
+        // 与固定项重名或同目标（exe 路径）的镜像项不重复显示
+        bool dup = false;
+        for (const auto& p : pinned) {
+            if (_wcsicmp(p.name.c_str(), spec.name.c_str()) == 0 ||
+                (!p.path.empty() && _wcsicmp(p.path.c_str(), spec.iconSource.c_str()) == 0)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        Item it;
+        takeOldRunning(spec.id, it);
+        it.name = spec.name;
+        it.path = spec.iconSource;
+        it.id = spec.id;
+        it.running = true;
+        it.separatorBefore = false;
+        running.push_back(std::move(it));
+    }
+    if (!running.empty()) running.front().separatorBefore = true;
+
+    items_.reserve(pinned.size() + running.size());
+    for (auto& it : pinned) items_.push_back(std::move(it));
+    for (auto& it : running) items_.push_back(std::move(it));
+
+    // 依次排位：固定区 +（分隔线 + 镜像区）
+    float cursor = kPadX;
+    for (auto& it : items_) {
+        if (it.separatorBefore) cursor += kSepWidth;
+        it.x = cursor;
+        cursor += kTile + kGap;
+    }
+    contentWidth_ = items_.empty() ? (kPadX * 2.0f + kTile) : (cursor - kGap + kPadX);
 }
 
 void DockWindow::Layout() {
@@ -157,8 +239,11 @@ void DockWindow::Layout() {
     const int y = wa.bottom - static_cast<int>(winH) - margin;
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(winW), static_cast<int>(winH), SWP_NOACTIVATE);
 
+    // 背景表面重画后要回到视觉树最底层，否则会盖住保留下来（未重建）的图标表面
     background_.Destroy();
     if (background_.Create(*renderer_, winW, winH)) {
+        renderer_->root()->RemoveVisual(background_.visual());
+        renderer_->root()->AddVisual(background_.visual(), FALSE, nullptr);
         RenderBackground();
     } else {
         log::Line(L"Dock: background surface create failed (%ux%u)", winW, winH);
@@ -167,6 +252,8 @@ void DockWindow::Layout() {
     const UINT tilePx = static_cast<UINT>(std::lround(kTile * s * kRenderScale));
     for (size_t i = 0; i < items_.size(); ++i) {
         Item& it = items_[i];
+        // 已存在的表面（尺寸没变）直接保留，只给新项或 DPI 变化时重建
+        if (it.surface.valid() && it.surface.width() == tilePx) continue;
         it.surface.Destroy();
         if (!it.surface.Create(*renderer_, tilePx, tilePx)) {
             log::Line(L"Dock: item %zu surface create failed (%ux%u)", i, tilePx, tilePx);
@@ -175,6 +262,7 @@ void DockWindow::Layout() {
         RenderItemTile(i);
     }
     ApplyTransforms();
+    EnsureIconJobs();
 }
 
 bool DockWindow::RenderBackground() {
@@ -198,6 +286,16 @@ bool DockWindow::RenderBackground() {
     dc->FillRoundedRectangle(&body, brush.Get());
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
     dc->DrawRoundedRectangle(&body, brush.Get(), stroke);
+
+    // 固定区与镜像区之间的细竖线
+    const float tileTop = top + (barH - kTile * s) * 0.5f;
+    for (const auto& it : items_) {
+        if (!it.separatorBefore) continue;
+        const float lineX = (it.x - kSepWidth * 0.5f) * s;
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
+        dc->DrawLine(D2D1::Point2F(lineX, tileTop + 8.0f * s),
+                     D2D1::Point2F(lineX, tileTop + (kTile - 8.0f) * s), brush.Get(), kSepLine * s);
+    }
 
     return background_.EndDraw();
 }
@@ -248,7 +346,7 @@ void DockWindow::ApplyTransforms() {
         const float C = static_cast<float>(it.surface.width());
         const float D = tileW * it.scale;
         const float k = D / C;
-        const float centerX = (kPadX + static_cast<float>(i) * (kTile + kGap) + kTile * 0.5f) * s;
+        const float centerX = (it.x + kTile * 0.5f) * s;
         const D2D1_MATRIX_3X2_F m = {k, 0.0f, 0.0f, k, centerX - D * 0.5f, anchorY - D};
         it.surface.visual()->SetTransform(m);
     }
@@ -257,18 +355,21 @@ void DockWindow::ApplyTransforms() {
 
 void DockWindow::UpdateHover(int clientX, int clientY) {
     int idx = -1;
-    const int n = static_cast<int>(items_.size());
-    if (n > 0) {
+    if (!items_.empty()) {
         const float s = DpiScale();
         const float lx = static_cast<float>(clientX) / s;
         const float ly = static_cast<float>(clientY) / s;
         if (ly >= kHeadroom - 8.0f && ly <= LogicalHeight() + 2.0f) {
-            const float step = kTile + kGap;
-            const float firstCenter = kPadX + kTile * 0.5f;
-            int nearest = static_cast<int>(std::lround((lx - firstCenter) / step));
-            if (nearest < 0) nearest = 0;
-            if (nearest > n - 1) nearest = n - 1;
-            idx = nearest;
+            const float reach = kTile * 0.5f + kGap;
+            float best = reach;
+            for (size_t i = 0; i < items_.size(); ++i) {
+                const float cx = items_[i].x + kTile * 0.5f;
+                const float d = std::fabs(lx - cx);
+                if (d < best) {
+                    best = d;
+                    idx = static_cast<int>(i);
+                }
+            }
         }
     }
     SetHover(idx);
@@ -337,52 +438,96 @@ void DockWindow::StepAnimation() {
 
 void DockWindow::LaunchItem(size_t index) {
     if (index >= items_.size()) return;
-    const std::wstring& path = items_[index].path;
-    const HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    log::Line(L"Dock: launch '%ls' -> %lld", path.c_str(), static_cast<long long>(reinterpret_cast<INT_PTR>(r)));
+    const Item& it = items_[index];
+    if (it.running) {
+        log::Line(L"Dock: activate running '%ls' (%ls)", it.name.c_str(), it.id.c_str());
+        if (runningActivate_) runningActivate_(it.id);
+        return;
+    }
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", it.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    log::Line(L"Dock: launch '%ls' -> %lld", it.path.c_str(), static_cast<long long>(reinterpret_cast<INT_PTR>(r)));
 }
 
 void DockWindow::StartIconLoader() {
-    if (iconThread_.joinable() || items_.empty()) return;
-
-    pendingIcons_.clear();
-    pendingIcons_.resize(items_.size());
+    if (iconThread_.joinable()) return;
     iconStop_ = false;
-
-    const int iconPx = std::max(
-        16, static_cast<int>(std::lround(kTile * DpiScale() * kRenderScale * kIconFill)));
-
-    iconThread_ = std::thread([this, iconPx]() {
+    iconThread_ = std::thread([this]() {
         const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        for (size_t i = 0; i < items_.size(); ++i) {
-            if (iconStop_.load()) break;
-            IconPixels px;
-            if (!ExtractShellIcon(items_[i].path, iconPx, px)) continue;
+        for (;;) {
+            IconJob job;
             {
-                std::lock_guard lk(iconMutex_);
-                pendingIcons_[i] = std::move(px);
+                std::unique_lock lk(iconMutex_);
+                iconCv_.wait(lk, [this] { return iconStop_.load() || !iconJobs_.empty(); });
+                if (iconStop_.load()) break;
+                job = std::move(iconJobs_.front());
+                iconJobs_.pop_front();
             }
-            PostMessageW(hwnd_, kMsgIconReady, static_cast<WPARAM>(i), 0);
+            IconPixels px;
+            if (ExtractShellIcon(job.path, job.sizePx, px)) {
+                {
+                    std::lock_guard lk(iconMutex_);
+                    if (iconStop_.load()) break;
+                    pendingIcons_[job.token] = std::move(px);
+                }
+                PostMessageW(hwnd_, kMsgIconReady, static_cast<WPARAM>(job.token), 0);
+            }
         }
         if (SUCCEEDED(hrCom)) CoUninitialize();
     });
 }
 
 void DockWindow::StopIconLoader() {
-    iconStop_ = true;
+    {
+        std::lock_guard lk(iconMutex_);
+        iconStop_ = true;
+        iconJobs_.clear();
+        pendingIcons_.clear();
+    }
+    iconCv_.notify_all();
     if (iconThread_.joinable()) iconThread_.join();
-    pendingIcons_.clear();
 }
 
-void DockWindow::OnIconReady(size_t index) {
+void DockWindow::EnsureIconJobs() {
+    if (!hwnd_ || items_.empty()) return;
+    StartIconLoader();
+
+    std::vector<IconJob> jobs;
+    const int px = IconPixelSize();
+    for (auto& it : items_) {
+        if (it.iconLoaded || it.iconQueued || it.path.empty()) continue;
+        it.iconToken = nextIconToken_++;
+        it.iconQueued = true;
+        jobs.push_back(IconJob{it.iconToken, it.path, px});
+    }
+    if (jobs.empty()) return;
+    {
+        std::lock_guard lk(iconMutex_);
+        if (iconStop_.load()) return;
+        for (auto& j : jobs) iconJobs_.push_back(std::move(j));
+    }
+    iconCv_.notify_one();
+}
+
+void DockWindow::OnIconReady(uint64_t token) {
     IconPixels px;
     {
         std::lock_guard lk(iconMutex_);
-        if (index >= pendingIcons_.size()) return;
-        px = std::move(pendingIcons_[index]);
-        pendingIcons_[index].Clear();
+        auto f = pendingIcons_.find(token);
+        if (f == pendingIcons_.end()) return;
+        px = std::move(f->second);
+        pendingIcons_.erase(f);
     }
-    if (px.empty() || index >= items_.size() || !renderer_) return;
+    if (px.empty() || !renderer_) return;
+
+    size_t idx = items_.size();
+    for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].iconToken == token) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == items_.size()) return;  // 项在等待期间已被移除
+    Item& it = items_[idx];
 
     const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
@@ -390,15 +535,15 @@ void DockWindow::OnIconReady(size_t index) {
     const HRESULT hr = renderer_->dc()->CreateBitmap(
         D2D1::SizeU(static_cast<UINT>(px.width), static_cast<UINT>(px.height)), px.bgra.data(),
         static_cast<UINT32>(px.width) * 4, &props, bmp.Put());
+    it.iconQueued = false;
+    it.iconLoaded = true;
     if (FAILED(hr)) {
         log::Line(L"Dock: CreateBitmap failed (0x%08X)", hr);
         return;
     }
 
-    Item& it = items_[index];
     it.iconBitmap = std::move(bmp);
-    it.iconLoaded = true;
-    if (!RenderItemTile(index)) log::Line(L"Dock: tile render failed for item %zu", index);
+    if (!RenderItemTile(idx)) log::Line(L"Dock: tile render failed for item %zu", idx);
     log::Line(L"Dock: icon ready '%ls' (%dx%d)", it.name.c_str(), px.width, px.height);
 }
 
@@ -425,17 +570,40 @@ void DockWindow::Toggle() {
 }
 
 void DockWindow::SetItems(std::vector<DockItem> items) {
-    if (!hwnd_ || !renderer_) return;
-    // 重新走一遍：停图标线程 → 清旧表面 → 重建列表与布局 → 重新提取图标
-    StopIconLoader();
+    if (!hwnd_ || !renderer_) {
+        configuredItems_ = std::move(items);
+        return;
+    }
     StopAnimation();
     hovered_ = -1;
-    for (auto& it : items_) it.surface.Destroy();
-    items_.clear();
     configuredItems_ = std::move(items);
-    BuildItems();
+    RebuildModel();
+    for (auto& it : items_) {
+        it.scale = 1.0f;
+        it.target = 1.0f;
+    }
     Layout();
-    StartIconLoader();
+    log::Line(L"Dock: pinned items updated -> %zu items", items_.size());
+}
+
+void DockWindow::SetRunningItems(std::vector<DockRunningItem> items) {
+    if (SameRunningSpecs(runningItems_, items)) return;
+    runningItems_ = std::move(items);
+    if (!hwnd_ || !renderer_) return;
+
+    StopAnimation();
+    hovered_ = -1;
+    RebuildModel();
+    for (auto& it : items_) {
+        it.scale = 1.0f;
+        it.target = 1.0f;
+    }
+    Layout();
+    log::Line(L"Dock: running items %zu -> %zu dock items", runningItems_.size(), items_.size());
+}
+
+void DockWindow::SetRunningActivateHandler(std::function<void(const std::wstring&)> handler) {
+    runningActivate_ = std::move(handler);
 }
 
 LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -460,7 +628,7 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case kMsgIconReady:
-            OnIconReady(static_cast<size_t>(wp));
+            OnIconReady(static_cast<uint64_t>(wp));
             return 0;
         case WM_TIMER:
             if (wp == kAnimTimerId) {

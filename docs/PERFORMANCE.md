@@ -126,3 +126,37 @@ Two findings drove the final shape of this slice:
 The exe grew from 390 KB to 495 KB: DirectWrite, WinHTTP, WIC (`windowscodecs`), the panel UI and the API client. No CRT growth; the JSON code is unchanged. Cold start is unchanged because none of this is touched until the panel is opened.
 
 What the end-to-end test verifies on the real binary (mock HTTP server on `127.0.0.1`, `XIANER_LIBRARY_BASE` override): panel appears at 1170×1050 and renders both views; the first request is `page=1&per=12&sort=yesterday&orientation=landscape`; twelve thumbnails are fetched and written to the disk cache; clicking a card downloads the original to `cache\wallpapers\online_1001.jpg`, sets it as the desktop wallpaper and persists `source = "online"`; switching sort issues a new request and re-uses the in-memory LRU for shared ids (no duplicate thumbnail downloads); toggling the dock and removing a pinned item persist immediately and resize the dock (564 → 462 px for 4 items @150%); closing hides the panel; the process exits 0 with the settings file intact. The settings unit test (`XianerSettingsTests`, run by CTest in CI) stays green.
+
+## M2 — account, launchpad and taskbar mirroring
+
+Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build 26300, default 5 pinned Dock items, 4 system taskbar buttons of which Explorer is de-duplicated → 8 dock tiles), local Release build, real system taskbar:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 677,888 bytes (662 KB) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 319,587 bytes (312 KB) | ≤ 3 MB |
+| Working set, dock + 5 pinned + 3 mirrored tiles | 65.6 MB | ≤ 60 MB full, ~40 MB baseline |
+| Private bytes, same | 61.5–62.8 MB | — |
+| Threads / handles | 31 / 675 | — |
+| Working set, + launchpad open (95 apps, 95×72 px icons cached) | 74.7 MB (+9.2) | — |
+| Private bytes, + launchpad open | 66.8 MB (+5.3) | — |
+| Working set after hiding the launchpad | 5.9 MB (trimmed) | — |
+| Private bytes after 3 more launchpad open/close cycles | 69.6 MB (bounded high-water) | — |
+| Idle CPU over 10 s, dock visible + mirror worker running | 0.31% of one core (one 8 s fallback UIA scan of 30–50 ms; 0.16% on the dock-hidden control run is timer-granularity noise) | ≤ 0.3% |
+| Idle CPU over 10 s, dock hidden (mirror worker stopped) | 0.00–0.16% (noise; no scans, no UIA thread) | ≤ 0.3% |
+| UIA scan of the real taskbar (4–5 buttons) | 31–62 ms on the mirror thread, 0 ms on the UI thread | — |
+| Taskbar change → dock updated (new window appears) | ~180–250 ms (180 ms debounce + scan + icon job) | — |
+| `EnumWindows` fallback scan (5 windows) | 0–1 ms | — |
+
+Notes:
+
+- The taskbar mirror costs one STA thread, ~2 MB private and no measurable UI-thread time. Its idle CPU is one UIA `FindAll` every 8 s (the WinEvent hooks already deliver create/destroy/rename events within the 180 ms debounce; the fallback is only a safety net). The interval was raised from 5 s to 8 s after the 5 s build measured 0.47% idle CPU — the only knob that moved the number.
+- Hiding the dock stops the mirror worker (joined, UIA released) — the control measurement shows no residual work while hidden; the launchpad's static idle CPU (0.26% over 6 s) is the same fallback scan landing inside that window.
+- Launchpad memory is dominated by the 95 decoded icon bitmaps (72 px BGRA each plus D2D resources, ~2 MB pixels + surfaces): +9.2 MB working set while open, working set returned on hide, private bytes keep a ~2.8 MB high-water mark across cycles (bounded).
+- Account (device-code login) adds no resident cost: the token lives in Credential Manager, settings cache a ~120-byte `account` block, and the only runtime state is a 1 Hz timer while a login is waiting (killed on success/cancel/expiry).
+- The exe grew from 495 KB to 662 KB (account HTTP/settings cache, launchpad window + icon cache, start-menu index, taskbar mirror, UI Automation client).
+
+What the end-to-end tests verify on the real binary (all run locally with `XianerShell.exe` built in Release):
+
+- `mirror_e2e.py`: UIA snapshot published on startup (4→5 buttons when Paint launches, dropped back when it closes); dock grows/shrinks by exactly one 68-logical-px tile per mirrored button; mirrored Paint icon extracted (`画图`) and rendered; clicking the mirrored tile switches the foreground window to Paint through `Mirror: activate UIA … -> ok`; a running pinned app (Notepad) is de-duplicated (same tile count, no duplicate icon extraction); hiding the dock logs `Mirror: worker stopped` and no UIA scan happens while it is hidden; showing the dock restarts the worker and picks up the running app; `XIANER_MIRROR_MODE=windows` runs the whole flow through `EnumWindows` (5 windows in 0–1 ms, window-handle activation succeeds).
+- Regression: `XianerSettingsTests` (including new `MirrorDisplayName` / AUMID / diff unit tests), `panel_e2e.py`, `settings_e2e.py`, `live_panel_e2e.py` (real xianer.vip API), `account_e2e.py` (mock device-auth server, Credential Manager round-trip) and `launchpad_e2e.py` all pass with the mirror running.

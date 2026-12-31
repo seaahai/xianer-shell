@@ -48,6 +48,7 @@ set(XIANER_CORE_SOURCES
   src/services/http.cpp
   src/services/online_library.cpp
   src/services/settings.cpp
+  src/services/taskbar_mirror.cpp
   src/services/wallpaper.cpp
 )
 
@@ -87,6 +88,8 @@ target_link_libraries(XianerShell PRIVATE
   dwrite
   windowscodecs
   winhttp
+  oleaut32
+  dwmapi
 )
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "XianerShell"
@@ -99,6 +102,6 @@ if(XIANER_BUILD_TESTS)
     ${XIANER_CORE_SOURCES}
   )
   xianer_configure_target(XianerSettingsTests)
-  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi)
   add_test(NAME settings COMMAND XianerSettingsTests)
 endif()

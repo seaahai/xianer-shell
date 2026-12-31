@@ -23,11 +23,12 @@ Single process `XianerShell.exe`:
 | Thread | Responsibility |
 |---|---|
 | UI thread | Window messages, DirectComposition tree updates, input, DirectWrite drawing, frame scheduling |
-| Panel worker (MTA, per open panel) | Wallpaper library HTTP, thumbnail decode (WIC), original download |
-| UIA thread (STA) | Taskbar / shell automation, diff-based, cancellable and restartable on explorer restart |
-| Worker pool | Icon extraction, HTTP, thumbnail decoding, disk cache |
-| Audio thread | WASAPI loopback capture, FFT → spectrum ring buffer |
-| Wallpaper thread | Static wallpaper apply via `IDesktopWallpaper`; dynamic wallpaper playback (Media Foundation) |
+| Panel worker (MTA, process-lifetime) | Wallpaper library HTTP, thumbnail decode (WIC), original download; starts with the first panel, parked (not joined) on hide, tasks invalidated by generation counters |
+| UIA thread (STA, taskbar mirror) | Owns every UI Automation object; scans the system taskbar, diffs snapshots, invokes buttons on click; runs only while the Dock is visible |
+| Dock icon worker (STA) | `IShellItemImageFactory` extraction for pinned and mirrored tiles; persistent, token-based job queue so list changes never restart the thread |
+| Launchpad icon worker (STA) | Start-menu icon extraction into an in-process pixel cache |
+| Wallpaper thread (STA) | Static wallpaper apply via `IDesktopWallpaper` |
+| Audio thread (planned) | WASAPI loopback capture, FFT → spectrum ring buffer |
 
 Rules: only the UI thread touches windows and visuals. Results from other threads arrive as queued messages carrying immutable snapshots.
 
@@ -56,7 +57,7 @@ Shared GpuCore (one per process, created lazily on the UI thread)
 ### Settings
 
 - One JSON file: `%LOCALAPPDATA%\XianerShell\settings.json` (UTF-8, no BOM, human-editable). `src/core/json.{h,cpp}` is a small in-house DOM (ordered objects, depth-limited parser, stable pretty-printer), so no third-party library is linked and the file stays diff-friendly.
-- Schema (v1): `dock.visible`, `dock.items[] { name, target }` (empty = built-in defaults), `wallpaper { source: none|local|online, path, fit: fill|fit|stretch|center|tile }`. Unknown keys are ignored, missing or mistyped fields keep their defaults, unknown enum values fall back, item lists are capped at 64 entries.
+- Schema (v1): `dock.visible`, `dock.items[] { name, target }` (empty = built-in defaults), `wallpaper { source: none|local|online, path, fit: fill|fit|stretch|center|tile }`, `account { linked, name, vip_level, vip_expire, vip_checked_at }` (a cache for the UI only — the token itself never goes into JSON). Unknown keys are ignored, missing or mistyped fields keep their defaults, unknown enum values fall back, item lists are capped at 64 entries.
 - Writes are atomic: serialize → temp file in the same directory (`FILE_FLAG_WRITE_THROUGH`) → `FlushFileBuffers` → `MoveFileEx(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`. A crash leaves either the old or the new file, never a torn one.
 - A corrupt or oversized (> 256 KB) file is renamed to `settings.json.bak` and defaults are written fresh; the user's original is never silently overwritten.
 - I/O runs on the UI thread only because the file is ~150 bytes: load happens once at startup, saves are coalesced by a single 300 ms one-shot timer and flushed on exit. Nothing on a hot path touches the disk.
@@ -67,13 +68,14 @@ Shared GpuCore (one per process, created lazily on the UI thread)
 - `src/shell/panel_window.{h,cpp}`: one borderless `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW` window, 780×700 logical px, centred on the work area and scaled by `GetDpiForWindow`. The window and class exist for the life of the process; the renderer, swap chain and bitmaps only exist while the panel is open. The title strip is `HTCAPTION` (drag by empty space), Esc or × hides it.
 - One pass per frame: draw every control into the composition swap chain and record its hit rectangle in `hots_`; `WM_MOUSEMOVE` only triggers a redraw when the hovered index changes; `WM_LBUTTONUP` looks the point up in `hots_` and dispatches `Execute(action, param)`. There is no child-window tree and no layout engine — a 30-line hit table replaces both.
 - Views: **Settings** (Dock toggle, pinned items with a per-row remove button, "+ 添加应用…" through `IFileOpenDialog`, local wallpaper picker, "浏览在线壁纸 →", five fit presets, current wallpaper summary) and **Library** (sort tabs, 4×3 card grid, paging, status line, retry on error). Every action goes back to `App` through `PanelActions` callbacks, and `App` mutates the model, persists it and calls `Refresh()` — the panel never owns state that outlives it.
-- Hiding drops the D2D context, swap chain, thumbnails and worker thread, and calls `SetProcessWorkingSetSize(-1, -1)` once so the pages the panel touched are handed back to the OS. Committed memory stays (≈ +1.5 MB after a Settings visit, ≈ +10 MB after a Library visit, bounded — repeated open/close cycles are flat).
+- Hiding drops the D2D context, swap chain and thumbnails, cancels jobs by bumping the page generation, and calls `SetProcessWorkingSetSize(-1, -1)` once so the pages the panel touched are handed back to the OS. The panel worker thread is process-lifetime: it starts with the first open and stays parked on its queue (no join on hide) so repeated open/close never pays thread creation. Committed memory stays (≈ +1.5 MB after a Settings visit, ≈ +10 MB after a Library visit, bounded — repeated open/close cycles are flat).
 
 ### Account
 
-- Device-code flow: client requests a code, opens the system browser at `xianer.vip` authorization page, polls the token endpoint. No embedded browser runtime.
-- Token in Windows Credential Manager (DPAPI-encrypted), never plain JSON.
-- VIP status, favorites, library and download quota come from REST endpoints.
+- Device-code flow (`src/services/account.{h,cpp}`): `POST /wp-json/xianer/v1/device/code` returns `{ device_code, user_code, verification_uri, interval, expires_in }`; the client opens `verification_uri?code=USER_CODE` in the system browser (`ShellExecute`; `XIANER_NO_BROWSER` suppresses it in tests) and polls `POST /device/token { device_code }` → `pending | approved(token) | expired | denied`. The panel runs the state machine (`Idle → Requesting → Waiting`), keeps a `loginGen_` generation so stale results are dropped, and never blocks the UI thread (WinHTTP on the panel worker).
+- Token: Windows Credential Manager (`CredWriteW`/`CredReadW`/`CredDeleteW`, target `XianerShell/account-token`, generic credential, local machine persistence — DPAPI-encrypted), never plain JSON. On startup, `account.linked = true` with no credential is treated as logged out.
+- `GET /wp-json/xianer/v1/me` (Bearer) returns `{ id, name, vip_level, vip_expire }`; refreshed at most every 6 hours (`vip_checked_at`). Logout deletes the credential and posts `/device/revoke`.
+- Server: `wp-content/themes/xianer/inc/device-auth.php` (loaded from `functions.php`) registers the four public REST routes, stores `{ status, user_code, user_id, token, expires }` in a transient keyed by a hash of the device code (10 min TTL, 5 s polling interval, 30 code requests per IP per hour), hands out the bearer token once on approval, validates it per request via user meta (`xianer_device_<sha256 prefix>`, 90-day cleanup), and renders the `/device` authorization page (login link when logged out, approve/deny form with nonce, no theme dependency beyond WordPress APIs).
 - WebView2 is not used at all; a payment page opens in the system browser.
 
 ### Wallpaper
@@ -84,21 +86,26 @@ Shared GpuCore (one per process, created lazily on the UI thread)
 - Caches: thumbnails live on disk at `%LOCALAPPDATA%\XianerShell\cache\thumbs\<id>.thumb` and in a 36-entry `ID2D1Bitmap` LRU (a page is 12 cards, so paging back and forth re-downloads nothing); originals go to `%LOCALAPPDATA%\XianerShell\cache\wallpapers\online_<id>.<ext>` (written as `.part`, then `MoveFileEx`), and picking a cached wallpaper skips the network entirely. A download's result is applied by the same `WallpaperWorker` and recorded in settings as `source = "online"`.
 - Dynamic wallpaper is a post-v0.1 item; when added it decodes through Media Foundation into a D3D11 texture rendered behind desktop icons — no bundled player binary.
 
-### Taskbar mirroring (UIA)
+### Dock and taskbar mirroring (UIA)
 
-The expensive part in naive shells is polling UI Automation on the UI thread every few hundred ms. Design:
+The expensive part in naive shells is polling UI Automation on the UI thread every few hundred ms. What is implemented (`src/services/taskbar_mirror.{h,cpp}`, `src/shell/dock_window.{h,cpp}`):
 
-- A dedicated STA thread owns all UIA objects.
-- Triggers: `SetWinEventHook` (window create/destroy/name change) coalesced with a debounce, plus a low-frequency fallback (≥ 2 s). No per-380 ms full `FindAll`.
-- Each automation call has a timeout budget; results are diffed against the previous snapshot; only a changed list is posted to the UI thread.
-- On explorer restart (`TaskbarCreated`), the UIA thread drops its cache and rebuilds.
-- When the system taskbar is hidden, the Dock uses pinned apps + `EnumWindows`, which is effectively free, and UIA is not started at all.
+- **One STA thread** (`XianerShell.Mirror` hidden window) owns the `IUIAutomation` instance, the taskbar root element and every cached button element. The UI thread only receives "snapshot changed" messages and calls `Activate(id)`/`RequestRebuild()`, both non-blocking posts.
+- **Triggers**: `SetWinEventHook` for `EVENT_OBJECT_CREATE..DESTROY` and `EVENT_OBJECT_NAMECHANGE` (window-level only), coalesced by re-arming a single 180 ms `SetTimer`; plus an 8 s fallback timer for anything that changes without a window event. Opening Paint is mirrored in ~180–250 ms; the fallback costs one ~30–50 ms scan per 8 s.
+- **Reading the taskbar**: `ElementFromHandle(Shell_TrayWnd)` → `FindAll(Descendants, ClassName = "Taskbar.TaskListButtonAutomationPeer")` on Windows 11, `MSTaskListWClass` buttons on Windows 10. Each button yields `Name` (title; status suffixes like ` - N 个运行窗口` / ` - N running windows` / `已固定` / `Pinned` are stripped by `MirrorDisplayName`) and `AutomationId` (`Appid: <AUMID>` → id + icon source `shell:AppsFolder\<AUMID>`).
+- **Timeouts and budget**: `IUIAutomation2::put_ConnectionTimeout(1500 ms)` / `put_TransactionTimeout(800 ms)` plus a 500 ms per-scan budget checked between buttons; an aborted scan keeps the previous snapshot.
+- **Diff**: the new list is compared (`id`, title, icon source, order, mode) with the published snapshot; only a change increments the generation and `PostMessage`s the UI thread. The Worker logs one line per published snapshot with its duration; idle scans post nothing.
+- **`TaskbarCreated`** (explorer restart): `App` forwards it to `RequestRebuild()`, the worker drops the root element, element cache and UIA instance and republishes.
+- **Fallback**: when `Shell_TrayWnd` is missing/invisible or UIA is unavailable, the same thread enumerates top-level windows with `EnumWindows` (visible, titled, unowned, not tool/cloaked, not our own windows, `QueryFullProcessImageNameW` for the icon), sorted by exe + title for a stable order, and activates them with `AttachThreadInput` + `SetForegroundWindow` (click on the foreground window minimizes it). `XIANER_MIRROR_MODE=windows` forces this mode for tests.
+- **Dock layout**: pinned items, then a 25 logical-px separator section (1 px line), then mirrored buttons whose display name does not match a pinned item (and whose exe path is not pinned). Each tile is its own surface; when the mirror list changes only the model is rebuilt — existing tiles keep their surface and bitmap, new tiles get one surface and one icon job, the background surface is re-inserted at the bottom of the visual tree. Removing a pinned app that is also on the system taskbar simply moves its tile into the mirrored section. Clicking a pinned tile launches it (`ShellExecute`); clicking a mirrored tile asks the mirror to invoke the real taskbar button (`LegacyIAccessible::DoDefaultAction`, fallback `InvokePattern`).
+- **Lifecycle**: the mirror worker starts with the Dock and stops (thread joined, UIA released) when the Dock is hidden or the app exits; no UIA thread, no scans while hidden. Icon extraction runs on the Dock's persistent STA worker with a token-based queue (`IconJob{token, path, size}` → `WM_APP+100` → `OnIconReady(token)`), so list changes never re-extract pinned icons.
 
 ### Launchpad
 
-- Native D2D grid; icons from `IShellItemImageFactory` on the worker pool, disk-cached by path + size, uploaded as an atlas when opened.
-- Open → build visual tree; close → release it. No permanent memory cost.
-- Hover scaling and paging are compositor transforms.
+- `src/shell/launchpad_window.{h,cpp}`: `XianerShell.Launchpad`, `WS_POPUP | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, 1240×800 logical px, 7×4 grid (156×150 cells, 96 px icon box, 72 px icons), pager dots and a search hint. Window and renderer are created once and kept hidden; hiding releases surfaces, clears the pixel cache's D2D side and calls `SetProcessWorkingSetSize(-1, -1)`.
+- Apps come from `src/services/app_index`: Start-menu `.lnk` scan (`FOLDERID_Programs` + `FOLDERID_CommonPrograms`, depth ≤ 4, Startup folders skipped, uninstall/help/readme/update keywords filtered, case-insensitive de-duplication, sorted, capped at 240; `XIANER_START_MENU_DIR` overrides the directories for tests). Scans run when the launchpad is opened and are cached for 30 s.
+- Typing filters in place (`WM_CHAR`, case-insensitive substring), ←/→/PageUp/PageDown/wheel page by 28 tiles, Enter launches the first match, Esc clears the query first and hides on the second press, clicking a tile launches via `ShellExecute` and hides. Icons are extracted on a persistent STA thread (generation-tagged, pixel cache keyed by path) and uploaded as `ID2D1Bitmap`s on `WM_APP+400`.
+- Hover and paging are compositor transforms; idle = no timer, no redraw. Not yet: an on-disk icon cache across runs and a paging transition animation.
 
 ### Dynamic island
 
@@ -117,10 +124,10 @@ The expensive part in naive shells is polling UI Automation on the UI thread eve
 src/app        lifecycle, single instance, message loop, command routing
 src/platform   Win32 wrappers: log, paths, tray, file dialog, image decode, shell icons, shell icon extractor
 src/core       shared GPU device + per-window renderer, DirectWrite text cache, JSON DOM, UTF-8 helpers
-src/shell      Dock, settings panel and wallpaper browser
+src/shell      Dock (pinned + mirrored), settings panel, wallpaper browser, launchpad
 src/widgets    clock, system monitor, spectrum
 src/audio      WASAPI loopback, FFT
-src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror
+src/services   settings store, wallpaper worker, HTTP, online wallpaper API client, account, taskbar mirror, start-menu index
 res            manifest, icon, version info
 ```
 
