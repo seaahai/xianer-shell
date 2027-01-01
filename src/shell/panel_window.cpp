@@ -1479,6 +1479,9 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
             addInlineToggle(card.right - 14.0f, 70.0f, L"显示灵动岛", model_->islandVisible, ActToggleIsland);
         } else if (i == 2) {
             addInlineToggle(card.right - 14.0f, 64.0f, L"隐藏任务栏", model_->dockHideTaskbar, ActToggleHideTaskbar);
+        } else if (i == 3) {
+            addInlineToggle(card.right - 14.0f, 54.0f, L"隐藏图标", model_->desktopIcons == L"hidden",
+                            ActToggleDesktopIcons);
         }
         for (int k = 0; k < rowToggleCount; ++k) {
             const D2D1_RECT_F hit =
@@ -1865,6 +1868,11 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActSetDesktopIcons:
             if (param >= 0 && param <= 2 && actions_.setDesktopIcons) actions_.setDesktopIcons(param);
+            break;
+        case ActToggleDesktopIcons:
+            if (actions_.setDesktopIcons) {
+                actions_.setDesktopIcons(model_->desktopIcons == L"hidden" ? 0 : 2);
+            }
             break;
         case ActToggleDockTray:
             if (actions_.setDockTrayVisible) actions_.setDockTrayVisible(!model_->dockTray);

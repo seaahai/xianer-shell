@@ -109,6 +109,7 @@ private:
         ActToggleTaskbarTransparent,
         ActSetTaskbarHideMode,  // param 0 = 自动隐藏 / 1 = 完全隐藏
         ActSetDesktopIcons,     // param 0 = 显示 / 1 = 双击隐藏 / 2 = 完全隐藏
+        ActToggleDesktopIcons,  // 桌面图标卡片右侧内联开关：隐藏图标（完全隐藏 <-> 显示）
         ActToggleDockTray,
         ActToggleIsland,
         ActSetSurfaceOpacity,  // param = item*10 + 档位（0 不透明 / 1 半透明 / 2 完全透明）

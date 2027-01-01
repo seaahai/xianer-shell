@@ -129,7 +129,7 @@
 
 ## M17 — 桌面美化 6 卡片布局 + 任务栏透明化/隐藏方式 + 桌面图标隐藏方式
 
-- [x] 桌面美化左侧栏收窄（252 逻辑 px，账号条横跨整行）、单张切换卡片加高（随窗口高度伸缩，48..76 逻辑 px），切换卡片扩为 6 张：Dock / 灵动岛 / 任务栏 / 桌面图标 / 桌面组件 / 系统设置；内联开关跟随卡片：Dock 右「显示 Dock」、灵动岛右「显示灵动岛」、任务栏右「隐藏任务栏」
+- [x] 桌面美化左侧栏收窄（252 逻辑 px，账号条横跨整行）、单张切换卡片加高（随窗口高度伸缩，48..76 逻辑 px），切换卡片扩为 6 张：Dock / 灵动岛 / 任务栏 / 桌面图标 / 桌面组件 / 系统设置；内联开关跟随卡片：Dock 右「显示 Dock」、灵动岛右「显示灵动岛」、任务栏右「隐藏任务栏」、桌面图标右「隐藏图标」（开 = 完全隐藏 / 关 = 显示）
 - [x] 任务栏卡片右侧设置：新增「任务栏透明化」开关（`TaskbarHide::SetTransparent` 优先 `SetWindowCompositionAttribute` 的 `ACCENT_ENABLE_BLURBEHIND`，失败退回 `WS_EX_LAYERED` 分层半透明）与「隐藏方式」分段（自动隐藏 / 完全隐藏）：自动隐藏走 `ABM_SETSTATE(ABS_AUTOHIDE)`（恢复 `ABS_ALWAYSONTOP`），完全隐藏走原有 `SW_HIDE/SW_SHOW`；设置落在 `settings.json` 的 `taskbar.transparent` / `taskbar.hide_mode`
 - [x] 桌面图标卡片右侧设置：隐藏方式分段「显示 / 双击隐藏 / 完全隐藏」（`settings.json` 的 `desktop_icons`）；新增 `services/desktop_icons`：隐藏方式为 `SW_HIDE` 桌面 `SysListView32`，双击隐藏用 `WH_MOUSE_LL` 检测桌面空白处双击（跨进程 `LVM_HITTEST` 判断未点在图标上）切换显隐；explorer 重启 / 分辨率变化后重新应用，启动时恢复上次异常退出遗留的隐藏，退出时还原
 - [x] `settings_tests` 覆盖新字段默认值 / 往返 / 名称映射；本地实测：6 卡片切换与内联开关、任务栏透明化开关（合成接口调用 1/1）、自动隐藏把任务栏滑出屏幕并可恢复、完全隐藏 `IsWindowVisible=false` 并可恢复、桌面图标完全隐藏 / 双击隐藏切换与恢复（测试后设置已还原）
