@@ -109,6 +109,8 @@ public:
     // 系统任务栏是否已被本程序隐藏（替代任务栏）：隐藏后任务栏仍占着工作区/被 QUERYPOS 避让，
     // Dock 需要忽略它、直接贴显示器底边（布局随之自动下移）。
     void SetTaskbarHidden(bool hidden);
+    // 浮动显示：不注册 AppBar、不占用屏幕空间（最大化窗口可延伸到屏幕底部），Dock 直接浮在显示器底边。
+    void SetFloating(bool floating);
     // 全屏预览（Peek）覆盖窗激活期间：忽略系统对「全屏应用出现」的 ABN_FULLSCREENAPP 通知，
     // 否则 explorer 会因我们的覆盖窗把 Dock 自己藏起来（连带收起预览）。
     void SetPeekActive(bool active);
@@ -223,6 +225,7 @@ private:
     std::wstring glyphFamily_;
     bool appBarRegistered_ = false;
     bool taskbarHidden_ = false;  // 系统任务栏已被隐藏：AppBar 定位忽略它仍占着的底部空间
+    bool floating_ = false;       // 浮动显示：不注册 AppBar、不占工作区
     bool peekActive_ = false;     // 全屏预览覆盖窗显示中：忽略 ABN_FULLSCREENAPP
     bool autoHidden_ = false;   // 全屏应用出现时临时隐藏
     bool inAppBarUpdate_ = false;

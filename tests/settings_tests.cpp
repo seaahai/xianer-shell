@@ -950,6 +950,21 @@ void TestSettingsHideTaskbar() {
     CHECK(SettingsStore::FromJson("{\"dock\":{\"hide_taskbar\":\"yes\"}}", bad, &err));
     CHECK(!bad.dockHideTaskbar);
 
+    // 浮动显示（floating）：默认关闭、写盘/读盘往返、类型不符保持默认
+    CHECK(!s.dockFloating);
+    s.dockFloating = true;
+    const std::string jsonFloat = SettingsStore::ToJson(s);
+    CHECK(jsonFloat.find("\"floating\": true") != std::string::npos);
+    Settings backFloat;
+    CHECK(SettingsStore::FromJson(jsonFloat, backFloat, &err));
+    CHECK(backFloat.dockFloating);
+    Settings oldFloat;
+    CHECK(SettingsStore::FromJson("{\"version\":1,\"dock\":{\"visible\":true,\"items\":[]}}", oldFloat, &err));
+    CHECK(!oldFloat.dockFloating);
+    Settings badFloat;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"floating\":\"yes\"}}", badFloat, &err));
+    CHECK(!badFloat.dockFloating);
+
     // 纯函数：任务栏在屏幕下半部 → 向下移出；上半部 → 向上移出；留 4px 余量
     RECT tb{0, 2060, 3840, 2160};
     RECT mon{0, 0, 3840, 2160};

@@ -185,8 +185,50 @@ void TaskbarHide::RecoverIfNeeded() {
 }
 
 void TaskbarHide::RestoreAll() {
+    SetFullWorkArea(false);
     wantHidden_ = false;
     Apply();
+}
+
+void TaskbarHide::SetFullWorkArea(bool full) {
+    RECT cur{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &cur, 0)) return;
+    if (full) {
+        HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+        const LONG bottom = mi.rcMonitor.bottom;
+        if (cur.bottom >= bottom) {
+            // 工作区已经是整屏（例如任务栏本就自动隐藏），记下状态以便关闭时无需恢复
+            if (!workAreaOverridden_) {
+                savedWorkArea_ = cur;
+                overriddenBottom_ = cur.bottom;
+                workAreaOverridden_ = true;
+            }
+            return;
+        }
+        if (!workAreaOverridden_) {
+            savedWorkArea_ = cur;
+            overriddenBottom_ = bottom;
+            workAreaOverridden_ = true;
+        }
+        RECT want = cur;
+        want.bottom = bottom;
+        if (SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, SPIF_UPDATEINIFILE)) {
+            log::Line(L"WorkArea: extended to %ld (floating Dock)", bottom);
+        } else {
+            log::Line(L"WorkArea: extend failed: %lu", GetLastError());
+        }
+        return;
+    }
+    if (!workAreaOverridden_) return;
+    workAreaOverridden_ = false;
+    // 只有工作区仍是我们扩展后的值才恢复；中途 AppBar 管理器若已重算（Dock 重新注册占位等），以系统结果为准
+    if (cur.bottom == overriddenBottom_ && savedWorkArea_.bottom > savedWorkArea_.top) {
+        SystemParametersInfoW(SPI_SETWORKAREA, 0, &savedWorkArea_, SPIF_UPDATEINIFILE);
+        log::Line(L"WorkArea: restored to %ld", savedWorkArea_.bottom);
+    }
 }
 
 }  // namespace xs

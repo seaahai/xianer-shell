@@ -368,22 +368,27 @@ void DockWindow::Layout() {
 
     int x = 0;
     int y = 0;
+    // 贴显示器底边：浮动显示不占工作区，或系统任务栏已隐藏（隐藏后任务栏仍占着工作区，不应给它让位）
+    const bool pinToMonitorBottom = floating_ || (taskbarHidden_ && monitor_.bounds.bottom > monitor_.bounds.top);
     if (appBarRegistered_ && appBarRect_.right > appBarRect_.left && appBarRect_.bottom > appBarRect_.top) {
         // AppBar 模式：预留条带就是 appBarRect_（底边 = 预留后的工作区底边），胶囊贴在条带底部上方 margin 处
         int stripBottom = appBarRect_.bottom;
-        // 系统任务栏隐藏后，AppBar 管理器仍按任务栏避让把条带底边卡在其上方（SETPOS 结果被夹住）；
-        // Dock 是任务栏替代品，不在视觉上给隐藏的任务栏让位，直接贴显示器底边（自动下移）
-        if (taskbarHidden_ && monitor_.bounds.bottom > monitor_.bounds.top) stripBottom = monitor_.bounds.bottom;
+        if (pinToMonitorBottom) stripBottom = monitor_.bounds.bottom;
         x = appBarRect_.left + ((appBarRect_.right - appBarRect_.left) - static_cast<int>(winW)) / 2;
         y = stripBottom - margin - static_cast<int>(winH);
     } else {
         RECT wa{};
         WorkArea(&wa);
-        // 系统任务栏被隐藏时工作区仍留着它的空条：Dock 直接贴显示器底边
-        const int bottom = (taskbarHidden_ && monitor_.bounds.bottom > monitor_.bounds.top) ? monitor_.bounds.bottom
-                                                                                           : wa.bottom;
-        x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
-        y = bottom - static_cast<int>(winH) - margin;
+        if (floating_ && monitor_.bounds.right > monitor_.bounds.left && monitor_.bounds.bottom > monitor_.bounds.top) {
+            // 浮动显示：直接贴所在显示器底边居中，不依赖工作区
+            const RECT& mb = monitor_.bounds;
+            x = mb.left + ((mb.right - mb.left) - static_cast<int>(winW)) / 2;
+            y = mb.bottom - static_cast<int>(winH) - margin;
+        } else {
+            const int bottom = pinToMonitorBottom ? monitor_.bounds.bottom : wa.bottom;
+            x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
+            y = bottom - static_cast<int>(winH) - margin;
+        }
     }
     // 桌面美化里的位置调整：逻辑像素偏移，并保证窗口仍完整留在所在显示器内
     x += static_cast<int>(std::lround(style_.offsetX * s));
@@ -402,12 +407,11 @@ void DockWindow::Layout() {
         SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(winW), static_cast<int>(winH), SWP_NOACTIVATE);
     }
 
-    // 背景只在尺寸变化时重画；重画后要回到视觉树最底层，否则会盖住保留下来（未重建）的图标表面
+    // 背景只在尺寸变化时重画；CreateSurface 把新视觉加在最底层（AddVisual(TRUE, nullptr) 是插到已有子视觉之下），
+    // 所以重画后的背景天然在最底层；图标表面创建后再移到最上层（见下方 item 循环），不会被背景盖住
     if (!background_.valid() || background_.width() != winW || background_.height() != winH) {
         background_.Destroy();
         if (background_.Create(*renderer_, winW, winH)) {
-            renderer_->root()->RemoveVisual(background_.visual());
-            renderer_->root()->AddVisual(background_.visual(), FALSE, nullptr);
             RenderBackground();
         } else {
             log::Line(L"Dock: background surface create failed (%ux%u)", winW, winH);
@@ -439,6 +443,9 @@ void DockWindow::Layout() {
             log::Line(L"Dock: item %zu surface create failed (%ux%u)", i, itemW, tilePx);
             continue;
         }
+        // 图标必须叠在背景之上：CreateSurface 默认把新视觉放到最底层（背景之下），这里挪到最上层
+        renderer_->root()->RemoveVisual(it.surface.visual());
+        renderer_->root()->AddVisual(it.surface.visual(), FALSE, nullptr);
         RenderItemTile(i);
     }
     ApplyTransforms();
@@ -446,7 +453,7 @@ void DockWindow::Layout() {
 }
 
 void DockWindow::RegisterAppBar() {
-    if (!hwnd_ || appBarRegistered_) return;
+    if (!hwnd_ || appBarRegistered_ || floating_) return;
     APPBARDATA abd{};
     abd.cbSize = sizeof(abd);
     abd.hWnd = hwnd_;
@@ -471,7 +478,7 @@ void DockWindow::UnregisterAppBar() {
 }
 
 void DockWindow::UpdateAppBarPos() {
-    if (!hwnd_ || !appBarRegistered_ || inAppBarUpdate_) return;
+    if (!hwnd_ || !appBarRegistered_ || floating_ || inAppBarUpdate_) return;
     inAppBarUpdate_ = true;
 
     const float s = DpiScale();
@@ -1035,6 +1042,22 @@ void DockWindow::SetTaskbarHidden(bool hidden) {
     log::Line(L"Dock: taskbar hidden -> %ls", hidden ? L"on (dock moved to screen bottom)" : L"off");
 }
 
+void DockWindow::SetFloating(bool floating) {
+    if (floating_ == floating) return;
+    floating_ = floating;
+    if (!hwnd_) return;
+    if (floating_) {
+        // 浮动显示：撤销 AppBar，不再为 Dock 预留工作区（最大化窗口可延伸到屏幕底部）
+        UnregisterAppBar();
+        if (visible_) Layout();
+    } else if (visible_) {
+        RegisterAppBar();
+        if (appBarRegistered_) UpdateAppBarPos();
+        Layout();
+    }
+    log::Line(L"Dock: floating -> %ls", floating ? L"on (no work area reserved)" : L"off");
+}
+
 void DockWindow::SetMonitor(const std::wstring& device) {
     if (monitorDevice_ == device) return;
     monitorDevice_ = device;
@@ -1050,8 +1073,10 @@ void DockWindow::SetMonitor(const std::wstring& device) {
 void DockWindow::Show() {
     if (!hwnd_) return;
     autoHidden_ = false;
-    RegisterAppBar();
-    if (appBarRegistered_) UpdateAppBarPos();
+    if (!floating_) {
+        RegisterAppBar();
+        if (appBarRegistered_) UpdateAppBarPos();
+    }
     Layout();
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     visible_ = true;
@@ -1189,6 +1214,11 @@ void DockWindow::SetDropHandler(std::function<void(std::vector<std::wstring>)> h
 
 void DockWindow::OnTaskbarCreated() {
     if (!hwnd_ || !visible_) return;
+    if (floating_) {
+        UnregisterAppBar();
+        Layout();
+        return;
+    }
     if (appBarRegistered_) {
         APPBARDATA abd{};
         abd.cbSize = sizeof(abd);

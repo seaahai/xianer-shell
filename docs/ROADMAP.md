@@ -218,3 +218,12 @@
 - [x] 修复：`ExtractShellIcon` 输出前统一预乘（`(c*a+127)/255`），Dock 与启动台共用，一并受益；`kAssetCacheVersion` 1→2 作废旧缓存的直通 alpha 数据（`settings_tests` 版本位测试同步改为 `kAssetCacheVersion+1`）
 - [x] 修复：启动台图标尺寸动态化——`LaunchpadWindow::iconPx_ = clamp(round(64 × scale), 32, 256)`（150% 下 96 px），`IconJob/IconReady` 携带 `sizePx`，图标线程按任务尺寸用对应的 `AssetDiskCache`（移除成员 `diskCache_`，Prune 用 `pruneSizePx_`），`OnIconReady` 用 `AssetIconKey(path, sizePx)` 且丢弃尺寸已过期的结果；`UpdateIconPixels()` 在缩放变化时清空精灵并释放图集
 - [x] 本地实测（3840×2160@150%）：`Launchpad: icon worker (0 memory hit(s), 0 disk hit(s), 32 extracted)`，`cache/icons/96` 生成 32 个 96×96、版本 2、半透明边缘全部满足 `c ≤ a` 的缓存；放大截图 `m31_zoom_vscode.png` / `m31_zoom_chrome.png` 边缘平滑无锯齿无彩边；Dock 截图 `m31_dock.png` 正常；`XianerSettingsTests` 全部通过
+
+## M29 — Dock 背景层级修复、Dock 浮动显示（不占工作区）、悬停预览原位原尺寸且无背景
+
+- [x] Dock 背景不再盖住图标：`DockWindow::Layout()` 重建背景后直接 `RenderBackground()`，不再把背景 `RemoveVisual/AddVisual` 置顶；每个新建的 `it.surface` 创建后立即 `root()->RemoveVisual(v); root()->AddVisual(v, FALSE, nullptr);` 移回最上层（`CreateSurface` 的 `insertAbove=TRUE` 会插到最底层）
+- [x] 设置面板 Dock 页新增「浮动显示」开关（`Settings::dockFloating` / `settings.json` 的 `dock.floating`，动作 `ActToggleDockFloating`，带说明文字「浮动显示：Dock 浮在窗口上方、不占用屏幕空间，最大化的窗口可以延伸到屏幕底部。」）；`App::SetDockFloating` 改设置 → `DockWindow::SetFloating` → `UpdateTaskbarHide`
+- [x] `DockWindow::SetFloating(bool)`：`floating_=true` 时 `UnregisterAppBar()` 不占工作区，`Layout()` 按显示器物理 bounds 水平居中、贴显示器底边；`RegisterAppBar`/`UpdateAppBarPos`/`Show`/`OnTaskbarCreated` 在浮动时跳过 AppBar；关闭时恢复注册
+- [x] 隐藏任务栏 + 浮动时工作区延伸到屏幕底：`TaskbarHide::SetFullWorkArea(bool)` 用 `SystemParametersInfo(SPI_SETWORKAREA, …, SPIF_UPDATEINIFILE)` 把主显示器工作区底边设为 `rcMonitor.bottom`（记下原底边，关闭或 `RestoreAll` 时仅在未被他人改动时恢复）；`App::UpdateTaskbarHide` 末尾调用
+- [x] 悬停预览的放大预览改为原位原尺寸：`DockPreviewWindow::StartPeek` 取窗口屏幕矩形（最小化用 `GetWindowPlacement` 的 `rcNormalPosition`），裁剪到显示器内；覆盖窗 `SetWindowPos` 只占该矩形（`b.left+dest.left, b.top+dest.top, dw, dh`），`rcDestination={0,0,dw,dh}` 缩略图铺满覆盖窗，去掉整屏黑底；窗口完全在另一显示器时才回退等比适配当前显示器
+- [x] 本地实测（3840×2160@150%）：设置面板 Dock 页显示「浮动显示」开关（截图 `m32_panel_now.png`）；关→开日志 `Dock: appbar removed` / `Dock: floating -> on` / `WorkArea: extended to 2160`，工作区 0,0,3840,2160，Dock 矩形 (1396,1968)-(2443,2148)，记事本最大化矩形 -11,-11,3851,2171 到屏幕底；原位预览日志 `Preview: peek hwnd ... -> 1709x962 at 628,595`，Peek 窗口 rect (628,595)-(2337,1557)，截图 `m33_peek_nobg.png` 确认无背景、原尺寸原位；`XianerSettingsTests` 全部通过（含 floating 读写往返用例）

@@ -1613,6 +1613,12 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
 
     float y = 182.0f;
     if (tab == 0) {  // Dock
+        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"浮动显示", model_->dockFloating, ActToggleDockFloating);
+        y += 48.0f;
+        Label(dc, L"浮动显示：Dock 浮在窗口上方、不占用屏幕空间，最大化的窗口可以延伸到屏幕底部。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 30.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        y += 36.0f;
         RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"托盘区镜像", model_->dockTray, ActToggleDockTray);
         y += 56.0f;
         renderOpacityRow(L2, y, R2 - L2, kSurfaceItemDock, model_->dockSurface);
@@ -1871,6 +1877,9 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActToggleDock:
             if (actions_.setDockVisible) actions_.setDockVisible(!model_->dockVisible);
+            break;
+        case ActToggleDockFloating:
+            if (actions_.setDockFloating) actions_.setDockFloating(!model_->dockFloating);
             break;
         case ActToggleHideTaskbar:
             if (actions_.setHideTaskbar) actions_.setHideTaskbar(!model_->dockHideTaskbar);

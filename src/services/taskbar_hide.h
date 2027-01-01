@@ -43,6 +43,9 @@ public:
     void RecoverIfNeeded();
     // 退出前调用：任务栏必须可见（无论期望状态如何）
     void RestoreAll();
+    // 浮动 Dock 联动：系统任务栏完全隐藏（分层透明）后窗口仍占着底部工作区，
+    // 把主显示器工作区临时扩展到屏幕底边，让最大化的窗口能铺到屏幕最下面；关闭时恢复。
+    void SetFullWorkArea(bool full);
 
 private:
     struct SavedWindow {
@@ -65,6 +68,9 @@ private:
     TaskbarHideMode appliedMode_ = TaskbarHideMode::Full;
     std::vector<SavedWindow> saved_;  // 隐藏前记录的任务栏窗口（恢复时逐一 SW_SHOW）
     bool explorerRestarted_ = false;  // 重启后原始矩形已不可信
+    bool workAreaOverridden_ = false; // 工作区已临时扩展到屏幕底边（浮动显示联动）
+    RECT savedWorkArea_{};            // 扩展前的工作区
+    LONG overriddenBottom_ = 0;       // 扩展后的工作区底边
 };
 
 }  // namespace xs

@@ -60,7 +60,7 @@ private:
     int HitCard(int x, int y) const;
     void UpdateHoverAtCursor(bool cursorInsidePanel);
     void PollCursor();
-    // 全屏预览（Peek）：鼠标悬停在某张卡片的缩略图上时，用 DWM 实时缩略图把该窗口铺满显示器
+    // 全屏预览（Peek）：鼠标悬停在某张卡片的缩略图上时，用覆盖窗 + DWM 实时缩略图按窗口原位原尺寸显示
     void StartPeek(HWND target);
     void StopPeek();
     int Px(float logical) const { return static_cast<int>(lround(logical * scale_)); }

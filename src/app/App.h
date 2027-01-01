@@ -77,6 +77,7 @@ private:
     void SetDockSurface(const SurfaceSettings& style);
     void SetIslandSurface(const SurfaceSettings& style);
     void SetHideTaskbar(bool hide);
+    void SetDockFloating(bool floating);
     void SetTaskbarHideMode(TaskbarHideMode mode);
     void SetDesktopIconsMode(DesktopIconsMode mode);
     void UpdateTaskbarHide();

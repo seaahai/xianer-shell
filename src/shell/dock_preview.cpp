@@ -210,23 +210,34 @@ void DockPreviewWindow::StartPeek(HWND target) {
     if (!EnsurePeekWindow()) return;
     const MonitorInfo mon = MonitorForRect(panel_);
     const RECT& b = mon.bounds;
-    RECT wr = WindowBoundsRect(target);
+    const RECT wr = WindowBoundsRect(target);
     const int mw = RectWidth(b);
     const int mh = RectHeight(b);
     if (mw <= 0 || mh <= 0) return;
-    // 按窗口原始宽高比最大化到显示器内并居中（四周留黑）：与系统任务栏缩略图的悬停全屏预览一致
-    const RECT monitorBox{0, 0, mw, mh};
-    RECT dest = FitAspect(wr, monitorBox);
-    const int dw = RectWidth(dest);
-    const int dh = RectHeight(dest);
+    // 原位原尺寸预览：窗口本来多大就显示多大、在它本来的屏幕位置（不缩放、不居中）
+    RECT dest{wr.left - b.left, wr.top - b.top, wr.right - b.left, wr.bottom - b.top};
+    // 裁剪到覆盖窗内（窗口部分超出当前显示器时）
+    dest.left = std::max<LONG>(0, dest.left);
+    dest.top = std::max<LONG>(0, dest.top);
+    dest.right = std::min<LONG>(mw, dest.right);
+    dest.bottom = std::min<LONG>(mh, dest.bottom);
+    if (dest.right - dest.left < 1 || dest.bottom - dest.top < 1) {
+        // 窗口完全在另一块显示器上：退化回等比放入当前覆盖窗，至少能预览到
+        dest = FitAspect(wr, RECT{0, 0, mw, mh});
+    }
+    const int dw = static_cast<int>(dest.right - dest.left);
+    const int dh = static_cast<int>(dest.bottom - dest.top);
     HTHUMBNAIL th = nullptr;
     if (FAILED(DwmRegisterThumbnail(peekHwnd_, target, &th)) || !th) {
         log::Line(L"Preview: peek register failed for %p", static_cast<void*>(target));
         return;
     }
+    // 覆盖窗只占窗口本身的矩形（不再铺满显示器），缩略图铺满窗口客户区：
+    // 预览周围没有任何背景遮罩，就是窗口原地原尺寸的实时画面
+    const RECT fill{0, 0, dw, dh};
     DWM_THUMBNAIL_PROPERTIES props{};
     props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
-    props.rcDestination = dest;
+    props.rcDestination = fill;
     props.opacity = 255;
     props.fVisible = TRUE;
     props.fSourceClientAreaOnly = FALSE;
@@ -234,18 +245,18 @@ void DockPreviewWindow::StartPeek(HWND target) {
         DwmUnregisterThumbnail(th);
         return;
     }
-    // 覆盖窗铺满显示器会被 explorer 当成「全屏应用」并广播 ABN_FULLSCREENAPP（会让 Dock 自我隐藏），
-    // 所以先通知 Dock 忽略该通知；再以「插入到预览面板之后」的方式显示（紧贴面板下方），
-    // 避免覆盖窗瞬间盖住面板导致误触 WM_MOUSELEAVE
+    // 覆盖窗可能覆盖整屏（窗口最大化时）会被 explorer 当成「全屏应用」并广播 ABN_FULLSCREENAPP
+    // （会让 Dock 自我隐藏），所以先通知 Dock 忽略该通知；再以「插入到预览面板之后」的方式显示
+    // （紧贴面板下方），避免覆盖窗瞬间盖住面板导致误触 WM_MOUSELEAVE
     if (peek_) peek_(true);
-    SetWindowPos(peekHwnd_, hwnd_, b.left, b.top, mw, mh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(peekHwnd_, hwnd_, b.left + dest.left, b.top + dest.top, dw, dh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     peekThumb_ = th;
     peekTarget_ = target;
     peekVisible_ = true;
-    // 预览卡片面板必须盖在全屏预览之上，鼠标才能继续在卡片间移动/点击
+    // 预览卡片面板必须盖在预览之上，鼠标才能继续在卡片间移动/点击
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    log::Line(L"Preview: peek hwnd %p -> %dx%d at %ld,%ld", static_cast<void*>(target), dw, dh, b.left + dest.left,
-              b.top + dest.top);
+    log::Line(L"Preview: peek hwnd %p -> %dx%d at %ld,%ld", static_cast<void*>(target), dw, dh,
+              b.left + dest.left, b.top + dest.top);
 }
 
 void DockPreviewWindow::StopPeek() {

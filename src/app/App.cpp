@@ -171,6 +171,7 @@ int App::Run(int showCmd) {
         if (dock_->Create()) {
             dock_->SetMonitor(settingsData_.dockMonitor);
             dock_->SetSurfaceStyle(settingsData_.dockSurface);
+            dock_->SetFloating(settingsData_.dockFloating);
             if (settingsData_.dockVisible) dock_->Show();
             mirror_ = std::make_unique<TaskbarMirror>();
             preview_ = std::make_unique<DockPreviewWindow>(hinst_);
@@ -356,6 +357,7 @@ void App::InitPanel() {
     PanelActions actions;
     actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
     actions.setHideTaskbar = [this](bool hide) { SetHideTaskbar(hide); };
+    actions.setDockFloating = [this](bool floating) { SetDockFloating(floating); };
     actions.setTaskbarHideMode = [this](bool autoHide) {
         SetTaskbarHideMode(autoHide ? TaskbarHideMode::Auto : TaskbarHideMode::Full);
     };
@@ -601,6 +603,15 @@ void App::SetHideTaskbar(bool hide) {
     if (panel_) panel_->Refresh();
 }
 
+void App::SetDockFloating(bool floating) {
+    settingsData_.dockFloating = floating;
+    MarkSettingsDirty();
+    if (dock_) dock_->SetFloating(floating);
+    UpdateTaskbarHide();
+    log::Line(L"Dock: floating setting -> %ls", floating ? L"on" : L"off");
+    if (panel_) panel_->Refresh();
+}
+
 void App::UpdateTaskbarHide() {
     // 生效条件 = 设置开启 && Dock 可见（Dock 没显示时没有替代品，必须还任务栏）
     const bool want = settingsData_.dockHideTaskbar && dock_ && dock_->visible();
@@ -608,6 +619,9 @@ void App::UpdateTaskbarHide() {
     taskbarHide_.SetHidden(want, mode);
     // 任务栏隐藏后它仍占着工作区：通知 Dock 忽略该占位、直接贴到显示器底边（自动下移）
     if (dock_) dock_->SetTaskbarHidden(want);
+    // 浮动显示：Dock 不占工作区；但隐藏后的系统任务栏仍占着底部一条，把工作区临时扩展到屏幕底边，
+    // 最大化的窗口就能铺到屏幕最下面
+    taskbarHide_.SetFullWorkArea(want && settingsData_.dockFloating);
 }
 
 void App::SetTaskbarHideMode(TaskbarHideMode mode) {
