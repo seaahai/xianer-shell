@@ -1435,22 +1435,29 @@ void TaskbarMirror::Impl::OpenStartMenuOnThread(const RECT* dockBar) {
     if (dockBar) RepositionStartMenuAboveDock(*dockBar);
 }
 
-// 开始菜单默认贴在（隐藏的）任务栏上沿打开，而浮动 Dock 占着屏幕底边，菜单会盖住 Dock 图标。
-// 菜单窗口是 SearchHost 的 CoreWindow「搜索」，等待它出现后就把它上移到 Dock 条带上方（幂等：
-// 目标位置只由 监视器底边/任务栏高度/Dock 条带上沿 决定，重复调用不会继续上移）。
+// 开始菜单卡片所在的宿主窗口 = StartMenuExperienceHost 的 CoreWindow（标题「开始」/“Start”，
+// 整屏宽，底边 = 任务栏上沿）。注意它不在普通桌面 EnumWindows 列表里（由 shell 独立呈现），
+// 只能用 FindWindowW 取到；关闭时 DWM cloak（IsCloakedWindow），打开时 uncloaked。
+// SearchHost 的「搜索」CoreWindow 不是可见的开始菜单卡片，移动它没有任何效果。
+static HWND FindStartMenuWindow() {
+    HWND h = FindWindowW(L"Windows.UI.Core.CoreWindow", L"开始");
+    if (!h) h = FindWindowW(L"Windows.UI.Core.CoreWindow", L"Start");
+    return h;
+}
+
+// 开始菜单默认贴在（隐藏的）任务栏上沿打开，而浮动 Dock 占着屏幕底边，菜单卡片会盖住 Dock 图标。
+// 菜单可见卡片相对窗口底边有固定内边距（16 逻辑像素），窗口上移即可让卡片底边落到 Dock 条带之上；
+// 幂等：只有当卡片底边仍低于 Dock 条带上沿 - 间隙 时才移动，重复调用不会继续上移。
 void TaskbarMirror::Impl::RepositionStartMenuAboveDock(const RECT& dockBar) {
     HWND win = nullptr;
     const ULONGLONG t0 = GetTickCount64();
-    while (GetTickCount64() - t0 < 900) {
-        const HWND fg = GetForegroundWindow();
-        if (fg) {
-            wchar_t cls[64]{};
-            if (GetClassNameW(fg, cls, 64) && wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
-                RECT wr{};
-                if (GetWindowRect(fg, &wr) && wr.right - wr.left > 300 && wr.bottom - wr.top > 300) {
-                    win = fg;
-                    break;
-                }
+    while (GetTickCount64() - t0 < 1200) {
+        const HWND h = FindStartMenuWindow();
+        if (h && IsWindowVisible(h) && !IsCloakedWindow(h)) {
+            RECT wr{};
+            if (GetWindowRect(h, &wr) && wr.right - wr.left > 300 && wr.bottom - wr.top > 300) {
+                win = h;
+                break;
             }
         }
         Sleep(25);
@@ -1459,7 +1466,7 @@ void TaskbarMirror::Impl::RepositionStartMenuAboveDock(const RECT& dockBar) {
         log::Line(L"Start: menu window not found, position unchanged");
         return;
     }
-    Sleep(140);  // 等展开动画完成再挪
+    Sleep(160);  // 等展开动画完成再挪
     RECT wr{};
     if (!GetWindowRect(win, &wr)) return;
     if (wr.right <= dockBar.left || wr.left >= dockBar.right) return;  // 与 Dock 不水平重叠
@@ -1467,24 +1474,17 @@ void TaskbarMirror::Impl::RepositionStartMenuAboveDock(const RECT& dockBar) {
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (!mon || !GetMonitorInfoW(mon, &mi)) return;
-    // 任务栏高度（菜单卡片默认就贴在任务栏上沿，窗口底部到卡片底部有等高留白）
-    int pad = 0;
-    if (const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
-        RECT tr{};
-        if (GetWindowRect(tray, &tr) && tr.bottom >= mi.rcMonitor.bottom - 2 && tr.bottom - tr.top > 0 &&
-            tr.top < mi.rcMonitor.bottom) {
-            pad = tr.bottom - tr.top;
-        }
-    }
-    const int gap = pad > 0 ? std::max(8, pad / 5) : 12;
-    const int cardBottom = mi.rcMonitor.bottom - pad;  // 默认菜单卡片底边
-    if (cardBottom <= dockBar.top) return;             // 默认位置本来就不盖 Dock
-    const int targetBottom = (dockBar.top - gap) + pad;
-    if (std::abs(wr.bottom - targetBottom) <= 2) return;
-    const int newTop = std::max<int>(mi.rcMonitor.top, targetBottom - (wr.bottom - wr.top));
+    int dpi = static_cast<int>(GetDpiForWindow(win));
+    if (dpi <= 0) dpi = 96;
+    const int inset = MulDiv(16, dpi, 96);  // 卡片底边到窗口底边的内边距（实测 150% 下 24px）
+    const int gap = std::max(8, MulDiv(10, dpi, 96));
+    const int cardBottom = wr.bottom - inset;
+    const int targetCardBottom = dockBar.top - gap;
+    if (cardBottom <= targetCardBottom + 2) return;  // 已在 Dock 上方（或本来就不盖 Dock）
+    const int newTop = wr.top - (cardBottom - targetCardBottom);
     SetWindowPos(win, nullptr, wr.left, newTop, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    log::Line(L"Start: moved menu above Dock (window bottom %ld -> %d, dock top %ld)", wr.bottom,
-              newTop + (wr.bottom - wr.top), dockBar.top);
+    log::Line(L"Start: moved menu above Dock (card bottom %ld -> %d, dock top %ld)", cardBottom,
+              targetCardBottom, dockBar.top);
 }
 
 LRESULT CALLBACK TaskbarMirror::Impl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
