@@ -68,6 +68,7 @@ private:
     enum Action : int {
         ActNone = 0,
         ActClose,
+        ActMinimize,
         ActToggleMax,
         ActNavHome,
         ActNavOnline,

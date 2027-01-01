@@ -78,3 +78,11 @@
 - [x] Settings JSON keeps the new fields under `dock` and `island` (unknown values fall back to opaque / 0); the shortcuts/tray path is unchanged otherwise
 - [x] Local check: `XianerSettingsTests` passes; a click-through script on the Release build verifies Dock/island opacity chips, 横向/纵向 steppers and click-to-zero against `settings.json` and the live windows (`Dock: surface …`, `Island: surface …` in the log), `--panel` opens the panel at startup and a second launch logs `Another instance is running, asked … to open the panel (ok)`
 
+## M10 — Minimal top bar, dynamic carousel count, quieter home view
+
+- [x] Carousel count is no longer fixed at 12: `inc/wall-carousel.php` stores whatever the admin picks (cap raised to 60 as a safety net, default fallback stays the newest 12), `featured=1` returns all configured ids, and the client's dots/steps follow `items.size()` with adaptive dot spacing for long lists
+- [x] Top bar is text-only: nav tabs, 登录 (no more `xianer.vip` suffix), search and window buttons carry no idle background; hover shows a faint highlight
+- [x] Search: the gold 搜索 text is gone, the magnifier moved from the left to the right edge as the submit button, and the panel paints the query / placeholder (the EDIT child is only for keyboard and IME), fixing the invisible typed text under `WS_EX_NOREDIRECTIONBITMAP`
+- [x] Window buttons: minimize / maximize / close at the top right; minimize suspends the hero timer and a tray click / second `--panel` launch restores the window
+- [x] Home view: hero title removed, bottom keeps only the small `#id-xianer.vip` caption; 「设为壁纸」 switched from gold to a dark translucent pill with a hairline border
+

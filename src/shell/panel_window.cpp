@@ -40,7 +40,7 @@ constexpr float kTopBar = 72.0f;          // 顶部胶囊导航叠放高度
 constexpr int kMaxVisibleDockItems = 5;
 constexpr size_t kMaxThumbEntries = 18;
 constexpr int kThumbEdge = 512;           // 缩略图长边上限（卡片显示宽度约 176 逻辑 px，足够锐利）
-constexpr int kCarouselPer = 12;          // 首页轮播固定 12 张（与网站后台「桌面端轮播」上限一致）
+constexpr int kCarouselPer = 12;          // 首页轮播请求的 per（服务端 featured=1 会按后台配置返回全部，不限 12 张；未配置时默认 12 张）
 constexpr int kHeroEdge = 1600;           // 轮播大图长边上限
 constexpr int kPreviewEdge = 2048;        // 本地壁纸预览长边上限
 constexpr int kMaxBigEntries = 4;         // 轮播/预览大图图集 LRU 上限
@@ -427,6 +427,8 @@ void PanelWindow::ShowView(View view) {
     if (!visible_) {
         ShowWindow(hwnd_, SW_SHOW);
         visible_ = true;
+    } else if (IsIconic(hwnd_)) {
+        ShowWindow(hwnd_, SW_RESTORE);
     }
     SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
@@ -589,46 +591,56 @@ void PanelWindow::Render() {
 }
 
 // ---------------------------------------------------------------------------
-// 顶栏：透明胶囊导航 + 搜索 + 登录入口
+// 顶栏：纯文字导航 + 无底色搜索（右侧放大镜提交）+ 登录 + 窗口按钮 / 最小化 / 最大化 / 关闭
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderTopBar(ID2D1DeviceContext* dc) {
-    // 左侧：四个胶囊导航（首页 / 在线壁纸 / 本地壁纸 / 桌面美化；active = 白 14% 底，对应站点 .category-nav 的胶囊样式）
+    // 左侧：四个导航（首页 / 在线壁纸 / 本地壁纸 / 桌面美化）—— 不画底色，只留文字；当前页加粗提亮
     const wchar_t* navLabels[] = {L"首页", L"在线壁纸", L"本地壁纸", L"桌面美化"};
-    const float navWidths[] = {72.0f, 96.0f, 96.0f, 96.0f};
+    const float navWidths[] = {66.0f, 92.0f, 92.0f, 92.0f};
     const View navViews[] = {View::Home, View::Online, View::Local, View::Beautify};
     float x = 20.0f;
     for (int i = 0; i < 4; ++i) {
         const D2D1_RECT_F pill = D2D1::RectF(x, 16.0f, x + navWidths[i], 52.0f);
         const int h = AddHot(pill, ActNavHome + i, 0, true);
         const bool sel = view_ == navViews[i];
-        FillRound(dc, pill, 18.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
-        Label(dc, navLabels[i], pill, 14.0f, sel ? 600 : 400, sel ? White(0.95f) : ColMuted(),
-              DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (h == hovered_ && !sel) FillRound(dc, pill, 18.0f, White(0.08f));
+        Label(dc, navLabels[i], pill, 14.0f, sel ? 600 : 400,
+              sel ? White(0.98f) : (h == hovered_ ? White(0.88f) : White(0.62f)), DWRITE_TEXT_ALIGNMENT_CENTER);
         x += navWidths[i] + 6.0f;
     }
     const float navEnd = x - 6.0f;
 
-    // 最大化 / 关闭（右上）
-    const D2D1_RECT_F maxBtn = D2D1::RectF(uiW_ - 92.0f, 16.0f, uiW_ - 60.0f, 52.0f);
+    // 右上窗口按钮：最小化 / 最大化（还原）/ 关闭 —— 不画底色，悬停才淡显
+    const float btnRight = uiW_ - 24.0f;
+    const float btnW = 32.0f;
+    const float btnGap = 4.0f;
+    const D2D1_RECT_F close = D2D1::RectF(btnRight - btnW, 16.0f, btnRight, 52.0f);
+    const D2D1_RECT_F maxBtn = D2D1::RectF(close.left - btnGap - btnW, 16.0f, close.left - btnGap, 52.0f);
+    const D2D1_RECT_F minBtn = D2D1::RectF(maxBtn.left - btnGap - btnW, 16.0f, maxBtn.left - btnGap, 52.0f);
     {
-        const int h = AddHot(maxBtn, ActToggleMax, 0, true);
-        FillRound(dc, maxBtn, 12.0f, h == hovered_ ? White(0.14f) : White(0.07f));
-        Label(dc, IsZoomed(hwnd_) ? L"❒" : L"□", maxBtn, 14.0f, 400, White(0.86f), DWRITE_TEXT_ALIGNMENT_CENTER);
-    }
-    const D2D1_RECT_F close = D2D1::RectF(uiW_ - 56.0f, 16.0f, uiW_ - 24.0f, 52.0f);
-    {
-        const int h = AddHot(close, ActClose, 0, true);
-        FillRound(dc, close, 12.0f, h == hovered_ ? White(0.14f) : White(0.07f));
-        Label(dc, L"×", close, 18.0f, 400, White(0.86f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        const int hMin = AddHot(minBtn, ActMinimize, 0, true);
+        if (hMin == hovered_) FillRound(dc, minBtn, 10.0f, White(0.14f));
+        Label(dc, L"–", minBtn, 17.0f, 400, hMin == hovered_ ? White(0.98f) : White(0.80f),
+              DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const int hMax = AddHot(maxBtn, ActToggleMax, 0, true);
+        if (hMax == hovered_) FillRound(dc, maxBtn, 10.0f, White(0.14f));
+        Label(dc, IsZoomed(hwnd_) ? L"❒" : L"□", maxBtn, 14.0f, 400,
+              hMax == hovered_ ? White(0.98f) : White(0.80f), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const int hClose = AddHot(close, ActClose, 0, true);
+        if (hClose == hovered_) FillRound(dc, close, 10.0f, White(0.14f));
+        Label(dc, L"×", close, 18.0f, 400, hClose == hovered_ ? White(0.98f) : White(0.80f),
+              DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 登录入口（右侧，关闭按钮左边）
+    // 登录入口（窗口按钮左边）：未登录只是一行“登录”，不带底色和站点域名
     const AccountSettings& acc = model_->account;
     D2D1_RECT_F login{};
     {
-        float lw = 132.0f;
-        std::wstring text;
+        float lw = 56.0f;
+        std::wstring text = L"登录";
         bool primary = false;
         if (acc.linked) {
             lw = 172.0f;
@@ -642,36 +654,45 @@ void PanelWindow::RenderTopBar(ID2D1DeviceContext* dc) {
             lw = 168.0f;
             text = L"正在获取代码…";
         } else {
-            text = L"登录 xianer.vip";
             primary = true;
         }
-        login = D2D1::RectF(close.left - 16.0f - lw, 16.0f, close.left - 16.0f, 52.0f);
+        login = D2D1::RectF(minBtn.left - 16.0f - lw, 16.0f, minBtn.left - 16.0f, 52.0f);
         const int h = AddHot(login, ActTopLogin, 0, true);
-        FillRound(dc, login, 18.0f, primary ? (h == hovered_ ? ColGoldBright() : ColGold()) : White(0.08f));
-        if (!primary) StrokeRound(dc, login, 18.0f, White(0.10f), 1.0f);
-        Label(dc, text, login, 13.0f, primary ? 600 : 500, primary ? White(0.98f) : ColInk(),
-              DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (primary) {
+            if (h == hovered_) FillRound(dc, login, 18.0f, White(0.12f));
+            Label(dc, text, login, 13.0f, 600, h == hovered_ ? White(1.0f) : White(0.92f),
+                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        } else {
+            FillRound(dc, login, 18.0f, h == hovered_ ? White(0.14f) : White(0.08f));
+            StrokeRound(dc, login, 18.0f, White(0.10f), 1.0f);
+            Label(dc, text, login, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     }
 
-    // 搜索胶囊（首页与在线壁纸视图都显示；提交后在在线壁纸网格展示结果）
+    // 搜索（首页与在线壁纸视图都显示）：无底色无边框，左侧是输入内容/占位文字，右侧一枚放大镜即提交按钮
+    // （EDIT 子窗口只负责接收输入与输入法，画面上的文字由这里自行绘制）
     if (view_ == View::Home || view_ == View::Online) {
-        const float right = login.left - 16.0f;
+        const float right = login.left - 12.0f;
         const float left = std::max(navEnd + 12.0f, right - 300.0f);
         if (right - left >= 150.0f) {
             const D2D1_RECT_F search = D2D1::RectF(left, 16.0f, right, 52.0f);
             const int h = AddHot(search, ActSearchSubmit, 0, true);
-            FillRound(dc, search, 18.0f, h == hovered_ ? White(0.12f) : White(0.09f));
-            StrokeRound(dc, search, 18.0f, White(0.12f), 1.0f);
-            ComPtr<ID2D1SolidColorBrush> icon;
-            if (SUCCEEDED(dc->CreateSolidColorBrush(White(0.65f), icon.Put()))) {
-                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(search.left + 24.0f, 32.0f), 6.5f, 6.5f), icon.Get(),
-                                1.6f);
-                dc->DrawLine(D2D1::Point2F(search.left + 29.0f, 37.0f), D2D1::Point2F(search.left + 35.0f, 43.0f),
-                             icon.Get(), 1.8f);
+            editRect_ = D2D1::RectF(search.left + 6.0f, 22.0f, search.right - 42.0f, 46.0f);
+            const D2D1_RECT_F textRect = D2D1::RectF(search.left + 6.0f, 22.0f, search.right - 44.0f, 46.0f);
+            wchar_t qbuf[160]{};
+            if (edit_) GetWindowTextW(edit_, qbuf, 160);
+            if (qbuf[0]) {
+                Label(dc, qbuf, textRect, 13.0f, 400, White(0.94f), DWRITE_TEXT_ALIGNMENT_LEADING);
+            } else {
+                Label(dc, L"搜索壁纸…", textRect, 13.0f, 400, White(0.50f), DWRITE_TEXT_ALIGNMENT_LEADING);
             }
-            editRect_ = D2D1::RectF(search.left + 42.0f, 22.0f, search.right - 64.0f, 46.0f);
-            Label(dc, L"搜索", D2D1::RectF(search.right - 58.0f, 22.0f, search.right - 12.0f, 46.0f), 13.0f, 600,
-                  ColGoldBright(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            ComPtr<ID2D1SolidColorBrush> icon;
+            if (SUCCEEDED(dc->CreateSolidColorBrush(h == hovered_ ? White(0.95f) : White(0.72f), icon.Put()))) {
+                const D2D1_POINT_2F c = D2D1::Point2F(search.right - 26.0f, 33.0f);
+                dc->DrawEllipse(D2D1::Ellipse(c, 6.0f, 6.0f), icon.Get(), 1.6f);
+                dc->DrawLine(D2D1::Point2F(c.x + 4.4f, c.y + 4.4f), D2D1::Point2F(c.x + 8.6f, c.y + 8.6f), icon.Get(),
+                             1.8f);
+            }
         } else {
             editRect_ = D2D1_RECT_F{};
         }
@@ -698,7 +719,7 @@ void PanelWindow::LayoutChrome() {
 }
 
 // ---------------------------------------------------------------------------
-// 首页视图：全屏轮播壁纸（12 张，由网站后台「设置 → 桌面端轮播」配置）
+// 首页视图：全屏轮播壁纸（张数 = 网站后台「设置 → 桌面端轮播」配置的张数，未配置默认 12 张）
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderHome(ID2D1DeviceContext* dc) {
@@ -957,19 +978,17 @@ void PanelWindow::RenderHero(ID2D1DeviceContext* dc) {
         FillRound(dc, band, 0.0f, Rgba(0.0f, 0.0f, 0.0f, 0.14f + 0.12f * k));
     }
 
-    // 标题浮层 + 设为壁纸
-    const std::wstring title = w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title;
-    Label(dc, title, D2D1::RectF(28.0f, uiH_ - 76.0f, uiW_ - 268.0f, uiH_ - 44.0f), 20.0f, 600, White(0.96f),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
+    // 底部只保留一行小字 #id-xianer.vip（去掉标题）+ 半透明底色的「设为壁纸」
     wchar_t sub[96]{};
-    _snwprintf_s(sub, _countof(sub), _TRUNCATE, L"#%lld · xianer.vip · %d × %d", w.id, w.width, w.height);
-    Label(dc, sub, D2D1::RectF(28.0f, uiH_ - 42.0f, 420.0f, uiH_ - 18.0f), 11.0f, 400, White(0.55f),
+    _snwprintf_s(sub, _countof(sub), _TRUNCATE, L"#%lld-xianer.vip", w.id);
+    Label(dc, sub, D2D1::RectF(28.0f, uiH_ - 42.0f, 420.0f, uiH_ - 18.0f), 11.0f, 400, White(0.62f),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 
     const D2D1_RECT_F apply = D2D1::RectF(uiW_ - 232.0f, uiH_ - 84.0f, uiW_ - 28.0f, uiH_ - 48.0f);
     {
         const int h = AddHot(apply, ActApplyHero, 0, !pageLoading_ && downloadingId_ == 0);
-        FillRound(dc, apply, 18.0f, h == hovered_ ? ColGoldBright() : ColGold());
+        FillRound(dc, apply, 18.0f, h == hovered_ ? Rgba(0.0f, 0.0f, 0.0f, 0.62f) : Rgba(0.0f, 0.0f, 0.0f, 0.42f));
+        StrokeRound(dc, apply, 18.0f, White(0.18f), 1.0f);
         Label(dc, downloadingId_ == w.id ? L"下载中…" : L"设为壁纸", apply, 14.0f, 600, White(0.98f),
               DWRITE_TEXT_ALIGNMENT_CENTER);
     }
@@ -986,10 +1005,14 @@ void PanelWindow::RenderHero(ID2D1DeviceContext* dc) {
         Label(dc, L"›", right, 22.0f, 400, White(0.9f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 圆点指示器
+    // 圆点指示器（个数跟随后台配置的张数；张数很多时自动收紧间距）
+    float step = 16.0f;
+    const float maxSpan = std::max(120.0f, uiW_ - 160.0f);
+    if (static_cast<float>(n) * step > maxSpan) step = std::max(6.0f, maxSpan / static_cast<float>(n));
+    const float half = std::min(9.0f, step * 0.5f);
     for (int k = 0; k < n; ++k) {
-        const float cx = uiW_ * 0.5f - static_cast<float>(n - 1) * 8.0f + static_cast<float>(k) * 16.0f;
-        const D2D1_RECT_F dot = D2D1::RectF(cx - 9.0f, uiH_ - 38.0f, cx + 9.0f, uiH_ - 10.0f);
+        const float cx = uiW_ * 0.5f - static_cast<float>(n - 1) * (step * 0.5f) + static_cast<float>(k) * step;
+        const D2D1_RECT_F dot = D2D1::RectF(cx - half, uiH_ - 38.0f, cx + half, uiH_ - 10.0f);
         const int h = AddHot(dot, ActHeroDot, k, true);
         ComPtr<ID2D1SolidColorBrush> brush;
         const float alpha = (h == hovered_ ? 0.65f : 0.35f);
@@ -1344,7 +1367,7 @@ void PanelWindow::RenderAccountBar(ID2D1DeviceContext* dc, float x0, float x1, f
         label = accountNotice_.empty() ? L"未登录 · 登录后可同步 xianer.vip 会员权益" : accountNotice_;
         labelColor = accountNoticeError_ && !accountNotice_.empty() ? ColErr() : ColMuted();
         action = ActTopLogin;
-        button = L"登录 xianer.vip";
+        button = L"登录";
         primary = true;
     }
 
@@ -1371,6 +1394,9 @@ void PanelWindow::Execute(int action, int param) {
     switch (action) {
         case ActClose:
             Hide();
+            break;
+        case ActMinimize:
+            if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
             break;
         case ActToggleMax:
             if (hwnd_) {
@@ -1551,7 +1577,13 @@ LRESULT CALLBACK PanelWindow::EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             self->Hide();
             return 0;
         }
-        return CallWindowProcW(self->editOrigProc_, hwnd, msg, wp, lp);
+        const LRESULT r = CallWindowProcW(self->editOrigProc_, hwnd, msg, wp, lp);
+        // EDIT 是真实的输入窗口（负责键盘与输入法），但画面上的文字由面板自己绘制：内容变了就补一帧
+        if (msg == WM_CHAR || msg == WM_KEYDOWN || msg == WM_SETTEXT || msg == WM_PASTE || msg == WM_CUT ||
+            msg == WM_CLEAR) {
+            if (self->visible_ && self->renderer_) self->Render();
+        }
+        return r;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1587,6 +1619,7 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (wp == kTimerHero) {
+                if (hwnd_ && IsIconic(hwnd_)) return 0;  // 最小化时暂停轮播
                 AdvanceHero();
                 return 0;
             }
@@ -1856,7 +1889,7 @@ void PanelWindow::ApplyHero() {
 void PanelWindow::AdvanceHero() {
     const int n = static_cast<int>(page_.items.size());
     if (n < 2 || view_ != View::Home || !visible_ || pageLoading_) return;
-    // 首页轮播固定 12 张（单页），到末尾回到第一张循环
+    // 首页轮播张数 = 后台配置的张数（单页），到末尾回到第一张循环
     heroIndex_ = (heroIndex_ + 1) % n;
     Render();
 }
