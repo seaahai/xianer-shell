@@ -55,8 +55,7 @@ D2D1_RECT_F TileRect(int slot) {
 
 }  // namespace
 
-LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst)
-    : hinst_(hinst), diskCache_(AssetKind::Icon, kIconPixels) {}
+LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst) : hinst_(hinst) {}
 
 LaunchpadWindow::~LaunchpadWindow() {
     StopWorker();
@@ -74,6 +73,19 @@ void LaunchpadWindow::UpdateScaleFor(const MonitorInfo& m) {
     monitor_ = m.handle;
     dpi_ = m.dpiX ? m.dpiX : 96;
     scale_ = UiFitScale(dpi_, RectWidth(m.work), RectHeight(m.work), kWidth, kHeight);
+    UpdateIconPixels();
+}
+
+// 图标提取尺寸跟随当前缩放：屏幕上图标画成 kIconArt(=64) 逻辑 px，即 64*scale 物理像素；
+// 按同一尺寸提取位图后图集 1:1 绘制，不再被 D2D 放大（旧代码固定 72px，150% 下放大 1.33 倍）。
+void LaunchpadWindow::UpdateIconPixels() {
+    const int px = std::clamp(static_cast<int>(std::lround(kIconArt * DpiScale())), 32, 256);
+    if (px == iconPx_) return;
+    iconPx_ = px;
+    // 尺寸变化后旧精灵作废：清空映射并释放图集，重开时按新尺寸重新排队（加锁避免与图标线程竞争）
+    icons_.clear();
+    requested_.clear();
+    atlas_.Release();
 }
 
 RECT LaunchpadWindow::WorkArea() const {
@@ -196,6 +208,7 @@ void LaunchpadWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
     if (!dpi_) dpi_ = 96;
     const RECT work = WorkArea();
     scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    UpdateIconPixels();
     const RECT rc = PlacementRect(work);
     const int w = RectWidth(rc);
     const int h = RectHeight(rc);
@@ -218,6 +231,7 @@ void LaunchpadWindow::HandleDisplayChange() {
     dpi_ = target.dpiX ? target.dpiX : 96;
     const RECT work = WorkArea();
     scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
+    UpdateIconPixels();
     const RECT rc = PlacementRect(work);
     const int w = RectWidth(rc);
     const int h = RectHeight(rc);
@@ -314,6 +328,7 @@ void LaunchpadWindow::EnsurePageIcons() {
             IconJob job;
             job.generation = iconGen_;
             job.index = appIndex;
+            job.sizePx = iconPx_;
             job.path = apps_[static_cast<size_t>(appIndex)].path;
             batch.push_back(std::move(job));
         }
@@ -488,16 +503,19 @@ void LaunchpadWindow::WorkerMain() {
         // 已卸载应用留下的缓存文件在图标线程清理（文件 I/O 不留在 UI 线程）
         bool doPrune = false;
         std::vector<std::wstring> keep;
+        int keepPx = 0;
         {
             std::lock_guard lk(iconMutex_);
             if (prunePending_) {
                 prunePending_ = false;
                 doPrune = true;
                 keep.swap(prunePaths_);
+                keepPx = pruneSizePx_;
             }
         }
         if (doPrune) {
-            const size_t removed = diskCache_.Prune(keep);
+            const AssetDiskCache disk(AssetKind::Icon, keepPx);
+            const size_t removed = disk.Prune(keep);
             if (removed > 0) log::Line(L"Launchpad: icon cache pruned %zu stale file(s)", removed);
         }
 
@@ -515,19 +533,21 @@ void LaunchpadWindow::WorkerMain() {
         // 通用图标缓存：内存 LRU → 磁盘 → Shell 提取；命中前两者都不调用 IShellItemImageFactory
         IconPixels px;
         const uint64_t stamp = AssetFileStamp(job.path);
-        const AssetHit hit = SharedAssetCache().Load(AssetKind::Icon, job.path, kIconPixels, stamp, px, &diskCache_);
+        const AssetDiskCache disk(AssetKind::Icon, job.sizePx);
+        const AssetHit hit = SharedAssetCache().Load(AssetKind::Icon, job.path, job.sizePx, stamp, px, &disk);
         if (hit == AssetHit::Memory) {
             ++memHits;
         } else if (hit == AssetHit::Disk) {
             ++diskHits;
         } else {
-            ExtractShellIcon(job.path, kIconPixels, px);
+            ExtractShellIcon(job.path, job.sizePx, px);
             ++extracted;
-            if (!px.empty()) SharedAssetCache().Store(AssetKind::Icon, job.path, kIconPixels, stamp, px, &diskCache_);
+            if (!px.empty()) SharedAssetCache().Store(AssetKind::Icon, job.path, job.sizePx, stamp, px, &disk);
         }
         IconReady readyItem;
         readyItem.generation = job.generation;
         readyItem.index = job.index;
+        readyItem.sizePx = job.sizePx;
         readyItem.path = std::move(job.path);
         readyItem.px = std::move(px);
         bool post = false;
@@ -562,8 +582,9 @@ void LaunchpadWindow::OnIconReady() {
     bool dirtyDuringAnim = false;
     for (IconReady& r : batch) {
         if (r.generation != iconGen_) continue;  // 窗口已关闭/重开，旧结果丢弃
+        if (r.sizePx != iconPx_) continue;       // 缩放已变化，旧尺寸结果作废（已按新尺寸重新排队）
         if (r.px.empty()) continue;
-        const std::wstring key = AssetIconKey(r.path, kIconPixels);
+        const std::wstring key = AssetIconKey(r.path, r.sizePx);
         AtlasSprite sprite;
         std::vector<std::wstring> evicted;
         if (!atlas_.Insert(*renderer_, key, r.px, &sprite, &evicted)) continue;
@@ -631,6 +652,7 @@ void LaunchpadWindow::Show(const RECT* anchor) {
         prunePaths_.clear();
         prunePaths_.reserve(apps_.size());
         for (const AppEntry& a : apps_) prunePaths_.push_back(a.path);
+        pruneSizePx_ = iconPx_;
         prunePending_ = true;
     }
     StartWorker();

@@ -54,7 +54,8 @@ inline void LaunchpadSlideOffsets(float eased, int dir, float pageWidth, float* 
 class LaunchpadWindow {
 public:
     static constexpr ULONGLONG kPageAnimMs = 220;
-    static constexpr int kIconPixels = 72;  // 启动台图标位图边长（像素）
+    // 图标位图边长（物理像素）随当前缩放换算：round(64 * scale)，在 150% 下是 96 px，
+    // 与屏幕上 64 逻辑 px 的显示尺寸 1:1，不再把 72px 位图放大导致发糊/锯齿。
 
     explicit LaunchpadWindow(HINSTANCE hinst);
     ~LaunchpadWindow();
@@ -79,12 +80,14 @@ private:
     struct IconJob {
         int generation = 0;
         int index = 0;
+        int sizePx = 0;  // 请求的图标位图边长（物理像素，随缩放变化）
         std::wstring path;
     };
 
     struct IconReady {
         int generation = 0;
         int index = 0;
+        int sizePx = 0;
         std::wstring path;
         IconPixels px;
     };
@@ -97,6 +100,7 @@ private:
     bool RecreateSurface();
     void ReleaseRenderer();
     void UpdateScaleFor(const MonitorInfo& m);
+    void UpdateIconPixels();
     RECT WorkArea() const;
     RECT PlacementRect(const RECT& work) const;
     void PlaceWindow();
@@ -167,6 +171,7 @@ private:
     int hovered_ = -1;
     bool trackingMouse_ = false;
 
+    int iconPx_ = 96;          // 当前缩放下的图标提取/显示边长（物理像素）
     std::unordered_map<int, AtlasSprite> icons_;  // 图标图集里的精灵
     BitmapAtlas atlas_{1024, 2, 1};               // 图标/缩略图通用纹理图集
     std::unordered_set<int> requested_;
@@ -179,9 +184,9 @@ private:
     bool workerStop_ = true;
     bool prunePending_ = false;
     std::vector<std::wstring> prunePaths_;
+    int pruneSizePx_ = 0;  // 清理缓存时对应的图标尺寸目录
     std::deque<IconJob> jobs_;
     std::deque<IconReady> ready_;
-    AssetDiskCache diskCache_;
 };
 
 }  // namespace xs

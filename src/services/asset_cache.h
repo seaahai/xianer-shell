@@ -26,7 +26,7 @@ enum class AssetKind : uint32_t { Icon = 1, Thumb = 2 };
 // 资源加载结果来源：未命中 / 内存 LRU / 磁盘缓存。
 enum class AssetHit { Miss = 0, Memory = 1, Disk = 2 };
 
-constexpr uint32_t kAssetCacheVersion = 1;
+constexpr uint32_t kAssetCacheVersion = 2;  // v2：图标改为预乘 alpha（v1 为直通 alpha，需作废）
 constexpr int kAssetCacheMaxDim = 2048;
 constexpr size_t kAssetCacheMaxPixelBytes = 16 * 1024 * 1024;
 constexpr size_t kAssetCacheMaxKeyChars = 1024;

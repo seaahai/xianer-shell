@@ -1320,7 +1320,7 @@ void TestAssetCache() {
     corrupt[0] = 'Y';
     CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
     corrupt = bytes;
-    corrupt[4] = 2;  // version
+    corrupt[4] = static_cast<uint8_t>(kAssetCacheVersion + 1);  // version
     CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
     corrupt = bytes;
     corrupt[8] = 2;  // kind -> Thumb

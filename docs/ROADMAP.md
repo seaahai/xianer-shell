@@ -210,3 +210,11 @@
 - [x] 预览变形修复：最小化窗口的 `GetWindowRect` 返回 -32000 附近的图标占位矩形（宽高比完全不对，全屏预览被拉成 3840×632）；新增 `WindowBoundsRect()`：`GetWindowPlacement` 的 `showCmd` 为最小化时改用 `rcNormalPosition`，否则用 `GetWindowRect`；新增 `FitAspect()` 等比居中适配（卡片缩略图适配 184×104 槽位并加暗色留边底色 `RGB(16,18,24)`，新增 `Card::thumbDest` 作为 `rcDestination`；全屏预览 peek 用同一函数适配整个显示器）
 - [x] 说明：系统开始菜单由 explorer/StartMenuExperienceHost 自己绘制（边框、亚克力背景），按项目约束不注入 explorer，不能从外部去掉其边框/改背景；本次只改了本程序自绘的启动台与控制中心
 - [x] 本地实测：启动台截图 `m29_launchpad.png`（无边框、半透明）；控制中心 `m29_panel.png`（无边框、半透明、圆角保留）；最小化 Edge 悬停卡片 → `Preview: peek hwnd ... -> 1499x2160 at 1170,0`（按还原尺寸等比、不再拉扁）；`XianerSettingsTests` 全部通过
+
+## M28 — 启动台图标锯齿/毛边修复（按缩放提取 + 预乘 alpha）
+
+- [x] 原因一（分辨率不匹配）：启动台图标固定按 72 px 位图提取，但 150% DPI 下 64 逻辑 px 实际占 96 物理像素，图集 1:1 放进 72→96 被双线性放大 1.33×，圆角/斜线边缘出现台阶状锯齿与发虚
+- [x] 原因二（alpha 未预乘）：`IShellItemImageFactory::GetImage` 返回直通 alpha（RGB 原色 + alpha 渐变），图集纹理按 `D2D1_ALPHA_MODE_PREMULTIPLIED` 创建却直接拷贝原像素，半透明边缘被当作预乘值绘制 → 发亮/彩色镶边（VSCode 边缘的青色边）
+- [x] 修复：`ExtractShellIcon` 输出前统一预乘（`(c*a+127)/255`），Dock 与启动台共用，一并受益；`kAssetCacheVersion` 1→2 作废旧缓存的直通 alpha 数据（`settings_tests` 版本位测试同步改为 `kAssetCacheVersion+1`）
+- [x] 修复：启动台图标尺寸动态化——`LaunchpadWindow::iconPx_ = clamp(round(64 × scale), 32, 256)`（150% 下 96 px），`IconJob/IconReady` 携带 `sizePx`，图标线程按任务尺寸用对应的 `AssetDiskCache`（移除成员 `diskCache_`，Prune 用 `pruneSizePx_`），`OnIconReady` 用 `AssetIconKey(path, sizePx)` 且丢弃尺寸已过期的结果；`UpdateIconPixels()` 在缩放变化时清空精灵并释放图集
+- [x] 本地实测（3840×2160@150%）：`Launchpad: icon worker (0 memory hit(s), 0 disk hit(s), 32 extracted)`，`cache/icons/96` 生成 32 个 96×96、版本 2、半透明边缘全部满足 `c ≤ a` 的缓存；放大截图 `m31_zoom_vscode.png` / `m31_zoom_chrome.png` 边缘平滑无锯齿无彩边；Dock 截图 `m31_dock.png` 正常；`XianerSettingsTests` 全部通过

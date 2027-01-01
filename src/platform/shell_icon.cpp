@@ -79,6 +79,16 @@ bool ExtractShellIcon(const std::wstring& parsingName, int sizePx, IconPixels& o
     }
     if (!hasAlpha) {
         for (size_t i = 3; i < out.bgra.size(); i += 4) out.bgra[i] = 0xFF;
+        return true;
+    }
+    // IShellItemImageFactory 返回的是直通 alpha（RGB 为原色、alpha 单独渐变），
+    // 而图集纹理与 D2D 绘制都按预乘 alpha 处理：这里统一预乘，否则半透明边缘会发亮/镶彩边。
+    for (size_t i = 0; i < out.bgra.size(); i += 4) {
+        const unsigned a = out.bgra[i + 3];
+        if (a == 0xFF) continue;
+        out.bgra[i] = static_cast<uint8_t>((out.bgra[i] * a + 127u) / 255u);
+        out.bgra[i + 1] = static_cast<uint8_t>((out.bgra[i + 1] * a + 127u) / 255u);
+        out.bgra[i + 2] = static_cast<uint8_t>((out.bgra[i + 2] * a + 127u) / 255u);
     }
     return true;
 }
