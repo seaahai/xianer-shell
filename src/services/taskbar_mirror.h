@@ -104,6 +104,8 @@ public:
     void ActivateTray(const std::wstring& id);
     // 在真实托盘按钮的位置弹它的右键菜单（Dock 上右键点击）：移动指针并右键点击一次。
     void TrayContextMenu(const std::wstring& id);
+    // 打开/关闭 Windows 开始菜单（Dock 最左「开始」磁贴）。
+    void OpenStartMenu();
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。
     unsigned long long lastScanMs() const noexcept;

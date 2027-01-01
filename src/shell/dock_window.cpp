@@ -35,7 +35,7 @@ constexpr float kWaveNext = 1.04f;
 
 // 图标块按最大放大倍数光栅化，悬停时只做合成器缩放，不再重绘
 constexpr float kRenderScale = 1.3f;
-constexpr float kIconFill = 0.72f;  // 图标在方块内的占比
+constexpr float kIconFill = 0.78f;  // 图标在方块内的占比（没有底块，图标略放大）
 
 constexpr UINT_PTR kAnimTimerId = 1;
 constexpr UINT kAnimIntervalMs = 16;
@@ -310,7 +310,7 @@ void DockWindow::RebuildModel() {
     }
     if (!tray.empty()) tray.front().separatorBefore = true;
 
-    // 「开始」磁贴（替代任务栏的开始按钮）：固定放最左，点击切换启动台
+    // 「开始」磁贴（替代任务栏的开始按钮）：固定放最左，点击打开/关闭系统开始菜单
     Item start;
     start.name = L"开始";
     start.start = true;
@@ -562,16 +562,7 @@ bool DockWindow::RenderItemTile(size_t index) {
         return it.surface.EndDraw();
     }
 
-    // 半透明圆角底块
-    const float inset = C * 0.02f;
-    const float radius = C * 0.27f;
-    const D2D1_ROUNDED_RECT tile =
-        D2D1::RoundedRect(D2D1::RectF(inset, inset, C - inset, C - inset), radius, radius);
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f));
-    dc->FillRoundedRectangle(&tile, brush.Get());
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f));
-    dc->DrawRoundedRectangle(&tile, brush.Get(), std::max(1.0f, C * 0.012f));
-
+    // 图标没有底块背景（只保留悬停放大）；「开始」磁贴同样是浮在背景上的 2×2 圆角方块
     // 「开始」磁贴：2×2 圆角方块（矢量绘制，不需要图标提取）
     if (it.start) {
         const float H = static_cast<float>(it.surface.height());
@@ -757,6 +748,11 @@ void DockWindow::LaunchItem(size_t index) {
     if (it.running) {
         log::Line(L"Dock: activate running '%ls' (%ls)", it.name.c_str(), it.id.c_str());
         if (runningActivate_) runningActivate_(it.id);
+        return;
+    }
+    if (pinnedActivate_) {
+        log::Line(L"Dock: pinned click '%ls'", it.path.c_str());
+        pinnedActivate_(it.path);
         return;
     }
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", it.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -945,6 +941,10 @@ void DockWindow::SetRunningItems(std::vector<DockRunningItem> items) {
 
 void DockWindow::SetRunningActivateHandler(std::function<void(const std::wstring&)> handler) {
     runningActivate_ = std::move(handler);
+}
+
+void DockWindow::SetPinnedActivateHandler(std::function<void(const std::wstring&)> handler) {
+    pinnedActivate_ = std::move(handler);
 }
 
 void DockWindow::SetTrayItems(std::vector<DockTrayItem> items) {

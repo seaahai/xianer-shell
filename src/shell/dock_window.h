@@ -72,9 +72,11 @@ public:
     void SetTrayItems(std::vector<DockTrayItem> items);
     // 点击镜像项时的回调（App 转发给 TaskbarMirror::Activate）。
     void SetRunningActivateHandler(std::function<void(const std::wstring&)> handler);
+    // 点击左侧固定项时的回调（App 负责：应用已在运行就切换到窗口，否则启动新实例）。
+    void SetPinnedActivateHandler(std::function<void(const std::wstring&)> handler);
     // 点击托盘项时的回调（App 转发给 TaskbarMirror::ActivateTray）。
     void SetTrayActivateHandler(std::function<void(const std::wstring&)> handler);
-    // 点击「开始」磁贴时的回调（App 切换启动台）。
+    // 点击「开始」磁贴时的回调（App 打开/关闭系统开始菜单）。
     void SetStartHandler(std::function<void()> handler);
     // 点击「显示桌面」热区时的回调（App 切换显示桌面）。
     void SetShowDesktopHandler(std::function<void()> handler);
@@ -106,7 +108,7 @@ private:
         std::wstring glyph; // 托盘字形按钮的单个字形字符（否则为空）
         bool running = false;
         bool tray = false;
-        bool start = false;        // 「开始」磁贴（打开/关闭启动台）
+        bool start = false;        // 「开始」磁贴（打开/关闭系统开始菜单）
         bool showDesktop = false;  // 「显示桌面」窄条热区（Dock 最右端）
         bool separatorBefore = false;
         float x = 0.0f;   // 逻辑 x（左边缘）
@@ -175,6 +177,7 @@ private:
     std::vector<DockRunningItem> runningItems_;
     std::vector<DockTrayItem> trayItems_;
     std::function<void(const std::wstring&)> runningActivate_;
+    std::function<void(const std::wstring&)> pinnedActivate_;
     std::function<void(const std::wstring&)> trayActivate_;
     std::function<void(const std::wstring&)> trayContextMenu_;
     std::function<void(const DockContextTarget&)> contextMenu_;

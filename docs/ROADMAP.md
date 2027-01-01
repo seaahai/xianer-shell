@@ -145,3 +145,13 @@
 - [x] 实测 Windows 11 26H2（build 26300）系统任务栏由 XAML 渲染，外部进程的常规透明手段全部无效：`SetWindowCompositionAttribute`（blur/acrylic/hostbackdrop，作用于 `Shell_TrayWnd` 与 `Windows.UI.Composition.DesktopWindowContentBridge` 均返回成功但像素零变化）、桥接子窗口 `WS_EX_LAYERED` 分层透明、`DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`、DWM 背景属性均不改变任务栏背景（系统「透明效果」开关只把纯色 28 切到近乎不透明的 33..37）；真透明只能注入 explorer.exe 改 XAML 画刷，按用户决定不做该注入
 - [x] 移除「任务栏透明化」功能：删除面板任务栏卡片右侧的透明化开关与 `ActToggleTaskbarTransparent`、`App::SetTaskbarTransparent`、`TaskbarHide::SetTransparent/transparent()/ApplyTransparency` 及 `SetWindowCompositionAttribute` 相关代码；删除 `Settings::taskbarTransparent` 与 `taskbar.transparent` 写入（旧 `settings.json` 中的 `transparent` 读取时忽略）；任务栏卡片右侧只保留隐藏方式分段（自动隐藏 / 完全隐藏）
 - [x] `settings_tests` 移除透明化断言，新增「不再写出 `transparent` 且旧文件带 `transparent` 可正常读取」用例；本地实测面板任务栏卡片布局与隐藏方式切换正常
+
+## M20 — Dock 图标去底块、点击修复、固定项切换已有窗口、隐藏任务栏保留托盘/镜像与开始菜单
+
+- [x] Dock 图标去掉背景：`RenderItemTile` 不再画半透明圆角底块与描边，只保留图标本身（`kIconFill` 0.78）
+- [x] 隐藏任务栏后镜像/托盘消失：实测 Win11 26H2 用 `ShowWindow(SW_HIDE)` 会让任务栏 UIA 树整体不可读（`ControlFromHandle` 0 个节点，托盘与任务栏项都扫不到）；`TaskbarHide` 的完全隐藏改为分层透明——给 `Shell_TrayWnd` 加 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 并把 alpha 设为 0，视觉完全消失且鼠标穿透，但窗口保持「可见」、XAML/UIA 树完整（实测隐藏后仍能扫到 5 个任务栏按钮 + 5 个托盘项）；恢复与启动时 `RecoverIfNeeded` 都还原原扩展样式与 alpha，退出/关闭开关/Dock 隐藏时恢复
+- [x] 点击任务栏镜像项无反应：Win11 下 `LegacyIAccessible::DoDefaultAction` / `Invoke` 返回成功但不会切换窗口；改为 `ActivateOnThread` 按 AUMID → 打包应用家族 → explorer.exe → 缓存元素窗口句柄 → 标题依次找到真实顶层窗口，再按任务栏语义切换（后台置前 / 前台最小化 / 最小化还原），仅固定未运行的应用才走 `shell:AppsFolder\<AUMID>` 启动；新增 `services/window_focus`（`FindTopLevelWindowForExe` / `FindTopLevelWindowByTitle` / `SwitchToTopLevelWindow` / `ActivateTopLevelWindow`）
+- [x] 前台锁处理：切换前先用任务栏开始按钮的 UIA Toggle 状态关闭已打开的开始菜单；前台是快速设置（`ControlCenterWindow`）/ 任务视图等系统弹层时先按 Esc 关掉；`BringToForeground` 附加前台与目标线程输入队列，失败后短暂重试并模拟一次 Alt 松开解锁；`IsEffectivelyForeground` 兼容系统把前台留给 DWM cloaked 幽灵窗口（搜索/开始宿主）的情况
+- [x] 点击左侧固定图标总是新开实例：`DockWindow` 新增 `SetPinnedActivateHandler`，`App::ActivateOrLaunchPinned` 由 `LaunchExePath`（解析 .lnk）得到 exe 后用 `FindTopLevelWindowForExe` 找已运行窗口，找到就转给镜像线程激活（切换/最小化/还原，与任务栏一致），找不到才 `ShellExecuteW` 启动；Win11 记事本这类商店包进程按 exe 文件名不区分大小写匹配
+- [x] 开始菜单：「开始」磁贴改调 `TaskbarMirror::OpenStartMenu`，通过 UIA 找到任务栏 `StartButton` 并 `IUIAutomationTogglePattern::Toggle()` 开关系统开始菜单（不可用时退回模拟 Win 键）；实测截屏确认开始菜单能打开/关闭，任务栏隐藏时同样有效
+- [x] 本地实测（Win11 26H2 build 26300，隐藏任务栏 + Dock 透明度 0）：隐藏后日志 `Mirror: UIA snapshot 6 items`、`Mirror: tray 5 items`，托盘网络图标点击弹出快速设置；快速设置打开时点 Dock 上 Edge → 关掉弹层并切到 Edge；固定资源管理器/记事本在已有窗口时切换、前台点击最小化、最小化后还原均不再新开实例；开始磁贴开/关系统开始菜单；`XianerSettingsTests` 通过

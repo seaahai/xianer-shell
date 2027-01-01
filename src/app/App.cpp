@@ -14,6 +14,7 @@
 #include "services/autostart.h"
 #include "services/taskbar_hide.h"
 #include "services/taskbar_mirror.h"
+#include "services/window_focus.h"
 #include "shell/island_window.h"
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
@@ -163,6 +164,7 @@ int App::Run(int showCmd) {
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
             });
+            dock_->SetPinnedActivateHandler([this](const std::wstring& path) { ActivateOrLaunchPinned(path); });
             dock_->SetTrayActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->ActivateTray(id);
             });
@@ -172,7 +174,10 @@ int App::Run(int showCmd) {
             });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
             dock_->SetDropHandler([this](std::vector<std::wstring> paths) { AddPinnedPaths(paths); });
-            dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
+            dock_->SetStartHandler([this]() {
+                // 最左「开始」磁贴 = 系统开始菜单（任务栏隐藏时也能用）；启动台仍在托盘菜单里
+                if (mirror_) mirror_->OpenStartMenu();
+            });
             dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
@@ -320,6 +325,23 @@ void App::ToggleLaunchpad() {
     } else {
         launchpad_->Show();
     }
+}
+
+void App::ActivateOrLaunchPinned(const std::wstring& path) {
+    // 与任务栏一致：应用已有顶层窗口就切换过去（最小化的还原、前台的最小化），没有窗口才启动新实例
+    const std::wstring exe = LaunchExePath(path);
+    if (!exe.empty()) {
+        const HWND existing = FindTopLevelWindowForExe(exe);
+        if (existing && mirror_) {
+            wchar_t id[32]{};
+            swprintf_s(id, L"hwnd:%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(existing)));
+            log::Line(L"Dock: pinned '%ls' -> switch to existing hwnd %p", path.c_str(), static_cast<void*>(existing));
+            mirror_->Activate(id);
+            return;
+        }
+    }
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    log::Line(L"Dock: pinned '%ls' -> launch (%lld)", path.c_str(), static_cast<long long>(reinterpret_cast<INT_PTR>(r)));
 }
 
 void App::ToggleShowDesktop() {

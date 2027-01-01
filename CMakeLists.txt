@@ -60,6 +60,7 @@ set(XIANER_CORE_SOURCES
   src/services/taskbar_hide.cpp
   src/services/taskbar_mirror.cpp
   src/services/wallpaper.cpp
+  src/services/window_focus.cpp
 )
 
 add_executable(XianerShell WIN32

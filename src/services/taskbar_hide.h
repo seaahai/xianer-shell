@@ -22,8 +22,10 @@ enum class TaskbarHideMode { Auto = 0, Full = 1 };
 // “Dock 代替任务栏”：隐藏系统任务栏窗口（无注入、无第三方运行时）。
 // 隐藏：
 // - Auto 用 ABM_SETSTATE(ABS_AUTOHIDE) 让 explorer 自己自动隐藏，恢复用 ABS_ALWAYSONTOP；
-// - Full 用 ShowWindow(SW_HIDE) 持久隐藏，恢复用 SW_SHOW（实测 ABS_AUTOHIDE 会被 explorer 接管
-//   窗口位置，只有 SW_HIDE 最彻底）。
+// - Full 把任务栏窗口设为分层透明（WS_EX_LAYERED + WS_EX_TRANSPARENT，alpha 0，鼠标穿透）：
+//   视觉上完全消失（Dock 代替），但窗口仍算可见，系统任务栏的 XAML/UIA 树保持可用——
+//   Dock 上的任务栏项镜像、托盘区镜像与开始按钮在隐藏任务栏后依然能扫描和点击；
+//   恢复时还原原来的扩展样式与不透明度。
 // 说明：Win11 22H2+ 的任务栏由 XAML 渲染，外部进程无法改变其背景透明度（SetWindowCompositionAttribute
 // 等旧接口会被系统忽略），因此不提供任务栏透明化功能。
 // 全部调用都在 UI 线程、非阻塞，是快速消息。
@@ -46,6 +48,8 @@ private:
     struct SavedWindow {
         HWND hwnd = nullptr;
         RECT rect{};
+        LONG_PTR exStyle = 0;      // 隐藏前的扩展样式（恢复时原样还原）
+        bool layeredHidden = false;  // 是否由我们设成透明隐藏
     };
 
     void Apply();

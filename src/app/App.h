@@ -76,6 +76,8 @@ private:
     void UpdateTaskbarHide();
     void ToggleShowDesktop();
     void ToggleLaunchpad();
+    // Dock 左侧固定项点击：目标应用已有运行窗口就切换/最小化（与任务栏一致），否则启动新实例
+    void ActivateOrLaunchPinned(const std::wstring& path);
     void SetDockMonitor(const std::wstring& device);
     void SetIslandMonitor(const std::wstring& device);
     void SetDockTrayVisible(bool visible);

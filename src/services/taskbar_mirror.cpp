@@ -22,6 +22,7 @@
 
 #include "core/com_ptr.h"
 #include "platform/log.h"
+#include "services/window_focus.h"
 
 namespace xs {
 namespace {
@@ -35,6 +36,7 @@ constexpr UINT kMsgActivate = WM_APP + 12;
 constexpr UINT kMsgClose = WM_APP + 13;
 constexpr UINT kMsgActivateTray = WM_APP + 14;
 constexpr UINT kMsgTrayMenu = WM_APP + 15;
+constexpr UINT kMsgStartMenu = WM_APP + 16;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -218,6 +220,8 @@ struct TaskbarMirror::Impl {
     void CloseOnThread(const std::wstring& id);
     void ActivateTrayOnThread(const std::wstring& id);
     void TrayContextMenuOnThread(const std::wstring& id);
+    void OpenStartMenuOnThread();
+    bool CloseStartMenuIfOpen();
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -654,45 +658,48 @@ void TaskbarMirror::Impl::Scan(bool force) {
     }
 }
 
+static HWND FindWindowForAumid(const std::wstring& aumid);
+static HWND FindWindowForPackagedApp(const std::wstring& aumid);
+
+// 任务栏按钮名称里是否带「运行窗口」计数后缀（" - 1 个运行窗口" / " - 1 running window"），
+// 用来区分「正在运行」与「仅固定在任务栏上」的按钮。
+static bool MirrorNameHasRunningWindows(const std::wstring& name) {
+    return name.find(L"个运行窗口") != std::wstring::npos || name.find(L"个运行中的窗口") != std::wstring::npos ||
+           name.find(L"running window") != std::wstring::npos;
+}
+
 void TaskbarMirror::Impl::ActivateOnThread(const std::wstring& id) {
+    // 开始菜单开着时先关掉（否则系统锁前台，切换窗口会被拒绝）；关掉后直接强制切过去，不再做前台最小化
+    const bool closedStart = CloseStartMenuIfOpen();
     if (id.rfind(L"hwnd:", 0) == 0) {
         const HWND target = reinterpret_cast<HWND>(static_cast<uintptr_t>(wcstoull(id.c_str() + 5, nullptr, 16)));
         if (!target || !IsWindow(target)) {
             log::Line(L"Mirror: activate '%ls' -> window gone", id.c_str());
             return;
         }
-        if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
-        const HWND fg = GetForegroundWindow();
-        // 任务栏按钮常见的切换语义：点当前前台窗口就最小化，点其它窗口就切过去
-        if (fg == target) {
-            ShowWindow(target, SW_MINIMIZE);
-            log::Line(L"Mirror: minimize %ls", id.c_str());
-            return;
-        }
-        // 后台进程调用 SetForegroundWindow 会被前台锁拦下；临时附加到前台线程的输入队列绕过它
-        const DWORD fgTid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-        const DWORD selfTid = GetCurrentThreadId();
-        const bool attached = (fgTid != 0 && fgTid != selfTid) && AttachThreadInput(selfTid, fgTid, TRUE);
-        ShowWindow(target, SW_SHOW);
-        BringWindowToTop(target);
-        SetForegroundWindow(target);
-        SwitchToThisWindow(target, TRUE);
-        if (attached) AttachThreadInput(selfTid, fgTid, FALSE);
-        const HWND now = GetForegroundWindow();
-        bool ok = now == target;
-        if (!ok && now) {
-            // 有些应用的前台窗口是同一进程里的另一个顶层窗口，同样算切换成功
-            DWORD tpid = 0;
-            DWORD npid = 0;
-            GetWindowThreadProcessId(target, &tpid);
-            GetWindowThreadProcessId(now, &npid);
-            ok = (tpid != 0 && tpid == npid);
-        }
-        log::Line(L"Mirror: activate %ls -> %ls", id.c_str(), ok ? L"ok" : L"failed");
+        const bool ok = closedStart ? SwitchToTopLevelWindow(target) : ActivateTopLevelWindow(target);
+        log::Line(L"Mirror: activate '%ls' -> %ls", id.c_str(), ok ? L"ok" : L"failed");
         return;
     }
 
-    // UIA 模式：用缓存的元素触发任务栏按钮（Win11 支持 LegacyIAccessible DoDefaultAction，其余走 Invoke）
+    // 任务栏按钮（Win11 XAML 任务栏）：UIA 的 DoDefaultAction / Invoke 返回 S_OK 但不会切换窗口，
+    // 直接按 AUMID / 打包应用找到真实顶层窗口再激活（任务栏隐藏时同样可用）。
+    HWND target = FindWindowForAumid(id);
+    if (!target) target = FindWindowForPackagedApp(id);
+    if (!target && _wcsicmp(id.c_str(), L"Microsoft.Windows.Explorer") == 0) {
+        wchar_t windir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(windir, MAX_PATH)) {
+            target = FindTopLevelWindowForExe(std::wstring(windir) + L"\\explorer.exe");
+        }
+    }
+    if (target) {
+        const bool ok = closedStart ? SwitchToTopLevelWindow(target) : ActivateTopLevelWindow(target);
+        log::Line(L"Mirror: activate '%ls' -> hwnd %p %ls", id.c_str(), static_cast<void*>(target),
+                  ok ? L"ok" : L"failed");
+        return;
+    }
+
+    // 再按缓存元素的窗口句柄 / 标题兜底（找不到 AppUserModelID 的经典窗口）
     size_t idx = elementIds.size();
     for (size_t i = 0; i < elementIds.size(); ++i) {
         if (elementIds[i] == id) {
@@ -700,6 +707,43 @@ void TaskbarMirror::Impl::ActivateOnThread(const std::wstring& id) {
             break;
         }
     }
+    bool running = false;
+    if (idx < elements.size() && elements[idx]) {
+        BSTR bname = nullptr;
+        elements[idx]->get_CurrentName(&bname);
+        const std::wstring rawName = bname ? bname : L"";
+        if (bname) SysFreeString(bname);
+        running = MirrorNameHasRunningWindows(rawName);
+        UIA_HWND h = 0;
+        if (SUCCEEDED(elements[idx]->get_CurrentNativeWindowHandle(&h)) && h) {
+            const HWND wh = reinterpret_cast<HWND>(h);
+            if (IsWindow(wh) && IsWindowVisible(wh) && ActivateTopLevelWindow(wh)) {
+                log::Line(L"Mirror: activate '%ls' -> element hwnd %p ok", id.c_str(), static_cast<void*>(wh));
+                return;
+            }
+        }
+        const std::wstring title = MirrorDisplayName(rawName);
+        if (!title.empty()) {
+            const HWND byTitle = FindTopLevelWindowByTitle(title);
+            if (byTitle && ActivateTopLevelWindow(byTitle)) {
+                log::Line(L"Mirror: activate '%ls' -> title match hwnd %p ok", id.c_str(),
+                          static_cast<void*>(byTitle));
+                return;
+            }
+        }
+    }
+
+    // 没有运行窗口：多半是「仅固定在任务栏上」的按钮 → 通过 shell:AppsFolder\<AUMID> 启动
+    if (!running && id.rfind(L"name:", 0) != 0) {
+        const std::wstring app = L"shell:AppsFolder\\" + id;
+        const HINSTANCE r = ShellExecuteW(nullptr, L"open", app.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(r) > 32) {
+            log::Line(L"Mirror: launch '%ls' (%ls)", id.c_str(), app.c_str());
+            return;
+        }
+    }
+
+    // 最后试 UIA（Win10 等仍支持按钮默认动作的宿主）
     if (idx < elements.size() && elements[idx]) {
         ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
         HRESULT hr = elements[idx]->GetCurrentPattern(UIA_LegacyIAccessiblePatternId,
@@ -1000,6 +1044,78 @@ void TaskbarMirror::Impl::TrayContextMenuOnThread(const std::wstring& id) {
     log::Line(L"Tray: context menu '%ls' at %d,%d -> %ls", label.c_str(), cx, cy, sent == 2 ? L"ok" : L"failed");
 }
 
+// 开始菜单打开时系统锁住前台，其它程序 SetForegroundWindow 不会生效：先通过任务栏开始按钮的
+// Toggle 状态判断，开着就 Toggle 关掉；返回是否确实关掉了开始菜单。
+bool TaskbarMirror::Impl::CloseStartMenuIfOpen() {
+    const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!tray || !EnsureUia()) return false;
+    if (!root || rootTray != tray) {
+        root.Reset();
+        rootTray = tray;
+        if (FAILED(uia->ElementFromHandle(tray, root.Put()))) {
+            root.Reset();
+            rootTray = nullptr;
+        }
+    }
+    if (!root) return false;
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(L"StartButton");
+    ComPtr<IUIAutomationCondition> cond;
+    HRESULT hr = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, v, cond.Put());
+    VariantClear(&v);
+    if (FAILED(hr) || !cond) return false;
+    ComPtr<IUIAutomationElement> btn;
+    if (FAILED(root->FindFirst(TreeScope_Descendants, cond.Get(), btn.Put())) || !btn) return false;
+    ComPtr<IUIAutomationTogglePattern> toggle;
+    hr = btn->GetCurrentPattern(UIA_TogglePatternId, reinterpret_cast<IUnknown**>(toggle.Put()));
+    if (FAILED(hr) || !toggle) return false;
+    ToggleState state = ToggleState_Off;
+    if (FAILED(toggle->get_CurrentToggleState(&state)) || state != ToggleState_On) return false;
+    if (FAILED(toggle->Toggle())) return false;
+    Sleep(120);
+    log::Line(L"Start: closed before switching window");
+    return true;
+}
+
+void TaskbarMirror::Impl::OpenStartMenuOnThread() {
+    const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray && EnsureUia()) {
+        if (!root || rootTray != tray) {
+            root.Reset();
+            rootTray = tray;
+            if (FAILED(uia->ElementFromHandle(tray, root.Put()))) {
+                root.Reset();
+                rootTray = nullptr;
+            }
+        }
+        if (root) {
+            // 任务栏隐藏（分层透明）时 XAML 树仍然可读；开始按钮是 ToggleButton，Toggle 即可开关开始菜单
+            VARIANT v;
+            VariantInit(&v);
+            v.vt = VT_BSTR;
+            v.bstrVal = SysAllocString(L"StartButton");
+            ComPtr<IUIAutomationCondition> cond;
+            HRESULT hr = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, v, cond.Put());
+            VariantClear(&v);
+            ComPtr<IUIAutomationElement> btn;
+            if (SUCCEEDED(hr) && cond &&
+                SUCCEEDED(root->FindFirst(TreeScope_Descendants, cond.Get(), btn.Put())) && btn) {
+                ComPtr<IUIAutomationTogglePattern> toggle;
+                hr = btn->GetCurrentPattern(UIA_TogglePatternId, reinterpret_cast<IUnknown**>(toggle.Put()));
+                if (SUCCEEDED(hr) && toggle && SUCCEEDED(toggle->Toggle())) {
+                    log::Line(L"Start: toggle button via UIA -> ok");
+                    return;
+                }
+            }
+        }
+    }
+    // UIA 不可用（任务栏重建中 / 经典任务栏）时退回模拟 Win 键
+    log::Line(L"Start: UIA toggle unavailable, sending Win key");
+    SendStartMenuKey();
+}
+
 LRESULT CALLBACK TaskbarMirror::Impl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Impl* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -1085,6 +1201,9 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             CloseOnThread(id);
             return 0;
         }
+        case kMsgStartMenu:
+            OpenStartMenuOnThread();
+            return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -1281,6 +1400,16 @@ void TaskbarMirror::TrayContextMenu(const std::wstring& id) {
     }
     const HWND w = impl_->threadWndAtomic.load();
     if (w) PostMessageW(w, kMsgTrayMenu, 0, 0);
+}
+
+void TaskbarMirror::OpenStartMenu() {
+    if (!impl_) return;
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w && impl_->thread.joinable()) {
+        PostMessageW(w, kMsgStartMenu, 0, 0);
+        return;
+    }
+    SendStartMenuKey();
 }
 
 }  // namespace xs

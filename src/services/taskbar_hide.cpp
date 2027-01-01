@@ -40,9 +40,12 @@ std::vector<TaskbarHide::SavedWindow> TaskbarHide::FindTaskbarWindows() const {
 
 // 实测（Windows 11 build 26300，参考机器）：
 // - 裸 SetWindowPos 移位：explorer 立即把窗口摆回原位（隐藏后移位也会被拒绝，rect 不变）；
-// - ShowWindow(SW_HIDE)：持久隐藏直到我们 SW_SHOW，恢复精确；
+// - ShowWindow(SW_HIDE)：隐藏持久，但系统任务栏的 UIA 子树会整个消失，隐藏后托盘区镜像与任务栏项镜像
+//   都没法扫描（Dock 只剩 EnumWindows 的运行窗口）；
+// - WS_EX_LAYERED + SetLayeredWindowAttributes(alpha = 0)（再加 WS_EX_TRANSPARENT 鼠标穿透）：
+//   视觉上完全隐藏且鼠标点击穿透，窗口仍算可见，UIA 树保持完整（托盘 Invoke、开始按钮 Toggle 都有效），
+//   所以 Full 用分层透明隐藏，恢复时还原原扩展样式与不透明度。
 // - ABM_SETSTATE(ABS_AUTOHIDE)：进入系统自带的自动隐藏（鼠标碰到屏幕边缘滑出）。
-// 所以 Full 做 SW_HIDE/SW_SHOW，Auto 做 ABM_SETSTATE。
 void TaskbarHide::HideNow() {
     std::vector<SavedWindow> windows = FindTaskbarWindows();
     if (windows.empty()) {
@@ -53,21 +56,37 @@ void TaskbarHide::HideNow() {
         saved_.clear();
         explorerRestarted_ = false;
     }
-    if (saved_.empty()) saved_ = windows;  // 记录原始窗口（恢复时逐一 SW_SHOW）
+    if (saved_.empty()) saved_ = windows;  // 记录原始窗口与扩展样式（恢复时逐一还原）
 
     int hidden = 0;
-    for (const SavedWindow& w : windows) {
-        if (ShowWindow(w.hwnd, SW_HIDE) != 0) ++hidden;
+    for (SavedWindow& w : saved_) {
+        if (!IsWindow(w.hwnd)) continue;
+        if (!IsWindowVisible(w.hwnd)) ShowWindow(w.hwnd, SW_SHOWNOACTIVATE);
+        if (!w.layeredHidden) {
+            w.exStyle = GetWindowLongPtrW(w.hwnd, GWL_EXSTYLE);
+            const LONG_PTR layered = w.exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            if (layered != w.exStyle) SetWindowLongPtrW(w.hwnd, GWL_EXSTYLE, layered);
+        }
+        if (SetLayeredWindowAttributes(w.hwnd, 0, 0, LWA_ALPHA)) {
+            w.layeredHidden = true;
+            ++hidden;
+        }
     }
-    log::Line(L"Taskbar: hidden (%d/%zu window(s))", hidden, windows.size());
+    log::Line(L"Taskbar: hidden (%d/%zu window(s), layered alpha 0)", hidden, saved_.size());
 }
 
 void TaskbarHide::RestoreNow() {
     if (saved_.empty() && !appliedHidden_) return;
     int shown = 0;
-    for (const SavedWindow& w : saved_) {
+    for (SavedWindow& w : saved_) {
         if (!IsWindow(w.hwnd)) continue;
-        if (ShowWindow(w.hwnd, SW_SHOW)) ++shown;
+        if (!IsWindowVisible(w.hwnd)) ShowWindow(w.hwnd, SW_SHOW);
+        if (w.layeredHidden) {
+            SetLayeredWindowAttributes(w.hwnd, 0, 255, LWA_ALPHA);
+            SetWindowLongPtrW(w.hwnd, GWL_EXSTYLE, w.exStyle);
+            w.layeredHidden = false;
+        }
+        ++shown;
     }
     saved_.clear();
     log::Line(L"Taskbar: restored (%d window(s) shown again)", shown);
@@ -127,14 +146,25 @@ void TaskbarHide::Reapply() {
 }
 
 void TaskbarHide::RecoverIfNeeded() {
-    // 只做位置/可见性恢复（上次进程崩溃可能把任务栏留在屏幕外或隐藏状态）；
+    // 只做可见性/透明度/位置恢复（上次进程崩溃可能把任务栏留在隐藏、全透明或屏幕外状态）；
     // 随后的 SetHidden(want) 会按设置重新统一管理。
     int fixed = 0;
     for (const SavedWindow& w : FindTaskbarWindows()) {
         if (!IsWindowVisible(w.hwnd)) {
             ShowWindow(w.hwnd, SW_SHOW);
             ++fixed;
-            continue;
+            // 旧版用 SW_HIDE：继续往下检查透明确认没有叠加的分层隐藏
+        }
+        const LONG_PTR ex = GetWindowLongPtrW(w.hwnd, GWL_EXSTYLE);
+        if (ex & WS_EX_LAYERED) {
+            BYTE alpha = 255;
+            DWORD flags = 0;
+            if (GetLayeredWindowAttributes(w.hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) {
+                SetLayeredWindowAttributes(w.hwnd, 0, 255, LWA_ALPHA);
+                SetWindowLongPtrW(w.hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+                ++fixed;
+                continue;
+            }
         }
         HMONITOR mon = MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
