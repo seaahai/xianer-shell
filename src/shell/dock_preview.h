@@ -42,7 +42,8 @@ private:
         std::wstring title;
         HICON icon = nullptr;  // 窗口小图标（底部标题行用）
         RECT cell{};   // 卡片矩形（客户区像素）
-        RECT thumb{};  // 缩略图目标矩形（客户区像素）
+        RECT thumb{};  // 缩略图槽位矩形（客户区像素）
+        RECT thumbDest{};  // 缩略图实际目标矩形（按窗口宽高比等比适配进 thumb 槽位并居中）
         HTHUMBNAIL thumbHandle = nullptr;
         bool thumbOk = false;
     };

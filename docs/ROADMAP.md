@@ -202,3 +202,11 @@
 - [x] 预览面板去掉卡片外层悬停框（`dock_preview` 不再画 `RoundRect` 底色 + 描边），只保留缩略图细边框与底部图标+标题一行；新增右键收起
 - [x] 悬停预览卡片全屏预览（peek）：`XianerShell.Peek` 覆盖窗（普通弹出窗，非 layered）铺满锚点显示器、黑底，`DwmRegisterThumbnail` 把该窗口按原始宽高比最大化居中实时显示；`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，`WM_NCHITTEST` 返回 `HTTRANSPARENT`、点击即收起；以「插入到预览面板下方」的方式显示保持卡片面板可用；悬停/点击区间用光标位置轮询判定（`UpdateHoverAtCursor`），避免覆盖窗改变 z 序导致的虚假 `WM_MOUSELEAVE`；`SetPeekHandler` → `DockWindow::SetPeekActive` 让 Dock 忽略本程序覆盖窗触发的 `ABN_FULLSCREENAPP` 广播（否则 Dock 自我隐藏并连带收起预览）；`Hide`/`ClearCards` 一律 `StopPeek`
 - [x] 本地实测（Win11 26H2，3840×2160@150%，hide_taskbar=full）：Dock 矩形 `(1345,1968)-(2494,2148)` 贴屏幕底边、截图确认；控制中心 `TrayPanel: show 2 row(s), 11 hidden icon(s)` 截图确认表情/「中」独占第一排、分隔线、隐藏图标网格；点第二格 `TrayPanel: activate '任务栏输入指示 …'` 命中；启动台点击外部 0.4 s 内 `Launchpad: hidden`（前台切回桌面 Progman）；悬停资源管理器图标出 3 卡预览，移到卡片上日志 `Preview: peek hwnd ... -> 3840x632 at 0,764` 且 Dock 不再因 `ABN_FULLSCREENAPP` 隐藏；`XianerSettingsTests` 全部通过
+
+## M27 — 启动台/控制中心去边框 + 半透明背景、预览与全屏预览按窗口真实宽高比等比（修复变形）
+
+- [x] 启动台：`RenderChrome` 去掉面板 1px 外框（`StrokeRound White(0.10)`），底色 alpha 0.985 → 0.80，透过 D2D 半透明圆角底色看到后面的壁纸/窗口（DirectComposition，透明像素直接合成）
+- [x] 控制中心（上拉框）：`TrayPanelWindow` 窗口加 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(kPanelAlpha=220, LWA_ALPHA)`，`Paint` 去掉 `FrameRect` 外框线；实测 DWM 圆角在 layered 窗口上仍然生效、面板半透明可见底下的壁纸/窗口
+- [x] 预览变形修复：最小化窗口的 `GetWindowRect` 返回 -32000 附近的图标占位矩形（宽高比完全不对，全屏预览被拉成 3840×632）；新增 `WindowBoundsRect()`：`GetWindowPlacement` 的 `showCmd` 为最小化时改用 `rcNormalPosition`，否则用 `GetWindowRect`；新增 `FitAspect()` 等比居中适配（卡片缩略图适配 184×104 槽位并加暗色留边底色 `RGB(16,18,24)`，新增 `Card::thumbDest` 作为 `rcDestination`；全屏预览 peek 用同一函数适配整个显示器）
+- [x] 说明：系统开始菜单由 explorer/StartMenuExperienceHost 自己绘制（边框、亚克力背景），按项目约束不注入 explorer，不能从外部去掉其边框/改背景；本次只改了本程序自绘的启动台与控制中心
+- [x] 本地实测：启动台截图 `m29_launchpad.png`（无边框、半透明）；控制中心 `m29_panel.png`（无边框、半透明、圆角保留）；最小化 Edge 悬停卡片 → `Preview: peek hwnd ... -> 1499x2160 at 1170,0`（按还原尺寸等比、不再拉扁）；`XianerSettingsTests` 全部通过

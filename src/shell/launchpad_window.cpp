@@ -768,9 +768,9 @@ void LaunchpadWindow::RenderChrome() {
     dc->SetDpi(96.0f * s, 96.0f * s);
 
     chromeHots_.clear();
+    // 面板背景半透明、不画外框线（圆角由 D2D 圆角填充 + DirectComposition 透出底下的壁纸/窗口）
     FillRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 18.0f,
-              Rgba(0.055f, 0.063f, 0.086f, 0.985f));
-    StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, kWidth - 0.5f, kHeight - 0.5f), 18.0f, White(0.10f), 1.0f);
+              Rgba(0.055f, 0.063f, 0.086f, 0.80f));
 
     const D2D1_COLOR_F text = Rgba(0.92f, 0.94f, 0.98f, 1.0f);
     const D2D1_COLOR_F muted = Rgba(0.60f, 0.65f, 0.75f, 1.0f);

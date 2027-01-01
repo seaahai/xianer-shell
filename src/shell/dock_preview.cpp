@@ -37,6 +37,37 @@ constexpr UINT kPollMs = 80;
 constexpr DWORD kDwmCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr int kDwmCornerRound = 2;          // DWMWCP_ROUND
 
+// 窗口的正常位置/尺寸矩形：最小化窗口的 GetWindowRect 会返回 -32000 附近的图标占位矩形（宽高比失真），
+// 最小化时改用 GetWindowPlacement 的 rcNormalPosition 还原正常宽高比。
+RECT WindowBoundsRect(HWND hwnd) {
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (GetWindowPlacement(hwnd, &wp)) {
+        const UINT st = wp.showCmd & 0x0Fu;
+        if (st == SW_SHOWMINIMIZED || st == SW_MINIMIZE || st == SW_SHOWMINNOACTIVE) {
+            const RECT r = wp.rcNormalPosition;
+            if (r.right > r.left && r.bottom > r.top) return r;
+        }
+    }
+    RECT r{};
+    if (!GetWindowRect(hwnd, &r) || r.right <= r.left || r.bottom <= r.top) r = {0, 0, 16, 10};
+    return r;
+}
+
+// 把 src 宽高比的矩形等比缩放并居中放进 box（保持比例，多余部分留边）
+RECT FitAspect(const RECT& src, const RECT& box) {
+    const double sw = std::max(1, RectWidth(src));
+    const double sh = std::max(1, RectHeight(src));
+    const double bw = std::max(1, RectWidth(box));
+    const double bh = std::max(1, RectHeight(box));
+    const double fit = std::min(bw / sw, bh / sh);
+    const int w = std::max(1, static_cast<int>(lround(sw * fit)));
+    const int h = std::max(1, static_cast<int>(lround(sh * fit)));
+    const int x = box.left + (RectWidth(box) - w) / 2;
+    const int y = box.top + (RectHeight(box) - h) / 2;
+    return RECT{x, y, x + w, y + h};
+}
+
 std::wstring WindowTextOf(HWND hwnd) {
     const int len = GetWindowTextLengthW(hwnd);
     if (len <= 0) return {};
@@ -179,18 +210,15 @@ void DockPreviewWindow::StartPeek(HWND target) {
     if (!EnsurePeekWindow()) return;
     const MonitorInfo mon = MonitorForRect(panel_);
     const RECT& b = mon.bounds;
+    RECT wr = WindowBoundsRect(target);
     const int mw = RectWidth(b);
     const int mh = RectHeight(b);
     if (mw <= 0 || mh <= 0) return;
-    RECT wr{};
-    if (!GetWindowRect(target, &wr)) return;
-    const int ww = std::max<int>(1, RectWidth(wr));
-    const int wh = std::max<int>(1, RectHeight(wr));
-    // 按窗口原始宽高比最大化到显示器内并居中（四周留黑），即系统任务栏缩略图悬停时的全屏 peek 预览
-    const double fit = std::min(static_cast<double>(mw) / ww, static_cast<double>(mh) / wh);
-    const int dw = std::min(mw, static_cast<int>(lround(ww * fit)));
-    const int dh = std::min(mh, static_cast<int>(lround(wh * fit)));
-    const RECT dest{(mw - dw) / 2, (mh - dh) / 2, (mw - dw) / 2 + dw, (mh - dh) / 2 + dh};
+    // 按窗口原始宽高比最大化到显示器内并居中（四周留黑）：与系统任务栏缩略图的悬停全屏预览一致
+    const RECT monitorBox{0, 0, mw, mh};
+    RECT dest = FitAspect(wr, monitorBox);
+    const int dw = RectWidth(dest);
+    const int dh = RectHeight(dest);
     HTHUMBNAIL th = nullptr;
     if (FAILED(DwmRegisterThumbnail(peekHwnd_, target, &th)) || !th) {
         log::Line(L"Preview: peek register failed for %p", static_cast<void*>(target));
@@ -266,6 +294,8 @@ void DockPreviewWindow::ShowFor(const std::wstring& appName, const std::vector<H
         c.cell = RECT{cx, cy, cx + Px(kCardW), cy + Px(kCardH)};
         c.thumb = RECT{cx + Px(kThumbPad), cy + Px(kThumbPad), cx + Px(kThumbPad + kThumbW),
                        cy + Px(kThumbPad + kThumbH)};
+        // 缩略图按窗口真实宽高比等比放进槽位（不再硬拉伸成 16:9 槽位造成变形）
+        c.thumbDest = FitAspect(WindowBoundsRect(c.hwnd), c.thumb);
         cards_.push_back(std::move(c));
     }
 
@@ -288,7 +318,7 @@ void DockPreviewWindow::ShowFor(const std::wstring& appName, const std::vector<H
         if (FAILED(DwmRegisterThumbnail(hwnd_, c.hwnd, &th)) || !th) continue;
         DWM_THUMBNAIL_PROPERTIES props{};
         props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
-        props.rcDestination = c.thumb;
+        props.rcDestination = c.thumbDest;
         props.opacity = 255;
         props.fVisible = TRUE;
         props.fSourceClientAreaOnly = FALSE;
@@ -397,8 +427,9 @@ void DockPreviewWindow::Paint(HDC hdc, const RECT& rc) {
         const bool hot = static_cast<int>(i) == hovered_;
         // 不再给卡片画外框/悬停底色（“预览框外层去掉”）：只有缩略图与底部标题行；
         // 悬停缩略图时的反馈改为全屏预览（见 StartPeek）
-        if (!c.thumbOk) {
-            HBRUSH pb = CreateSolidBrush(RGB(36, 39, 50));
+        // 槽位底色：缩略图等比适配后两侧/上下的留边（以及无缩略图时的占位）
+        {
+            HBRUSH pb = CreateSolidBrush(RGB(16, 18, 24));
             RECT tr = c.thumb;
             FillRect(mem, &tr, pb);
             DeleteObject(pb);

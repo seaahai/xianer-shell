@@ -35,6 +35,8 @@ constexpr float kIconBox = 22.0f;
 
 constexpr UINT_PTR kPollTimer = 1;
 constexpr UINT kPollMs = 80;
+// 面板整体半透明（LWA_ALPHA）：背景与内容一起透出底下一点桌面，不再是实心深色块
+constexpr BYTE kPanelAlpha = 220;
 // Win11 圆角窗口属性（部分 SDK 头里缺这个枚举，直接用数值）
 constexpr DWORD kDwmCornerPreference = 33;  // DWMWA_WINDOW_CORNER_PREFERENCE
 constexpr int kDwmCornerRound = 2;          // DWMWCP_ROUND
@@ -154,12 +156,14 @@ bool TrayPanelWindow::EnsureWindow() {
         log::Line(L"TrayPanel: RegisterClassEx failed: %lu", GetLastError());
         return false;
     }
-    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"Xianer Control Center", WS_POPUP, 0, 0, 1, 1,
-                            nullptr, nullptr, hinst_, this);
+    // WS_EX_LAYERED + LWA_ALPHA：半透明背景（不用 UpdateLayeredWindow，DWM 圆角仍生效）
+    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kClass, L"Xianer Control Center",
+                            WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hinst_, this);
     if (!hwnd_) {
         log::Line(L"TrayPanel: CreateWindowEx failed: %lu", GetLastError());
         return false;
     }
+    SetLayeredWindowAttributes(hwnd_, 0, kPanelAlpha, LWA_ALPHA);
     const int round = kDwmCornerRound;
     DwmSetWindowAttribute(hwnd_, kDwmCornerPreference, &round, sizeof(round));
     return true;
@@ -617,11 +621,9 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
     HGDIOBJ oldBmp = SelectObject(mem, bmp);
 
     HBRUSH bg = CreateSolidBrush(kColBg);
+    // 不加外框线：面板四周留干净边缘（半透明底色 + DWM 圆角即可）
     FillRect(mem, &rc, bg);
     DeleteObject(bg);
-    HBRUSH border = CreateSolidBrush(kColBorder);
-    FrameRect(mem, &rc, border);
-    DeleteObject(border);
     SetBkMode(mem, TRANSPARENT);
 
     const int hk = hoveredKind_;
