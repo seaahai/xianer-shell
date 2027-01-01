@@ -130,4 +130,36 @@ std::vector<AppEntry> ScanStartMenuApps(std::size_t limit) {
     return ScanShortcutDirs(dirs, limit);
 }
 
+std::vector<AppEntry> ScanDesktopApps(std::size_t limit) {
+    std::vector<AppEntry> out;
+    std::vector<std::wstring> seen;
+    if (limit == 0) return out;
+    for (const auto& dir : paths::DesktopDirs()) {
+        WIN32_FIND_DATAW fd{};
+        const std::wstring pattern = dir + L"\\*";
+        HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            const std::wstring file = fd.cFileName;
+            const std::wstring lower = LowerAscii(file);
+            if (lower.size() < 5) continue;
+            const std::wstring ext = lower.substr(lower.size() - 4);
+            if (ext != L".lnk" && ext != L".url") continue;
+            std::wstring name = CleanShortcutName(file);
+            if (name.empty() || IsUnwantedShortcut(name)) continue;
+            const std::wstring key = LowerAscii(name);
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(key);
+            out.push_back(AppEntry{std::move(name), dir + L"\\" + file});
+        } while (FindNextFileW(h, &fd) && out.size() < limit);
+        FindClose(h);
+    }
+    std::sort(out.begin(), out.end(), [](const AppEntry& a, const AppEntry& b) {
+        return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+    if (out.size() > limit) out.resize(limit);
+    return out;
+}
+
 }  // namespace xs

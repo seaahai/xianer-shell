@@ -265,9 +265,7 @@ void DockPreviewWindow::Paint(HDC hdc, const RECT& rc) {
     HBRUSH bg = CreateSolidBrush(RGB(22, 24, 31));
     FillRect(mem, &rc, bg);
     DeleteObject(bg);
-    HBRUSH border = CreateSolidBrush(RGB(62, 66, 80));
-    FrameRect(mem, &rc, border);
-    DeleteObject(border);
+    // 不加外层描边：圆角由 DWM 提供，面板边缘保持干净
 
     SetBkMode(mem, TRANSPARENT);
 

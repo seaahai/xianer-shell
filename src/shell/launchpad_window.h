@@ -42,7 +42,7 @@ inline void LaunchpadSlideOffsets(float eased, int dir, float pageWidth, float* 
 }
 
 // 启动台：居中弹出的全屏级应用网格（1240×800 逻辑像素），DirectComposition 绘制。
-// - 应用列表来自开始菜单快捷方式（services/app_index），按名称排序、同名去重
+// - 应用列表只来自桌面快捷方式（用户桌面 + 公共桌面的顶层 .lnk/.url，services/app_index），按名称排序、同名去重
 // - 7×4 网格分页；直接打字搜索（不区分大小写的子串匹配），左右键/滚轮/圆点翻页，回车启动第一个结果
 // - 渲染拆成「外框表面」（背景/标题/搜索框/圆点/页脚，悬停外框控件才重画）+ 两块整窗大小的
 //   「页面表面」（只画磁贴）。翻页时旧页与新页各自渲染一次，随后只用 SetOffset + Commit 做
@@ -62,7 +62,7 @@ public:
     LaunchpadWindow(const LaunchpadWindow&) = delete;
     LaunchpadWindow& operator=(const LaunchpadWindow&) = delete;
 
-    void Show();
+    void Show(const RECT* anchor = nullptr);
     void Hide();
     void Toggle();
     bool visible() const noexcept { return visible_; }
@@ -98,6 +98,7 @@ private:
     void ReleaseRenderer();
     void UpdateScaleFor(const MonitorInfo& m);
     RECT WorkArea() const;
+    RECT PlacementRect(const RECT& work) const;
     void PlaceWindow();
     void ApplyDpiChange(UINT newDpi, const RECT* suggested);
     void HandleDisplayChange();
@@ -139,6 +140,8 @@ private:
     HMONITOR monitor_ = nullptr;  // 当前所在显示器
     UINT dpi_ = 96;               // 该显示器的有效 DPI
     float scale_ = 1.0f;          // 实际界面缩放（按工作区适配后的值）
+    RECT anchor_{};               // 上拉锚点（Dock 条带矩形；空 = 贴工作区底边）
+    bool hasAnchor_ = false;
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;        // 外框：背景、标题、搜索框、关闭按钮、分页圆点、页脚
     Surface pages_[2];       // 页面磁贴：静止时 curSlot_ 在 (0,0)，另一块停在右侧屏外

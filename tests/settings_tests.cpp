@@ -732,6 +732,28 @@ void TestAppIndex() {
     CHECK(xs::ScanShortcutDirs({root + L"\\missing"}, 10).empty());
     CHECK(xs::ScanShortcutDirs({}, 10).empty());
 
+    // 桌面快捷方式：只扫顶层（不递归）、含 .url、过滤不需要的
+    {
+        const std::wstring desk = root + L"\\Desk";
+        mkdir(desk);
+        mkfile(desk + L"\\Chrome.lnk");
+        mkfile(desk + L"\\Site.url");
+        mkfile(desk + L"\\卸载.lnk");
+        mkfile(desk + L"\\skip.txt");
+        SetEnvironmentVariableW(L"XIANER_DESKTOP_DIR", desk.c_str());
+        const std::vector<xs::AppEntry> deskApps = xs::ScanDesktopApps(240);
+        SetEnvironmentVariableW(L"XIANER_DESKTOP_DIR", nullptr);
+        CHECK(deskApps.size() == 2);
+        if (deskApps.size() == 2) {
+            CHECK(deskApps[0].name == L"Chrome" && deskApps[1].name == L"Site");
+        }
+        DeleteFileW((desk + L"\\Chrome.lnk").c_str());
+        DeleteFileW((desk + L"\\Site.url").c_str());
+        DeleteFileW((desk + L"\\卸载.lnk").c_str());
+        DeleteFileW((desk + L"\\skip.txt").c_str());
+        RemoveDirectoryW(desk.c_str());
+    }
+
     // 清理
     DeleteFileW((root + L"\\B.lnk").c_str());
     DeleteFileW((root + L"\\A.lnk").c_str());

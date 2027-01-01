@@ -384,7 +384,10 @@ void App::InitPanel() {
 }
 
 void App::ShowLaunchpad() {
-    if (launchpad_) launchpad_->Show();
+    if (!launchpad_) return;
+    RECT bar{};
+    const bool hasBar = dock_ && dock_->visible() && dock_->barScreenRect(&bar);
+    launchpad_->Show(hasBar ? &bar : nullptr);
 }
 
 void App::ToggleLaunchpad() {
@@ -392,7 +395,7 @@ void App::ToggleLaunchpad() {
     if (launchpad_->visible()) {
         launchpad_->Hide();
     } else {
-        launchpad_->Show();
+        ShowLaunchpad();
     }
 }
 

@@ -180,3 +180,11 @@
 - [x] 控制中心底部不再显示任何文字：「隐藏的图标」标题删除，隐藏的托盘图标与剩余托盘按钮（表情、输入法…）合并进同一组 6 列纯图标网格（每格 40 逻辑 px、悬停高亮、右键仍弹真实托盘菜单）；托盘按钮改为在格内居中绘制 24px 应用图标或 21px 字号字形，无名字文本，面板高度随之缩小
 - [x] 预览面板去掉顶部应用名/窗口数标题栏：每张卡片底部只保留一行「窗口小图标（`WM_GETICON` → 窗口类 → 进程 exe 图标，16 逻辑 px）+ 省略号窗口标题」，`kHeaderH` 移除、面板相应变矮
 - [x] 本地实测：Dock 九宫格/四宫格与文件夹等图标等高；控制中心 `TrayPanel: show 2 row(s), 10 hidden icon(s) at 2160,1479 480x456`，截图确认两排纯图标（6 + 6：10 个隐藏图标 + 表情/输入法），点输入法格 `TrayPanel: activate '任务栏输入指示 中文模式'` 成功；预览 `Preview: show '文件资源管理器' 3 window(s) at 1131,1680 960x255`，截图确认每卡底部仅图标+标题；`XianerSettingsTests` 全部通过
+
+## M24 — 预览无外边框、移除多余竖线、启动台上拉定位且只列桌面图标
+
+- [x] 预览面板 `shell/dock_preview`：去掉整个面板的 1px 外框（`FrameRect`），只保留深色底与 DWM 圆角
+- [x] 去掉 Dock 右端「显示桌面」窄条（之前被缩放成 chevron 下方一条突兀短竖线）；`DockWindow::RebuildModel` 不再生成 `peek` 项，其余 `showDesktop` 代码路径保留但不再使用
+- [x] 启动台改为「上拉」定位：`LaunchpadWindow::PlaceWindow/PlacementRect` 以 Dock 条带矩形为上拉锚点（`DockWindow::barScreenRect()` 给出不含顶部悬停余量的条带屏幕矩形），底边在 Dock 上沿上方 10 逻辑 px、水平居中、夹在工作区内；DPI/显示变化时同样按锚点重排；无 Dock 锚点时贴工作区底边居中
+- [x] 启动台只显示桌面图标：`services/app_index` 新增 `ScanDesktopApps`（`paths::DesktopDirs()` = 用户桌面 + 公共桌面，不递归子目录，`.lnk`/`.url`，沿用不想显示过滤与同名去重；`XIANER_DESKTOP_DIR` 可覆盖用于测试），`LaunchpadWindow::EnsureApps` 改用它（2 秒缓存，每次打开都会刷新，并清理开始菜单遗留的旧图标缓存）；空状态文案改为「桌面上没有找到应用快捷方式」
+- [x] `settings_tests` 新增 `ScanDesktopApps` 用例（只扫顶层、含 `.url`、过滤卸载类、环境变量覆盖）并通过；本地实测：`Launchpad: scanned 32 desktop shortcut(s)`，截图确认网格为桌面图标（Chrome/ChatGPT/LANDrop/Edge/NVIDIA/Photoshop 等），窗口矩形 `(990,735)-(2850,1935)` 贴在 Dock 条带上沿（1896+54-15=1935）；预览截图确认无外框、底部仅图标+标题；Dock 截图确认不再有短竖线

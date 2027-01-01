@@ -58,4 +58,31 @@ std::vector<std::wstring> StartMenuProgramsDirs() {
     return dirs;
 }
 
+std::vector<std::wstring> DesktopDirs() {
+    std::vector<std::wstring> dirs;
+    // 环境变量 XIANER_DESKTOP_DIR（分号分隔）可覆盖扫描目录（自动化测试用）
+    wchar_t buf[4096]{};
+    const DWORD n = GetEnvironmentVariableW(L"XIANER_DESKTOP_DIR", buf, 4096);
+    if (n > 0 && n < 4096) {
+        const std::wstring raw(buf, n);
+        size_t start = 0;
+        while (start <= raw.size()) {
+            const size_t semi = raw.find(L';', start);
+            const std::wstring part = raw.substr(start, semi == std::wstring::npos ? std::wstring::npos : semi - start);
+            if (!part.empty()) dirs.push_back(part);
+            if (semi == std::wstring::npos) break;
+            start = semi + 1;
+        }
+        return dirs;
+    }
+    for (const KNOWNFOLDERID* id : {&FOLDERID_Desktop, &FOLDERID_PublicDesktop}) {
+        const std::wstring dir = KnownFolder(*id);
+        if (dir.empty()) continue;
+        const DWORD attr = GetFileAttributesW(dir.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        dirs.push_back(dir);
+    }
+    return dirs;
+}
+
 }  // namespace xs::paths

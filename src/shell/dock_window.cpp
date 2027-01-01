@@ -329,22 +329,15 @@ void DockWindow::RebuildModel() {
     startMenu.separatorBefore = false;
     startMenu.w = kTile;
 
-    // 「显示桌面」窄条（替代任务栏右下角 peek）：固定放最右
-    Item peek;
-    peek.name = L"显示桌面";
-    peek.showDesktop = true;
-    peek.separatorBefore = false;
-    peek.w = kShowDesktopW;
-
-    items_.reserve(pinned.size() + running.size() + (hasTrayToggle ? 1 : 0) + 3);
+    // 「显示桌面」窄条已移除（之前渲染成图标下方一条突兀的竖线）；显示桌面仍可用 Win+D
+    items_.reserve(pinned.size() + running.size() + (hasTrayToggle ? 1 : 0) + 2);
     items_.push_back(std::move(start));
     items_.push_back(std::move(startMenu));
     for (auto& it : pinned) items_.push_back(std::move(it));
     for (auto& it : running) items_.push_back(std::move(it));
     if (hasTrayToggle) items_.push_back(std::move(trayToggle));
-    items_.push_back(std::move(peek));
 
-    // 依次排位：开始 + 固定区 +（分隔线 + 镜像区）+ 托盘区 + 显示桌面
+    // 依次排位：开始 + 固定区 +（分隔线 + 镜像区）+ 托盘区
     float cursor = kPadX;
     for (auto& it : items_) {
         if (it.separatorBefore) cursor += kSepWidth;
@@ -1147,6 +1140,17 @@ void DockWindow::SetStartHandler(std::function<void()> handler) { startHandler_ 
 void DockWindow::SetStartMenuHandler(std::function<void()> handler) { startMenuHandler_ = std::move(handler); }
 
 void DockWindow::SetShowDesktopHandler(std::function<void()> handler) { showDesktopHandler_ = std::move(handler); }
+
+bool DockWindow::barScreenRect(RECT* out) const {
+    if (!out || !hwnd_) return false;
+    RECT wr{};
+    if (!GetWindowRect(hwnd_, &wr)) return false;
+    const float s = DpiScale();
+    RECT r = wr;
+    r.top = wr.top + static_cast<int>(std::lround((LogicalHeight() - kBarHeight) * s));
+    *out = r;
+    return true;
+}
 
 void DockWindow::SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler) {
     trayContextMenu_ = std::move(handler);

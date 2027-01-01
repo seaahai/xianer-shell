@@ -117,6 +117,8 @@ public:
     // 当前显示项数（含镜像项与托盘项），诊断/测试用。
     size_t itemCount() const noexcept { return items_.size(); }
     size_t trayItemCount() const noexcept { return trayItems_.size(); }
+    // Dock 可见条带（不含顶部悬停放大余量）在屏幕上的矩形；启动台用它上拉定位在 Dock 上方。
+    bool barScreenRect(RECT* out) const;
 
 private:
     struct Item {

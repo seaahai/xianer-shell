@@ -31,7 +31,7 @@ constexpr float kIconArt = 64.0f;
 constexpr float kTileHoverH = 132.0f;
 constexpr UINT kMsgIconReady = WM_APP + 400;
 constexpr UINT_PTR kTimerAnim = 1;
-constexpr ULONGLONG kAppsCacheMs = 30000;
+constexpr ULONGLONG kAppsCacheMs = 2000;
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
 D2D1_COLOR_F White(float a) { return D2D1::ColorF(1.0f, 1.0f, 1.0f, a); }
@@ -165,13 +165,24 @@ void LaunchpadWindow::ReleaseRenderer() {
     hots_.clear();
 }
 
+RECT LaunchpadWindow::PlacementRect(const RECT& work) const {
+    const int w = static_cast<int>(std::lround(kWidth * scale_));
+    const int h = static_cast<int>(std::lround(kHeight * scale_));
+    const int margin = static_cast<int>(std::lround(8.0f * scale_));
+    const int gap = static_cast<int>(std::lround(10.0f * scale_));
+    int x = work.left + (RectWidth(work) - w) / 2;  // 水平居中（Dock 同样居中）
+    // 上拉位置：底边贴近 Dock 条带上沿（没有 Dock 锚点时贴工作区底边），不再屏幕居中
+    int y = (hasAnchor_ ? anchor_.top : work.bottom) - gap - h;
+    if (x < work.left + margin) x = work.left + margin;
+    if (x + w > work.right - margin) x = work.right - margin - w;
+    if (y < work.top + margin) y = work.top + margin;
+    return RECT{x, y, x + w, y + h};
+}
+
 void LaunchpadWindow::PlaceWindow() {
     if (!hwnd_) return;
-    const float s = DpiScale();
-    const int w = static_cast<int>(std::lround(kWidth * s));
-    const int h = static_cast<int>(std::lround(kHeight * s));
-    const RECT rc = CenterRectIn(WorkArea(), w, h);
-    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
+    const RECT rc = PlacementRect(WorkArea());
+    SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, RectWidth(rc), RectHeight(rc), SWP_NOACTIVATE);
 }
 
 void LaunchpadWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
@@ -183,9 +194,9 @@ void LaunchpadWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
     if (!dpi_) dpi_ = 96;
     const RECT work = WorkArea();
     scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
-    const int w = static_cast<int>(std::lround(kWidth * scale_));
-    const int h = static_cast<int>(std::lround(kHeight * scale_));
-    const RECT rc = CenterRectIn(work, w, h);
+    const RECT rc = PlacementRect(work);
+    const int w = RectWidth(rc);
+    const int h = RectHeight(rc);
     SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
     if (renderer_) {
         // 图标位图与渲染器仍有效，只需按新尺寸重建三块表面并重画当前页
@@ -205,9 +216,9 @@ void LaunchpadWindow::HandleDisplayChange() {
     dpi_ = target.dpiX ? target.dpiX : 96;
     const RECT work = WorkArea();
     scale_ = UiFitScale(dpi_, RectWidth(work), RectHeight(work), kWidth, kHeight);
-    const int w = static_cast<int>(std::lround(kWidth * scale_));
-    const int h = static_cast<int>(std::lround(kHeight * scale_));
-    const RECT rc = CenterRectIn(work, w, h);
+    const RECT rc = PlacementRect(work);
+    const int w = RectWidth(rc);
+    const int h = RectHeight(rc);
     SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, rc.top, w, h, SWP_NOACTIVATE);
     if (renderer_) {
         if (!RecreateSurface()) return;
@@ -224,9 +235,9 @@ void LaunchpadWindow::HandleDisplayChange() {
 void LaunchpadWindow::EnsureApps() {
     const ULONGLONG now = NowTick();
     if (!apps_.empty() && appsScannedAt_ != 0 && now - appsScannedAt_ < kAppsCacheMs) return;
-    apps_ = ScanStartMenuApps();
+    apps_ = ScanDesktopApps();
     appsScannedAt_ = now;
-    log::Line(L"Launchpad: scanned %zu start menu apps", apps_.size());
+    log::Line(L"Launchpad: scanned %zu desktop shortcut(s)", apps_.size());
 }
 
 void LaunchpadWindow::ApplyFilter() {
@@ -577,12 +588,14 @@ void LaunchpadWindow::OnIconReady() {
 // 显示 / 隐藏
 // ---------------------------------------------------------------------------
 
-void LaunchpadWindow::Show() {
+void LaunchpadWindow::Show(const RECT* anchor) {
     if (!EnsureWindow()) return;
-    // 在鼠标所在显示器上居中打开；缩放取该显示器 DPI 与工作区可容纳值的较小者
+    // 在鼠标所在显示器（有 Dock 锚点时取 Dock 所在显示器）上以「上拉」方式打开：底边贴近 Dock 上沿
+    hasAnchor_ = anchor && anchor->right > anchor->left && anchor->bottom > anchor->top;
+    if (hasAnchor_) anchor_ = *anchor;
     POINT cursor{};
     if (!GetCursorPos(&cursor)) cursor = POINT{0, 0};
-    const MonitorInfo active = MonitorForPoint(cursor);
+    const MonitorInfo active = hasAnchor_ ? MonitorForRect(anchor_) : MonitorForPoint(cursor);
     const HMONITOR oldMonitor = monitor_;
     const float oldScale = scale_;
     UpdateScaleFor(active);
@@ -751,7 +764,7 @@ void LaunchpadWindow::RenderChrome() {
 
     // 空状态提示（磁贴区域由页面表面负责，这里只画文字）
     if (apps_.empty()) {
-        Label(dc, L"没有在开始菜单里找到应用快捷方式", D2D1::RectF(0.0f, 320.0f, kWidth, 380.0f), 16.0f, 500, muted,
+        Label(dc, L"桌面上没有找到应用快捷方式", D2D1::RectF(0.0f, 320.0f, kWidth, 380.0f), 16.0f, 500, muted,
               DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (order_.empty()) {
         Label(dc, L"没有匹配“" + query_ + L"”的应用", D2D1::RectF(0.0f, 320.0f, kWidth, 380.0f), 16.0f, 500, muted,

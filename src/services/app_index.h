@@ -7,7 +7,7 @@
 
 namespace xs {
 
-// 启动台里的一个应用（来自开始菜单里的 .lnk 快捷方式）。
+// 启动台里的一个应用（来自桌面快捷方式）。
 struct AppEntry {
     std::wstring name;  // 显示名（快捷方式文件名去掉 .lnk）
     std::wstring path;  // .lnk 全路径，交给 ShellExecuteW 打开
@@ -22,5 +22,8 @@ bool IsUnwantedShortcut(const std::wstring& name);
 std::vector<AppEntry> ScanShortcutDirs(const std::vector<std::wstring>& dirs, std::size_t limit = 240);
 // 开始菜单应用列表；环境变量 XIANER_START_MENU_DIR（分号分隔）可覆盖扫描目录（自动化测试用）。
 std::vector<AppEntry> ScanStartMenuApps(std::size_t limit = 240);
+
+// 桌面快捷方式列表（只扫桌面顶层目录的 .lnk/.url，不递归子目录）；启动台只显示桌面图标。
+std::vector<AppEntry> ScanDesktopApps(std::size_t limit = 240);
 
 }  // namespace xs
