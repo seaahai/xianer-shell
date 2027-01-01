@@ -33,7 +33,7 @@ struct PanelActions {
     std::function<void(bool hide)> setHideTaskbar;
     std::function<void(bool on)> setTaskbarTransparent;   // 任务栏透明化
     std::function<void(bool autoHide)> setTaskbarHideMode;  // 隐藏任务栏方式：true 自动隐藏 / false 完全隐藏
-    std::function<void(int mode)> setDesktopIcons;        // 桌面图标：0 显示 / 1 双击隐藏 / 2 完全隐藏
+    std::function<void(int mode)> setDesktopIcons;        // 桌面图标：0 显示（关闭） / 1 双击隐藏 / 2 完全隐藏
     std::function<void(bool visible)> setDockTrayVisible;
     std::function<void(bool visible)> setIslandVisible;
     std::function<void(const SurfaceSettings& style)> setDockSurface;
@@ -108,11 +108,11 @@ private:
         ActToggleHideTaskbar,
         ActToggleTaskbarTransparent,
         ActSetTaskbarHideMode,  // param 0 = 自动隐藏 / 1 = 完全隐藏
-        ActSetDesktopIcons,     // param 0 = 显示 / 1 = 双击隐藏 / 2 = 完全隐藏
-        ActToggleDesktopIcons,  // 桌面图标卡片右侧内联开关：隐藏图标（完全隐藏 <-> 显示）
+        ActSetDesktopIcons,     // param 1 = 双击隐藏 / 2 = 完全隐藏（开关关闭即显示，不再单独提供「显示」档）
+        ActToggleDesktopIcons,  // 桌面图标卡片右侧内联开关：隐藏图标（显示 <-> 隐藏）
         ActToggleDockTray,
         ActToggleIsland,
-        ActSetSurfaceOpacity,  // param = item*10 + 档位（0 不透明 / 1 半透明 / 2 完全透明）
+        ActOpacitySlider,      // param = item（0 Dock / 1 灵动岛）：拖动/点击透明度滑杆 0..100
         ActSurfaceStep,        // param = item*100 + axis*10 + 方向（0 = −step / 1 = +step）
         ActSurfaceReset,       // param = item：位置归零
         ActToggleAutoStart,
@@ -233,6 +233,8 @@ private:
     // 返回命中 hot 在 hots_ 中的下标；未命中返回 -1
     int HitTest(float lx, float ly, Hot& out) const;
     void Execute(int action, int param);
+    // 透明度滑杆：按鼠标逻辑 x 换算 0..100 并实时应用（拖动过程持续调用）
+    void ApplyOpacitySlider(int item, float lx);
 
     // 在线壁纸库
     void LoadPage(int page);
@@ -307,6 +309,10 @@ private:
     std::vector<Hot> hots_;
     int hovered_ = -1;
     bool trackingMouse_ = false;
+    // 透明度滑杆拖动：正在拖的项（-1 未拖）与上次渲染记录的轨道逻辑矩形
+    int sliderDragItem_ = -1;
+    D2D1_RECT_F sliderTrack_[2]{};
+    bool sliderTrackValid_[2] = {false, false};
     bool userSized_ = false;      // 用户手动调整过尺寸/最大化：重开面板不再重置为默认尺寸
     int lastClientW_ = 0;
     int lastClientH_ = 0;

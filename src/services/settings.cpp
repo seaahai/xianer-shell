@@ -123,29 +123,15 @@ std::wstring SettingsStore::DefaultPath() {
     return dir + L"\\" + kFileName;
 }
 
-int SurfaceOpacityCount() { return 3; }
-
-std::wstring SurfaceOpacityName(int index) {
-    switch (index) {
-        case 1:
-            return L"semi";
-        case 2:
-            return L"clear";
-        default:
-            return L"opaque";
-    }
+float SurfaceOpacityFactor(int percent) {
+    return static_cast<float>(std::clamp(percent, 0, 100)) / 100.0f;
 }
 
-int SurfaceOpacityIndex(const std::wstring& opacity) {
-    if (opacity == L"semi") return 1;
-    if (opacity == L"clear") return 2;
-    return 0;
-}
-
-float SurfaceOpacityFactor(const std::wstring& opacity) {
-    if (opacity == L"clear") return 0.0f;
-    if (opacity == L"semi") return 0.5f;
-    return 1.0f;
+// 旧版设置的档位字符串换算：opaque = 100 / semi = 50 / clear = 0
+static int SurfaceOpacityPercentFromName(const std::wstring& name) {
+    if (name == L"clear") return 0;
+    if (name == L"semi") return 50;
+    return 100;
 }
 
 std::string SettingsStore::ToJson(const Settings& s) {
@@ -157,7 +143,7 @@ std::string SettingsStore::ToJson(const Settings& s) {
     dock["tray"] = JsonValue(s.dockTray);
     dock["hide_taskbar"] = JsonValue(s.dockHideTaskbar);
     dock["monitor"] = JsonValue(Utf8FromWide(s.dockMonitor));
-    dock["opacity"] = JsonValue(Utf8FromWide(s.dockSurface.opacity));
+    dock["opacity"] = JsonValue(static_cast<double>(s.dockSurface.opacity));
     dock["offset_x"] = JsonValue(static_cast<double>(s.dockSurface.offsetX));
     dock["offset_y"] = JsonValue(static_cast<double>(s.dockSurface.offsetY));
     JsonValue items = JsonValue::MakeArray();
@@ -186,7 +172,7 @@ std::string SettingsStore::ToJson(const Settings& s) {
     JsonValue island = JsonValue::MakeObject();
     island["visible"] = JsonValue(s.islandVisible);
     island["monitor"] = JsonValue(Utf8FromWide(s.islandMonitor));
-    island["opacity"] = JsonValue(Utf8FromWide(s.islandSurface.opacity));
+    island["opacity"] = JsonValue(static_cast<double>(s.islandSurface.opacity));
     island["offset_x"] = JsonValue(static_cast<double>(s.islandSurface.offsetX));
     island["offset_y"] = JsonValue(static_cast<double>(s.islandSurface.offsetY));
     root["island"] = std::move(island);
@@ -222,9 +208,14 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
 
     // Dock / 灵动岛共用的外观字段：opacity + offset_x/offset_y（超出范围的值直接丢弃）
     auto readSurface = [](const JsonValue& obj, SurfaceSettings& out) {
-        if (const JsonValue* v = obj.Find("opacity"); v && v->is_string()) {
-            const std::wstring w = WideFromUtf8(v->as_string());
-            if (w == L"opaque" || w == L"semi" || w == L"clear") out.opacity = w;
+        if (const JsonValue* v = obj.Find("opacity")) {
+            if (v->is_number()) {
+                const double d = v->as_number();
+                if (d >= 0.0 && d <= 100.0) out.opacity = static_cast<int>(d + 0.5);
+            } else if (v->is_string()) {
+                const std::wstring w = WideFromUtf8(v->as_string());
+                if (w == L"opaque" || w == L"semi" || w == L"clear") out.opacity = SurfaceOpacityPercentFromName(w);
+            }
         }
         if (const JsonValue* v = obj.Find("offset_x"); v && v->is_number()) {
             const double d = v->as_number();

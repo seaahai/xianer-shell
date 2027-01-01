@@ -194,7 +194,7 @@ void IslandWindow::SetSurfaceStyle(const SurfaceSettings& style) {
     if (!hwnd_ || !renderer_) return;
     ApplyGeometry();
     if (visible_) Render();
-    log::Line(L"Island: surface '%ls' offset %d,%d", style_.opacity.c_str(), style_.offsetX, style_.offsetY);
+    log::Line(L"Island: surface opacity %d offset %d,%d", style_.opacity, style_.offsetX, style_.offsetY);
 }
 
 void IslandWindow::ApplyGeometry() {

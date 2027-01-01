@@ -514,6 +514,8 @@ void PanelWindow::Hide() {
     visible_ = false;
     hovered_ = -1;
     trackingMouse_ = false;
+    sliderDragItem_ = -1;
+    if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
     pageLoading_ = false;
     downloadingIndex_ = -1;
     downloadingId_ = 0;
@@ -615,6 +617,7 @@ void PanelWindow::Render() {
     dc->SetDpi(96.0f * s, 96.0f * s);
 
     hots_.clear();
+    sliderTrackValid_[0] = sliderTrackValid_[1] = false;
     FillRound(dc, D2D1::RectF(0.5f, 0.5f, uiW_ - 0.5f, uiH_ - 0.5f), kRadiusLg, ColBg());
     StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, uiW_ - 0.5f, uiH_ - 0.5f), kRadiusLg, White(0.08f), 1.0f);
 
@@ -1480,7 +1483,7 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
         } else if (i == 2) {
             addInlineToggle(card.right - 14.0f, 64.0f, L"隐藏任务栏", model_->dockHideTaskbar, ActToggleHideTaskbar);
         } else if (i == 3) {
-            addInlineToggle(card.right - 14.0f, 54.0f, L"隐藏图标", model_->desktopIcons == L"hidden",
+            addInlineToggle(card.right - 14.0f, 54.0f, L"隐藏图标", model_->desktopIcons != L"show",
                             ActToggleDesktopIcons);
         }
         for (int k = 0; k < rowToggleCount; ++k) {
@@ -1528,23 +1531,37 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
     Label(dc, kTitles[tab], D2D1::RectF(L2 + 4.0f, 156.0f, R2, 156.0f + 18.0f), 12.0f, 600, ColMuted(),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 
-    // 每个桌面元素（Dock / 灵动岛）的外观设置：透明度三档 + 位置调整（横/纵，步进 8 逻辑 px，点数值归零）
-    const wchar_t* const kOpacityLabels[3] = {L"不透明", L"半透明", L"完全透明"};
+    // 每个桌面元素（Dock / 灵动岛）的外观设置：透明度滑杆 0..100 + 位置调整（横/纵，步进 8 逻辑 px，点数值归零）
     auto renderOpacityRow = [&](float rowX, float rowY, float rowW, int item, const SurfaceSettings& st) {
         Label(dc, L"透明度", D2D1::RectF(rowX + 16.0f, rowY, rowX + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
               DWRITE_TEXT_ALIGNMENT_LEADING);
-        const int cur = SurfaceOpacityIndex(st.opacity);
-        const float bx = rowX + 86.0f;
-        const float bw = (rowX + rowW - 8.0f - bx - 2.0f * 4.0f) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
-            const D2D1_RECT_F chip =
-                D2D1::RectF(bx + i * (bw + 4.0f), rowY + 1.0f, bx + i * (bw + 4.0f) + bw, rowY + 29.0f);
-            const int h = AddHot(chip, ActSetSurfaceOpacity, item * 10 + i, true);
-            const bool sel = i == cur;
-            FillRound(dc, chip, 14.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.05f)));
-            Label(dc, kOpacityLabels[i], chip, 11.5f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
-                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        const int pct = std::clamp(st.opacity, 0, 100);
+        const float valueW = 48.0f;
+        const float trackL = rowX + 86.0f;
+        const float trackR = std::max(trackL + 80.0f, rowX + rowW - 8.0f - valueW - 12.0f);
+        const float cy = rowY + 15.0f;
+        // 记录轨道几何供拖动换算（同样只在美化页当前卡片渲染时有效）
+        sliderTrack_[item] = D2D1::RectF(trackL, cy - 3.0f, trackR, cy + 3.0f);
+        sliderTrackValid_[item] = true;
+        // 命中区上下放宽，轨道左右略放宽，点击/拖动都走同一个动作
+        const int h = AddHot(D2D1::RectF(trackL - 10.0f, cy - 14.0f, trackR + 10.0f, cy + 14.0f), ActOpacitySlider,
+                             item, true);
+        const D2D1_RECT_F track = D2D1::RectF(trackL, cy - 3.0f, trackR, cy + 3.0f);
+        FillRound(dc, track, 3.0f, White(0.14f));
+        const float knobX = trackL + (trackR - trackL) * (static_cast<float>(pct) / 100.0f);
+        if (pct > 0) {
+            FillRound(dc, D2D1::RectF(trackL, cy - 3.0f, std::max(trackL + 6.0f, knobX), cy + 3.0f), 3.0f,
+                      ColGold());
         }
+        ComPtr<ID2D1SolidColorBrush> knob;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(White(h == hovered_ ? 1.0f : 0.92f), knob.Put()))) {
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, cy), 8.0f, 8.0f), knob.Get());
+        }
+        const D2D1_RECT_F val = D2D1::RectF(rowX + rowW - 8.0f - valueW, rowY + 1.0f, rowX + rowW - 8.0f, rowY + 29.0f);
+        FillRound(dc, val, 8.0f, h == hovered_ ? White(0.09f) : White(0.05f));
+        wchar_t buf[16]{};
+        swprintf_s(buf, L"%d%%", pct);
+        Label(dc, buf, val, 11.5f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
     };
     auto renderOffsetRow = [&](float rowX, float rowY, float rowW, int item, const SurfaceSettings& st) {
         Label(dc, L"位置", D2D1::RectF(rowX + 16.0f, rowY, rowX + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
@@ -1622,16 +1639,17 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
               D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 48.0f), 11.5f, 400, White(0.45f),
               DWRITE_TEXT_ALIGNMENT_LEADING, true);
     } else if (tab == 3) {  // 桌面图标
-        const wchar_t* const kIconModes[3] = {L"显示", L"双击隐藏", L"完全隐藏"};
-        int curIcon = 0;
+        // 隐藏方式只保留「双击隐藏 / 完全隐藏」；开关关闭即显示（不再单独提供「显示」档）
+        const wchar_t* const kIconModes[2] = {L"双击隐藏", L"完全隐藏"};
+        int curIcon = -1;
         if (model_->desktopIcons == L"doubleclick") {
-            curIcon = 1;
+            curIcon = 0;
         } else if (model_->desktopIcons == L"hidden") {
-            curIcon = 2;
+            curIcon = 1;
         }
-        renderSegmentRow(L"隐藏方式", y, kIconModes, 3, curIcon, ActSetDesktopIcons, 0);
+        renderSegmentRow(L"隐藏方式", y, kIconModes, 2, curIcon, ActSetDesktopIcons, 1);
         y += 44.0f;
-        Label(dc, L"双击隐藏：在桌面空白处双击即可隐藏或恢复桌面图标；完全隐藏：桌面图标始终不显示（想恢复时切回「显示」）。",
+        Label(dc, L"开关（桌面图标卡片右侧「隐藏图标」）关闭时显示桌面图标；开启后按隐藏方式生效：双击隐藏在桌面空白处双击即可隐藏或恢复；完全隐藏则始终不显示。",
               D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 48.0f), 11.5f, 400, White(0.45f),
               DWRITE_TEXT_ALIGNMENT_LEADING, true);
     } else if (tab == 4) {  // 桌面组件
@@ -1867,11 +1885,12 @@ void PanelWindow::Execute(int action, int param) {
             if (actions_.setTaskbarHideMode) actions_.setTaskbarHideMode(param == 0);
             break;
         case ActSetDesktopIcons:
-            if (param >= 0 && param <= 2 && actions_.setDesktopIcons) actions_.setDesktopIcons(param);
+            if (param >= 1 && param <= 2 && actions_.setDesktopIcons) actions_.setDesktopIcons(param);
             break;
         case ActToggleDesktopIcons:
             if (actions_.setDesktopIcons) {
-                actions_.setDesktopIcons(model_->desktopIcons == L"hidden" ? 0 : 2);
+                // 关闭 = 显示；开启 = 隐藏（默认完全隐藏，可在右侧改为双击隐藏）
+                actions_.setDesktopIcons(model_->desktopIcons == L"show" ? 2 : 0);
             }
             break;
         case ActToggleDockTray:
@@ -1880,19 +1899,9 @@ void PanelWindow::Execute(int action, int param) {
         case ActToggleIsland:
             if (actions_.setIslandVisible) actions_.setIslandVisible(!model_->islandVisible);
             break;
-        case ActSetSurfaceOpacity: {
-            const int item = param / 10;
-            const int idx = param % 10;
-            if (item < 0 || item > 1 || idx < 0 || idx >= SurfaceOpacityCount()) break;
-            SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
-            st.opacity = SurfaceOpacityName(idx);
-            if (item == kSurfaceItemDock) {
-                if (actions_.setDockSurface) actions_.setDockSurface(st);
-            } else if (actions_.setIslandSurface) {
-                actions_.setIslandSurface(st);
-            }
+        case ActOpacitySlider:
+            // 透明度滑杆的点击/拖动在鼠标消息里按坐标实时处理
             break;
-        }
         case ActSurfaceStep: {
             const int item = param / 100;
             const int axis = (param / 10) % 10;
@@ -1934,6 +1943,22 @@ void PanelWindow::Execute(int action, int param) {
             break;
         default:
             break;
+    }
+}
+
+void PanelWindow::ApplyOpacitySlider(int item, float lx) {
+    if (!model_ || item < 0 || item > 1 || !sliderTrackValid_[item]) return;
+    const D2D1_RECT_F& track = sliderTrack_[item];
+    if (track.right <= track.left) return;
+    const float frac = std::clamp((lx - track.left) / (track.right - track.left), 0.0f, 1.0f);
+    const int pct = static_cast<int>(std::lround(frac * 100.0f));
+    SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+    if (st.opacity == pct) return;
+    st.opacity = pct;
+    if (item == kSurfaceItemDock) {
+        if (actions_.setDockSurface) actions_.setDockSurface(st);
+    } else if (actions_.setIslandSurface) {
+        actions_.setIslandSurface(st);
     }
 }
 
@@ -2043,6 +2068,10 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const float s = DpiScale();
             const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
             const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
+            if (sliderDragItem_ >= 0) {
+                ApplyOpacitySlider(sliderDragItem_, lx);  // 拖动滑杆：实时跟随
+                return 0;
+            }
             Hot hot;
             const int found = HitTest(lx, ly, hot);
             if (found != hovered_) {
@@ -2051,9 +2080,24 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_LBUTTONDOWN: {
+            const float s = DpiScale();
+            const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
+            const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
+            Hot hot;
+            if (HitTest(lx, ly, hot) >= 0 && hot.action == ActOpacitySlider) {
+                sliderDragItem_ = hot.param;
+                SetCapture(hwnd);
+                ApplyOpacitySlider(sliderDragItem_, lx);
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            sliderDragItem_ = -1;
+            return 0;
         case WM_MOUSELEAVE:
             trackingMouse_ = false;
-            if (hovered_ != -1) {
+            if (sliderDragItem_ < 0 && hovered_ != -1) {
                 hovered_ = -1;
                 Render();
             }
@@ -2062,6 +2106,12 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const float s = DpiScale();
             const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
             const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
+            if (sliderDragItem_ >= 0) {
+                ApplyOpacitySlider(sliderDragItem_, lx);
+                sliderDragItem_ = -1;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
             Hot hot;
             if (HitTest(lx, ly, hot) >= 0) Execute(hot.action, hot.param);
             return 0;

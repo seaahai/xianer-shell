@@ -349,7 +349,7 @@ void DockWindow::SetSurfaceStyle(const SurfaceSettings& style) {
     if (!hwnd_ || !renderer_) return;
     Layout();  // 位置偏移可能变了
     if (background_.valid()) RenderBackground();  // 透明度变了：只重画背景这一块表面
-    log::Line(L"Dock: surface '%ls' offset %d,%d", style_.opacity.c_str(), style_.offsetX, style_.offsetY);
+    log::Line(L"Dock: surface opacity %d offset %d,%d", style_.opacity, style_.offsetX, style_.offsetY);
 }
 
 void DockWindow::Layout() {

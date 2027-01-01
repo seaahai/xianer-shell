@@ -133,3 +133,9 @@
 - [x] 任务栏卡片右侧设置：新增「任务栏透明化」开关（`TaskbarHide::SetTransparent` 优先 `SetWindowCompositionAttribute` 的 `ACCENT_ENABLE_BLURBEHIND`，失败退回 `WS_EX_LAYERED` 分层半透明）与「隐藏方式」分段（自动隐藏 / 完全隐藏）：自动隐藏走 `ABM_SETSTATE(ABS_AUTOHIDE)`（恢复 `ABS_ALWAYSONTOP`），完全隐藏走原有 `SW_HIDE/SW_SHOW`；设置落在 `settings.json` 的 `taskbar.transparent` / `taskbar.hide_mode`
 - [x] 桌面图标卡片右侧设置：隐藏方式分段「显示 / 双击隐藏 / 完全隐藏」（`settings.json` 的 `desktop_icons`）；新增 `services/desktop_icons`：隐藏方式为 `SW_HIDE` 桌面 `SysListView32`，双击隐藏用 `WH_MOUSE_LL` 检测桌面空白处双击（跨进程 `LVM_HITTEST` 判断未点在图标上）切换显隐；explorer 重启 / 分辨率变化后重新应用，启动时恢复上次异常退出遗留的隐藏，退出时还原
 - [x] `settings_tests` 覆盖新字段默认值 / 往返 / 名称映射；本地实测：6 卡片切换与内联开关、任务栏透明化开关（合成接口调用 1/1）、自动隐藏把任务栏滑出屏幕并可恢复、完全隐藏 `IsWindowVisible=false` 并可恢复、桌面图标完全隐藏 / 双击隐藏切换与恢复（测试后设置已还原）
+
+## M18 — 透明度滑杆 0..100 + 桌面图标隐藏方式精简
+
+- [x] Dock / 灵动岛透明度由三档分段改为滑杆 0..100：可点击轨道或按住拖动实时预览（`ActOpacitySlider` + 面板 `WM_LBUTTONDOWN`/`WM_MOUSEMOVE`/`WM_LBUTTONUP` 拖拽与 `SetCapture`），右侧百分比数值框显示当前值；`SurfaceSettings::opacity` 改为整数 0..100，`settings.json` 写数字，旧值 `opaque/semi/clear` 读取时换算为 100/50/0；`SurfaceOpacityFactor(percent)` 连续换算（0 时不画背景）
+- [x] 桌面图标「隐藏方式」去掉「显示」档，只保留「双击隐藏 / 完全隐藏」；卡片右侧「隐藏图标」开关关闭 = 显示、开启 = 按所选隐藏方式生效（开启默认完全隐藏），内联开关与分段状态同步
+- [x] 本地实测：滑杆拖动/点击数值与 `settings.json` 一致（65/30/40/100）；桌面图标分段与开关切换后 `desktop_icons` 与桌面列表显隐一致；`settings_tests` 通过；测试后设置已还原
