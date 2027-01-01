@@ -796,7 +796,8 @@ void IslandWindow::DrawExpanded(ID2D1DeviceContext* dc, float W, float H, ID2D1S
         posMs = std::clamp<int64_t>(posMs, 0, durMs);
     }
     const float frac = durMs > 0 ? static_cast<float>(posMs) / static_cast<float>(durMs) : 0.0f;
-    {
+    if (durMs > 0) {
+        // 播放器没有上报时长（例如网易云音乐 SMTC）时不画空轨道，避免看起来像卡在 0%
         const float r = kBarH * 0.5f;
         brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.22f));
         const D2D1_ROUNDED_RECT track = D2D1::RoundedRect(D2D1::RectF(kBarX, kBarY, kBarX + kBarW, kBarY + kBarH), r, r);

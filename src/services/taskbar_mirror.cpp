@@ -1442,6 +1442,9 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
         log::Line(L"HiddenTray: menu '%ls' -> flyout did not open", name.c_str());
         return;
     }
+    // 溢出浮层不要露出来：立刻用窗口区域把它裁到只剩左上角 1px（区域仍非空，UIA 照常可读，
+    // 也照常能命中测试），随后只把目标图标那一小块区域露在光标下面，菜单弹出后立刻关掉浮层。
+    if (HRGN emptyRgn = CreateRectRgn(0, 0, 1, 1)) SetWindowRgn(fly, emptyRgn, TRUE);
     // 溢出浮层默认弹在任务栏右下角：先立刻把它挪到用户光标附近，避免右下角闪出；
     // 找到目标图标后，再把浮层精确对齐到「图标中心 = 用户光标」，右键就在原地弹出菜单。
     RECT fr{};
@@ -1450,6 +1453,25 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     Sleep(260);
     ComPtr<IUIAutomationElement> flyEl;
+    // 收尾：先让浮层自己 WindowPattern::Close（复位任务栏溢出开关状态），再兜底关闭/隐藏，
+    // 最后在窗口不可见时恢复区域，避免下次系统自己打开溢出浮层时仍被裁掉。
+    const auto dismissFlyout = [fly, &flyEl, &overflow]() {
+        if (!IsWindow(fly)) return;
+        if (IsWindowVisible(fly)) {
+            if (flyEl) {
+                ComPtr<IUIAutomationWindowPattern> wp;
+                if (SUCCEEDED(flyEl->GetCurrentPattern(UIA_WindowPatternId, reinterpret_cast<IUnknown**>(wp.Put()))) &&
+                    wp) {
+                    wp->Close();
+                }
+                Sleep(80);
+            }
+            if (IsWindow(fly) && IsWindowVisible(fly)) PostMessageW(fly, WM_CLOSE, 0, 0);
+            Sleep(60);
+            if (IsWindow(fly) && IsWindowVisible(fly)) ShowWindow(fly, SW_HIDE);
+        }
+        if (IsWindow(fly) && !IsWindowVisible(fly)) SetWindowRgn(fly, nullptr, TRUE);
+    };
     ComPtr<IUIAutomationElement> chosen;
     bool matchedByName = false;
     if (SUCCEEDED(uia->ElementFromHandle(fly, flyEl.Put())) && flyEl) {
@@ -1480,10 +1502,7 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
     RECT br{};
     if (!chosen || FAILED(chosen->get_CurrentBoundingRectangle(&br)) || br.right <= br.left ||
         br.bottom <= br.top) {
-        if (IsWindow(fly)) {
-            CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
-            if (IsWindow(fly) && IsWindowVisible(fly)) ShowWindow(fly, SW_HIDE);
-        }
+        dismissFlyout();
         log::Line(L"HiddenTray: menu '%ls' [%zu] -> icon not found in flyout", name.c_str(), index);
         return;
     }
@@ -1494,6 +1513,13 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
     const int dx = userPt.x - iconCx;
     const int dy = userPt.y - iconCy;
     SetWindowPos(fly, nullptr, fr.left + dx, fr.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(fly, &fr);
+    {
+        // 只露光标下面 3×3 像素：浮层几乎不可见，但指针仍命中该图标，右键菜单照常弹出
+        const int cx = userPt.x - fr.left;
+        const int cy = userPt.y - fr.top;
+        if (HRGN spot = CreateRectRgn(cx - 1, cy - 1, cx + 2, cy + 2)) SetWindowRgn(fly, spot, TRUE);
+    }
     Sleep(90);
     SetCursorPos(userPt.x, userPt.y);
     Sleep(40);
@@ -1508,7 +1534,7 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
     // 等真实菜单窗口（#32768）出现，记录其矩形；此时光标一直在用户点击处，没有跳走
     HWND menu = nullptr;
     const ULONGLONG waitStart = GetTickCount64();
-    while (GetTickCount64() - waitStart < 900) {
+    while (GetTickCount64() - waitStart < 450) {
         NewMenuSearch search;
         search.before = &windowsBefore;
         EnumWindows(FindNewMenuProc, reinterpret_cast<LPARAM>(&search));
@@ -1519,21 +1545,8 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
         Sleep(25);
     }
     Sleep(120);
-    // 弹出菜单后收起溢出浮层：先让浮层自己 WindowPattern::Close（复位任务栏溢出开关状态），
-    // 不能用 UIA 切换溢出按钮（会把刚弹出的菜单关掉）；菜单属于托盘应用，是独立弹窗，不受影响
-    if (IsWindow(fly) && IsWindowVisible(fly)) {
-        if (flyEl) {
-            ComPtr<IUIAutomationWindowPattern> wp;
-            if (SUCCEEDED(flyEl->GetCurrentPattern(UIA_WindowPatternId, reinterpret_cast<IUnknown**>(wp.Put()))) &&
-                wp) {
-                wp->Close();
-            }
-            Sleep(90);
-        }
-        if (IsWindow(fly) && IsWindowVisible(fly)) PostMessageW(fly, WM_CLOSE, 0, 0);
-        Sleep(70);
-        if (IsWindow(fly) && IsWindowVisible(fly)) ShowWindow(fly, SW_HIDE);
-    }
+    // 弹出菜单后收起溢出浮层（菜单属于托盘应用，是独立弹窗，不受影响）
+    dismissFlyout();
     RECT mr{};
     if (menu && IsWindow(menu)) GetWindowRect(menu, &mr);
     log::Line(L"HiddenTray: context menu '%ls' [%zu] (%ls) at %d,%d -> %ls (menu %ld,%ld %ldx%ld)", name.c_str(),

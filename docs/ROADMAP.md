@@ -261,3 +261,13 @@
 - [x] 隐藏托盘图标右键菜单不再跳到右下角：`ContextMenuHiddenOnThread` 记录用户右键时的光标位置 → 打开溢出浮层后立刻把浮层挪到光标处 → 取目标图标 UIA 矩形并把浮层精确对齐到「图标中心 = 光标」→ 原地 `SendInput` 右键（光标全程不移动）→ 轮询新的 `#32768` 菜单窗口；菜单出现后用 `WindowPattern::Close` / `WM_CLOSE`（回退 `SW_HIDE`）收起浮层（不切换溢出按钮，菜单保留）；日志 `HiddenTray: context menu '...' [i] (name) at x,y -> ok (menu x,y wxh)`
 - [x] 本地实测（3840×2160@150%）：空闲 `(1794,-45,252,54)` 仅露 9px 细边（截图 `m52_tucked.png`）；悬停细边日志 `untuck (hover)` → `sliver -> expanded`；离开 220 ms 回 Sliver、1.6 s 后 `tuck`；fakemedia 播放日志 `Media: playing ...` → `untuck (active)` 滑出、截图 `m52_sliver_playing.png`（左「20:02」右 5 根紫条）；播放中悬停展开/离开保持 Sliver（截图）、停止后 1.6 s 缩回；隐藏托盘右键 Xianer 托盘图标两次均日志 `at 2236,1884 -> ok (menu 2236,1425 381x459)`（菜单底边贴光标、向上翻转，光标不动），左键激活 `HiddenTray: activate 'Xianer' [0] (name) -> ok` 正常，截图 `m52_ctx_xianer.png`；`XianerSettingsTests` all passed
 - [x] 打包：`Xianer.exe` 1,236,480 B，`dist/Xianer-0.1.0-win64.zip` 600,773 B
+
+## M34 — 隐藏托盘右键不再露出溢出浮层；灵动岛 SMTC 关联修复（枚举全部会话 + 网易云 SMTC 开关）
+
+- [x] 隐藏托盘图标右键「多弹一层隐藏托盘图标」修复：`ContextMenuHiddenOnThread` 在溢出浮层一创建就用 `SetWindowRgn` 把浮层裁成左上角 1×1 区域（窗口区域非空，UIA 仍可枚举、仍参与命中测试），移到光标处对齐后再把区域改成光标下 3×3 像素——浮层几乎不可见但指针仍命中目标图标；`SendInput` 原地右键弹出真实菜单后 `dismissFlyout()` 依次 `WindowPattern::Close` → `WM_CLOSE` → `SW_HIDE` 收起浮层，最后在窗口不可见时 `SetWindowRgn(fly, nullptr, TRUE)` 还原区域（避免下次系统或镜像捕获打开溢出浮层时仍被裁掉）；菜单等待上限 900→450 ms
+- [x] 实测（3840×2160@150%）：右键隐藏图标后 0.15/0.3/0.45 s 截图无浮层（对比修复前 0–0.9 s 可见整块隐藏图标网格）；`HiddenTray: context menu 'NVIDIA 设置' [2] (name) at 2395,1887 -> ok (menu 2396,1887 254x89)`、`'小皮系统' [6] at 2296,1942 -> ok`、`'网易云音乐 红昭愿 - 单循' [3] at 2445,1870 -> ok`；菜单底边贴光标、光标不动；之后镜像抓取 `HiddenTray: captured 11 icon(s) from 351x231 flyout` 正常
+- [x] 灵动岛未关联音乐根因：①网易云音乐 3.1.41 默认关闭 SMTC（设置 → 系统 → 开启SMTC），系统 SMTC 会话列表为 0；②`GetCurrentSession()` 在多会话/浏览器并存时可能为 null 或旧会话。已在网易云音乐设置里勾选「开启SMTC（开启后播放信息同步到系统菜单栏及壁纸等第三方软件）」并恢复其窗口到托盘（播放不中断）
+- [x] `media_session.cpp`：`QueryState` 改为 `GetSessions()` 枚举全部会话（`Size()/GetAt(i)`，规避 MSVC 对 C++/WinRT 迭代器的 C3779），按「正在播放且是上次选中的应用 > 正在播放且有标题 > 正在播放 > 上次应用 > 有标题 > 首个」挑选；`Impl` 新增 `lastAumid_`（选择稳定）与 `lastSessionsSig_`（会话集合变化时写日志 `Media: sessions N [aumid:playing:标题; …]`，含 `GetSessions` 异常码）；空列表回退 `GetCurrentSession()`；`Start` 清空新状态
+- [x] 无时长（网易云 SMTC 不上报 timeline）时展开态不再画空进度条/时间，避免看似卡在 0%
+- [x] 实测：启用后日志 `Media: sessions 1 [cloudmusic.exe:playing:红昭愿; ]`、`Media: playing '红昭愿' - '单循' (cloudmusic.exe) 0s/0s art=3258`，`Island: untuck (active)`；紧凑态截图 `m53_island_final.png`（左 20:23、右 5 根紫色跳动条）；展开态截图 `m53_island_expanded.png`（专辑封面 + 标题/歌手 + 三个纯白按钮，无空进度条）；网易云主窗口隐藏回托盘后重启 Xianer 仍能识别播放；`XianerSettingsTests` all passed
+- [x] 打包：`Xianer.exe` 1,243,136 B，`dist/Xianer-0.1.0-win64.zip` 605,649 B

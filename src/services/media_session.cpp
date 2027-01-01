@@ -1,5 +1,6 @@
 #include "services/media_session.h"
 
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -34,6 +35,8 @@ struct MediaSessionMonitor::Impl {
     // 封面缓存：同一首歌（标题/歌手/应用相同）复用同一份字节，避免每秒重复拉取
     std::wstring artKey;
     MediaArt artCache;
+    std::wstring lastAumid_;  // 上次选中的会话（应用 AUMID），多会话时保持选择稳定
+    std::wstring lastSessionsSig_;  // 上次枚举到的会话集合摘要（变化时写日志便于排查）
 
     using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
     using Session = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
@@ -79,19 +82,111 @@ MediaArt MediaSessionMonitor::Impl::FetchArt(const MediaProperties& props) {
 
 MediaState MediaSessionMonitor::Impl::QueryState(Manager& manager) {
     MediaState next;
-    auto session = manager.GetCurrentSession();
-    if (!session) return next;
+    // 枚举所有 SMTC 会话再挑选：多播放器（网易云 + 浏览器标签等）并存时 GetCurrentSession()
+    // 经常返回 null 或停留在旧会话上；按「正在播放 > 上次选择的应用 > 有标题」优先挑选。
+    struct Cand {
+        Session session{nullptr};
+        bool playing = false;
+        bool propsOk = false;
+        MediaProperties props{nullptr};
+        std::wstring aumid;
+        std::wstring title;
+        std::wstring artist;
+    };
+    std::vector<Cand> cands;
+    const auto addCand = [&cands](const Session& s) {
+        if (!s) return;
+        Cand c;
+        c.session = s;
+        try {
+            c.playing = s.GetPlaybackInfo().PlaybackStatus() == PlaybackStatus::Playing;
+        } catch (...) {
+            c.playing = false;
+        }
+        try {
+            c.aumid = s.SourceAppUserModelId().c_str();
+        } catch (...) {
+        }
+        try {
+            c.props = s.TryGetMediaPropertiesAsync().get();
+            c.propsOk = true;
+            c.title = MediaTruncate(std::wstring(c.props.Title().c_str()), 80);
+            c.artist = MediaTruncate(std::wstring(c.props.Artist().c_str()), 64);
+        } catch (...) {
+        }
+        cands.push_back(std::move(c));
+    };
+    long sessionsError = 0;
+    try {
+        auto sessions = manager.GetSessions();
+        const uint32_t n = sessions.Size();
+        for (uint32_t i = 0; i < n; ++i) addCand(sessions.GetAt(i));
+    } catch (const winrt::hresult_error& e) {
+        sessionsError = static_cast<long>(e.code());
+    } catch (...) {
+        sessionsError = -1;
+    }
+    {
+        std::wstring sig;
+        for (const auto& c : cands) {
+            sig += c.aumid;
+            sig += c.playing ? L":playing:" : L":idle:";
+            sig += c.title;
+            sig += L"; ";
+        }
+        if (sessionsError) sig += L"err=" + std::to_wstring(sessionsError);
+        if (sig != lastSessionsSig_) {
+            lastSessionsSig_ = sig;
+            log::Line(L"Media: sessions %zu [%ls]", cands.size(), sig.c_str());
+        }
+    }
+    if (cands.empty()) {
+        try {
+            addCand(manager.GetCurrentSession());
+        } catch (...) {
+        }
+    }
+    if (cands.empty()) {
+        lastAumid_.clear();
+        return next;
+    }
+
+    int pick = -1;
+    {
+        int playLast = -1, playTitle = -1, playAny = -1, lastTitle = -1, lastAny = -1, anyTitle = -1;
+        for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+            const Cand& c = cands[static_cast<size_t>(i)];
+            const bool isLast = !lastAumid_.empty() && c.aumid == lastAumid_;
+            if (c.playing) {
+                if (isLast && playLast < 0) playLast = i;
+                if (!c.title.empty() && playTitle < 0) playTitle = i;
+                if (playAny < 0) playAny = i;
+            }
+            if (isLast) {
+                if (!c.title.empty() && lastTitle < 0) lastTitle = i;
+                if (lastAny < 0) lastAny = i;
+            }
+            if (!c.title.empty() && anyTitle < 0) anyTitle = i;
+        }
+        pick = playLast >= 0   ? playLast
+               : playTitle >= 0 ? playTitle
+               : playAny >= 0   ? playAny
+               : lastTitle >= 0 ? lastTitle
+               : lastAny >= 0   ? lastAny
+               : anyTitle >= 0  ? anyTitle
+                                : 0;
+    }
+
+    const Cand& c = cands[static_cast<size_t>(pick)];
+    lastAumid_ = c.aumid;
     next.present = true;
-    const auto info = session.GetPlaybackInfo();
-    next.playing = info.PlaybackStatus() == PlaybackStatus::Playing;
-    auto props = session.TryGetMediaPropertiesAsync().get();
-    next.title = MediaTruncate(std::wstring(props.Title().c_str()), 80);
-    next.artist = MediaTruncate(std::wstring(props.Artist().c_str()), 64);
-    next.app = MediaTruncate(std::wstring(session.SourceAppUserModelId().c_str()), 96);
-    if (next.title.empty()) next.title = next.artist.empty() ? L"正在播放" : next.artist;
+    next.playing = c.playing;
+    next.title = c.title.empty() ? (c.artist.empty() ? L"正在播放" : c.artist) : c.title;
+    next.artist = c.artist;
+    next.app = c.aumid;
 
     try {
-        const auto timeline = session.GetTimelineProperties();
+        const auto timeline = c.session.GetTimelineProperties();
         const auto ms = [](winrt::Windows::Foundation::TimeSpan ts) {
             return std::chrono::duration_cast<std::chrono::milliseconds>(ts).count();
         };
@@ -109,7 +204,7 @@ MediaState MediaSessionMonitor::Impl::QueryState(Manager& manager) {
     std::wstring key = next.title + L"|" + next.artist + L"|" + next.app;
     if (key != artKey) {
         artKey = key;
-        artCache = FetchArt(props);
+        artCache = c.propsOk ? FetchArt(c.props) : nullptr;
     }
     next.art = artCache;
     return next;
@@ -251,6 +346,8 @@ bool MediaSessionMonitor::Start(HWND notifyWnd, UINT notifyMsg) {
         impl_->state = MediaState{};
         impl_->artKey.clear();
         impl_->artCache.reset();
+        impl_->lastAumid_.clear();
+        impl_->lastSessionsSig_.clear();
     }
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl]() { impl->ThreadMain(); });
