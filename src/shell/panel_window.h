@@ -232,6 +232,12 @@ private:
     // 在线壁纸库
     std::vector<DockItem> ResolvedItems() const;
     void LoadPage(int page);
+    void PushPageJob(int page, bool home, int capacity);
+    // 首页 / 在线壁纸各留一份列表缓存：离开该视图时记下，切回来先还原再后台静默刷新（避免闪屏）
+    void CacheCurrentList();
+    void RebuildCardSpritesFromThumbs();
+    std::wstring OnlineListIdentity() const;
+    std::wstring OnlineListKey(int page, int capacity) const;
     void PickCard(int index);       // 点击在线壁纸卡片 = 打开详情弹层
     void CloseDetail();
     void ApplyDetail();
@@ -319,6 +325,14 @@ private:
     int pageCapacity_ = 0;        // 当前页请求时的每页条数（随窗口尺寸/视图变化，变了就重取）
     int dataMode_ = 0;            // 当前 page_ 属于哪份列表：0 未加载 / 1 首页轮播（featured）/ 2 在线壁纸网格
     bool pageLoading_ = false;
+    // 首页 / 在线壁纸各自的列表缓存：切换导航时先还原上次那一份，避免用另一份数据画一帧再替换（闪屏）
+    LibraryPage homePage_;
+    bool homeCached_ = false;
+    int homeHeroIndex_ = 0;       // 离开首页时的轮播位，切回来保持不跳回第一张
+    LibraryPage onlinePage_;
+    std::wstring onlineKey_;      // onlinePage_ 对应的请求键（搜索/排序/页码/容量）
+    std::wstring pageKey_;        // 当前 page_ 对应的请求键（首页固定 "home"）
+    std::wstring listIdentity_;   // 当前列表身份：首页 "home" / 在线壁纸的 搜索+排序
     std::wstring libraryError_;
     int requestedPage_ = 1;
     int pageGen_ = 0;

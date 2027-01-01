@@ -386,6 +386,7 @@ void PanelWindow::ShowSettings() { ShowView(View::Home); }
 void PanelWindow::ShowLibrary() { ShowView(View::Online); }
 
 void PanelWindow::ShowView(View view) {
+    CacheCurrentList();  // 离开当前列表前先记下，切回来可直接还原
     view_ = view;
     if (detailOpen_) {
         detailOpen_ = false;
@@ -446,11 +447,49 @@ void PanelWindow::ShowView(View view) {
     SetFocus(hwnd_);
     StartWorker();
     RequestMeIfStale(false);
-    if (view_ == View::Home || view_ == View::Online) {
-        // 首页（轮播列表）与在线壁纸（网格列表）是两份数据：切换模式 / 每页数量变化时重取
-        const int wantMode = (view_ == View::Home) ? 1 : 2;
-        const int cap = DesiredPageCapacity();
-        if (page_.items.empty() || pageLoading_ || cap != pageCapacity_ || dataMode_ != wantMode) LoadPage(1);
+    if (view_ == View::Home) {
+        // 首页（轮播列表）：有缓存就直接还原上次的轮播内容与位置，再后台静默刷新；
+        // 不先清空/不沿用另一份列表，切回来不会闪。
+        if (homeCached_ && !homePage_.items.empty()) {
+            ++pageGen_;  // 作废在途旧请求
+            dataMode_ = 1;
+            page_ = homePage_;
+            pageCapacity_ = DesiredPageCapacity();
+            pageKey_ = L"home";
+            listIdentity_ = L"home";
+            requestedPage_ = 1;
+            pageLoading_ = false;
+            libraryError_.clear();
+            statusText_.clear();
+            statusError_ = false;
+            heroIndex_ = std::clamp(homeHeroIndex_, 0, static_cast<int>(page_.items.size()) - 1);
+            RebuildCardSpritesFromThumbs();
+            PushPageJob(1, true, pageCapacity_);
+        } else {
+            LoadPage(1);
+        }
+    } else if (view_ == View::Online) {
+        // 在线壁纸（网格列表）：同一搜索/排序/页码/容量有缓存时先还原，再后台静默刷新
+        const int page = onlinePage_.page > 0 ? onlinePage_.page : 1;
+        const int capacity = DesiredPageCapacity();
+        const std::wstring key = OnlineListKey(page, capacity);
+        if (!onlinePage_.items.empty() && onlineKey_ == key) {
+            ++pageGen_;
+            dataMode_ = 2;
+            page_ = onlinePage_;
+            pageCapacity_ = capacity;
+            pageKey_ = key;
+            listIdentity_ = OnlineListIdentity();
+            requestedPage_ = page;
+            pageLoading_ = false;
+            libraryError_.clear();
+            statusText_.clear();
+            statusError_ = false;
+            RebuildCardSpritesFromThumbs();
+            PushPageJob(page, false, capacity);
+        } else {
+            LoadPage(1);
+        }
     } else if (view_ == View::Local) {
         statusText_.clear();
         statusError_ = false;
@@ -466,6 +505,7 @@ void PanelWindow::Refresh() {
 void PanelWindow::Hide() {
     const bool wasVisible = visible_;
     CancelLoginFlow(false);
+    CacheCurrentList();  // 记下当前列表与轮播位，重新打开时直接还原
     SuspendWorker();
     ReleaseRenderer();
     if (hwnd_) {
@@ -2081,10 +2121,63 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // 在线壁纸库：数据加载与后台线程
 // ---------------------------------------------------------------------------
 
+std::wstring PanelWindow::OnlineListIdentity() const {
+    std::wstring id = searchActive_ ? L"o|1|" : L"o|0|";
+    if (searchActive_) id += searchQuery_;
+    id += L"|";
+    id += std::to_wstring(sortIndex_);
+    return id;
+}
+
+std::wstring PanelWindow::OnlineListKey(int page, int capacity) const {
+    return OnlineListIdentity() + L"|" + std::to_wstring(page) + L"|" + std::to_wstring(capacity);
+}
+
+void PanelWindow::CacheCurrentList() {
+    if (pageLoading_ || !libraryError_.empty() || page_.items.empty()) return;
+    if (dataMode_ == 1) {
+        homePage_ = page_;
+        homeCached_ = true;
+        homeHeroIndex_ = heroIndex_;
+    } else if (dataMode_ == 2 && !pageKey_.empty()) {
+        onlinePage_ = page_;
+        onlineKey_ = pageKey_;
+    }
+}
+
+void PanelWindow::RebuildCardSpritesFromThumbs() {
+    const size_t n = page_.items.size();
+    cardSprites_.assign(n, AtlasSprite{});
+    for (size_t i = 0; i < n; ++i) {
+        auto it = thumbs_.find(page_.items[i].id);
+        if (it != thumbs_.end() && atlas_.Alive(it->second.sprite)) {
+            it->second.lastUse = ++useClock_;
+            cardSprites_[i] = it->second.sprite;
+        }
+    }
+}
+
+void PanelWindow::PushPageJob(int page, bool home, int capacity) {
+    WorkerJob job;
+    job.kind = JobKind::FetchPage;
+    job.gen = pageGen_;
+    job.url = BuildLibraryUrl(LibraryBaseUrl(), page, capacity, kSortIds[sortIndex_],
+                              home ? std::wstring() : (searchActive_ ? searchQuery_ : std::wstring()), home);
+    PushJob(std::move(job));
+}
+
 void PanelWindow::LoadPage(int page) {
     // 首页轮播只有一页（后台配置的 12 张）；在线壁纸按网格分页
     const bool home = (view_ == View::Home);
     if (home || page < 1) page = 1;
+    const int capacity = DesiredPageCapacity();
+    const int wantMode = home ? 1 : 2;
+    const std::wstring identity = home ? L"home" : OnlineListIdentity();
+    // 换列表（首页 ↔ 在线壁纸 / 换搜索词）先清掉上一份数据，避免用旧列表先画一帧再替换（闪屏）；
+    // 同列表内翻页/刷新保留旧内容直到新数据到达。
+    const bool listChanged = dataMode_ != wantMode || identity != listIdentity_;
+    CacheCurrentList();
+    listIdentity_ = identity;
     requestedPage_ = page;
     ++pageGen_;
     if (detailOpen_) {
@@ -2101,8 +2194,13 @@ void PanelWindow::LoadPage(int page) {
     statusText_.clear();
     statusError_ = false;
     heroIndex_ = 0;
-    pageCapacity_ = DesiredPageCapacity();
-    dataMode_ = home ? 1 : 2;
+    pageCapacity_ = capacity;
+    dataMode_ = wantMode;
+    pageKey_ = home ? L"home" : OnlineListKey(page, capacity);
+    if (listChanged) {
+        page_ = LibraryPage{};
+        cardSprites_.clear();
+    }
 
     // 丢弃尚未开始的旧缩略图/翻页请求（进行中的下载保留）
     {
@@ -2115,12 +2213,7 @@ void PanelWindow::LoadPage(int page) {
                     jobs_.end());
     }
 
-    WorkerJob job;
-    job.kind = JobKind::FetchPage;
-    job.gen = pageGen_;
-    job.url = BuildLibraryUrl(LibraryBaseUrl(), page, pageCapacity_, kSortIds[sortIndex_],
-                              home ? std::wstring() : (searchActive_ ? searchQuery_ : std::wstring()), home);
-    PushJob(std::move(job));
+    PushPageJob(page, home, capacity);
     UpdateHeroTimer();
     Render();
 }
@@ -2802,15 +2895,34 @@ void PanelWindow::OnWorkerResults() {
                 pageLoading_ = false;
                 needRender = true;
                 if (!r.error.empty()) {
-                    libraryError_ = r.error;
-                    page_ = LibraryPage{};
-                    cardSprites_.clear();
+                    if (page_.items.empty()) {
+                        libraryError_ = r.error;
+                        page_ = LibraryPage{};
+                        cardSprites_.clear();
+                    } else {
+                        // 静默刷新失败（已有缓存内容在显示）：保留当前画面，不打断
+                        log::Line(L"Library: silent refresh failed: %ls", r.error.c_str());
+                    }
                     continue;
                 }
                 libraryError_.clear();
+                // 保留轮播位：后台静默刷新返回同一份列表时不跳回第一张（避免闪一下）
+                long long prevHeroId = 0;
+                if (dataMode_ == 1 && !page_.items.empty()) {
+                    const int cur = std::clamp(heroIndex_, 0, static_cast<int>(page_.items.size()) - 1);
+                    prevHeroId = page_.items[static_cast<size_t>(cur)].id;
+                }
                 page_ = std::move(r.page);
                 heroIndex_ = 0;
-                const size_t n = std::min<size_t>(page_.items.size(), static_cast<size_t>(pageCapacity_));
+                if (prevHeroId != 0) {
+                    for (size_t i = 0; i < page_.items.size(); ++i) {
+                        if (page_.items[i].id == prevHeroId) {
+                            heroIndex_ = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                }
+                const size_t n = page_.items.size();
                 cardSprites_.clear();
                 cardSprites_.resize(n);
                 downloadingIndex_ = -1;
@@ -2833,6 +2945,15 @@ void PanelWindow::OnWorkerResults() {
                             PushJob(std::move(job));
                         }
                     }
+                }
+                // 回写各自列表缓存（下次切回来直接还原）
+                if (dataMode_ == 1) {
+                    homePage_ = page_;
+                    homeCached_ = true;
+                    homeHeroIndex_ = heroIndex_;
+                } else if (dataMode_ == 2 && !pageKey_.empty()) {
+                    onlinePage_ = page_;
+                    onlineKey_ = pageKey_;
                 }
                 UpdateHeroTimer();
                 break;
