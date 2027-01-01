@@ -5,12 +5,15 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <utility>
 
+#include "platform/image_decode.h"
 #include "platform/log.h"
+#include "services/lunar.h"
 
 namespace xs {
 namespace {
@@ -22,31 +25,74 @@ constexpr float kSliverW = 168.0f;
 constexpr float kSliverH = 36.0f;
 constexpr float kCapsuleW = 360.0f;
 constexpr float kCapsuleH = 56.0f;
-constexpr float kExpandedW = 440.0f;
-constexpr float kExpandedH = 172.0f;
+constexpr float kExpandedW = 940.0f;
+constexpr float kExpandedH = 232.0f;
+constexpr float kPanelRadius = 16.0f;
 constexpr float kTopMargin = 10.0f;
 
 constexpr UINT kMsgMedia = WM_APP + 501;
-constexpr UINT kMsgSpectrum = WM_APP + 502;
 constexpr UINT_PTR kTimerClock = 1;
 constexpr UINT_PTR kTimerCollapse = 2;
 
-const float kBtnY = 88.0f;      // 展开态媒体按钮圆心（逻辑 y）
-const float kBtnR = 17.0f;      // 按钮圆半径
-const float kBtnHitR = 21.0f;   // 命中半径（略大一点好点）
+// 左栏
+constexpr float kLeftX = 28.0f;
+constexpr float kLeftBlockW = 92.0f;
+constexpr float kLeftGap = 19.0f;
+constexpr float kLeftCX = 130.0f;  // 日期行/大时钟中心
 
-float BtnX(float W, int which) {
-    switch (which) {
-        case 0:
-            return W - 146.0f;
-        case 1:
-            return W - 98.0f;
-        default:
-            return W - 50.0f;
-    }
+// 中栏
+constexpr float kCoverX = 271.0f;
+constexpr float kCoverY = 20.0f;
+constexpr float kCoverSize = 63.0f;
+constexpr float kMidTextX = 345.0f;
+constexpr float kBarX = 312.0f;
+constexpr float kBarW = 168.0f;
+constexpr float kBarY = 117.5f;
+constexpr float kBarH = 3.5f;
+constexpr float kBtnCX[3] = {343.0f, 411.0f, 479.0f};
+constexpr float kBtnCY = 168.0f;
+constexpr float kBtnHitR = 26.0f;
+
+// 右栏
+constexpr float kDateX = 570.0f;
+constexpr float kTagW = 108.0f;
+constexpr float kCalX = 726.0f;
+constexpr float kCalCellW = 28.0f;
+constexpr float kCalTop = 79.0f;
+constexpr float kCalRowH = 23.6f;
+constexpr float kCalRadius = 10.8f;
+constexpr float kCalArrowLX = 890.0f;
+constexpr float kCalArrowRX = 916.0f;
+constexpr float kCalArrowY = 36.0f;
+
+D2D1_COLOR_F Rgba(float r, float g, float b, float a = 1.0f) { return D2D1::ColorF(r, g, b, a); }
+
+const D2D1_COLOR_F kPurple = Rgba(0.400f, 0.408f, 0.961f);  // #6668F5
+const D2D1_COLOR_F kWhite = Rgba(0.96f, 0.97f, 0.99f, 0.97f);
+const D2D1_COLOR_F kLightWhite = Rgba(0.902f, 0.910f, 0.984f);  // #E6E8FB
+const D2D1_COLOR_F kRed = Rgba(1.0f, 0.271f, 0.227f);          // #FF453A
+const D2D1_COLOR_F kGray = Rgba(0.62f, 0.63f, 0.67f, 0.86f);
+const D2D1_COLOR_F kSoftGray = Rgba(0.70f, 0.71f, 0.76f, 0.90f);
+
+int64_t SteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
-D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
+std::wstring FormatMediaTime(int64_t ms) {
+    if (ms < 0) ms = 0;
+    const int64_t totalSec = ms / 1000;
+    const int64_t h = totalSec / 3600;
+    const int64_t m = (totalSec % 3600) / 60;
+    const int64_t s = totalSec % 60;
+    wchar_t buf[32]{};
+    if (h > 0) {
+        swprintf_s(buf, L"%lld:%02lld:%02lld", h, m, s);
+    } else {
+        swprintf_s(buf, L"%lld:%02lld", m, s);
+    }
+    return buf;
+}
 
 }  // namespace
 
@@ -72,7 +118,6 @@ IslandWindow::~IslandWindow() {
     clockTimer_ = 0;
     collapseTimer_ = 0;
     media_.Stop();
-    spectrum_.Stop();
     ReleaseRenderer();
     if (hwnd_) {
         DestroyWindow(hwnd_);
@@ -182,6 +227,8 @@ bool IslandWindow::EnsureRenderer() {
 }
 
 void IslandWindow::ReleaseRenderer() {
+    coverBitmap_.Reset();
+    coverSource_.reset();
     surface_.Destroy();
     renderer_.reset();
 }
@@ -232,14 +279,17 @@ void IslandWindow::Show() {
     trackingMouse_ = false;
     state_ = State::Sliver;
     mediaState_ = MediaState{};
-    std::memset(bands_, 0, sizeof(bands_));
-    std::memset(drawnBands_, 0, sizeof(drawnBands_));
+    coverSource_.reset();
+    coverBitmap_.Reset();
+    calYear_ = calMonth_ = 0;
+    calCells_.clear();
+    todayPct_ = weekPct_ = 0;
+    perfLine_.clear();
     ApplyGeometry();
     if (clockTimer_) KillTimer(hwnd_, clockTimer_);
     clockTimer_ = SetTimer(hwnd_, kTimerClock, 1000, nullptr);
     media_.Start(hwnd_, kMsgMedia);
-    spectrum_.Start(hwnd_, kMsgSpectrum);
-    lastHour_ = lastMinute_ = lastDay_ = -1;
+    lastYear_ = lastMonth_ = lastHour_ = lastMinute_ = lastDay_ = -1;
     UpdateClockAndStats(true);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     Render();
@@ -253,7 +303,6 @@ void IslandWindow::Hide() {
     if (collapseTimer_) KillTimer(hwnd_, collapseTimer_);
     collapseTimer_ = 0;
     media_.Stop();
-    spectrum_.Stop();
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
     trackingMouse_ = false;
@@ -288,49 +337,162 @@ void IslandWindow::SetState(State next) {
     state_ = next;
     if (!visible_ || !renderer_) return;
     ApplyGeometry();
-    if (next == State::Expanded) {
-        spectrum_.TakeBands(bands_, kSpectrumBands);
-        std::memcpy(drawnBands_, bands_, sizeof(bands_));
-    }
     log::Line(L"Island: state %ls -> %ls (%gx%g logical)", StateName(prev), StateName(next),
               static_cast<double>(LogicalWidth(next)), static_cast<double>(LogicalHeight(next)));
     Render();
+}
+
+void IslandWindow::RebuildDateTexts(const SYSTEMTIME& st) {
+    dateShortText_ = IslandFormatMonthDay(st);
+    weekShortText_ = IslandWeekdayShort(st.wDayOfWeek);
+    dateText_ = IslandFormatDate(st);
+    const int mon0 = ((st.wDayOfWeek % 7) + 6) % 7;
+    weekPosText_ = L"周" + std::to_wstring(mon0 + 1) + L"/7";
+    static const wchar_t* kFullWeek[] = {L"星期日", L"星期一", L"星期二", L"星期三", L"星期四", L"星期五", L"星期六"};
+    todayLine_ = std::wstring(L"今天 · ") + kFullWeek[(st.wDayOfWeek >= 0 && st.wDayOfWeek < 7) ? st.wDayOfWeek : 0];
+    dayNumberText_ = std::to_wstring(st.wDay);
+
+    const LunarDate ld = SolarToLunar(st.wYear, st.wMonth, st.wDay);
+    const int weekNo = IsoWeekNumber(st.wYear, st.wMonth, st.wDay);
+    lunarLine_ = LunarDateText(ld) + L" · 第" + std::to_wstring(weekNo) + L"周";
+
+    std::wstring festival = FestivalName(st.wYear, st.wMonth, st.wDay);
+    if (festival.empty()) {
+        const std::wstring term = SolarTermName(st.wYear, st.wMonth, st.wDay);
+        festival = term.empty() ? LunarDateText(ld) : term;
+    }
+    tagText_ = L"今日 · " + festival;
+
+    todayYear_ = st.wYear;
+    todayMonth_ = st.wMonth;
+    todayDay_ = st.wDay;
+}
+
+void IslandWindow::BuildCalendar() {
+    if (calYear_ < 1900 || calYear_ > 2100 || calMonth_ < 1 || calMonth_ > 12) {
+        calYear_ = todayYear_ > 0 ? todayYear_ : 2027;
+        calMonth_ = todayMonth_ > 0 ? todayMonth_ : 1;
+    }
+    static const wchar_t* kMonths[] = {L"一月", L"二月", L"三月", L"四月", L"五月", L"六月",
+                                       L"七月", L"八月", L"九月", L"十月", L"十一月", L"十二月"};
+    monthTitle_ = kMonths[calMonth_ - 1];
+    yearTitle_ = std::to_wstring(calYear_);
+
+    const int firstMon = MondayBasedWeekday(calYear_, calMonth_, 1);
+    int prevY = calYear_;
+    int prevM = calMonth_ - 1;
+    if (prevM < 1) {
+        prevM = 12;
+        --prevY;
+    }
+    const int prevDays = DaysInMonth(prevY, prevM);
+    const int curDays = DaysInMonth(calYear_, calMonth_);
+    int nextY = calYear_;
+    int nextM = calMonth_ + 1;
+    if (nextM > 12) {
+        nextM = 1;
+        ++nextY;
+    }
+
+    calCells_.clear();
+    calCells_.reserve(42);
+    for (int i = 0; i < 42; ++i) {
+        CalCell c;
+        const int idx = i - firstMon;
+        if (idx < 0) {
+            c.year = prevY;
+            c.month = prevM;
+            c.day = prevDays + idx + 1;
+            c.inMonth = false;
+        } else if (idx >= curDays) {
+            c.year = nextY;
+            c.month = nextM;
+            c.day = idx - curDays + 1;
+            c.inMonth = false;
+        } else {
+            c.year = calYear_;
+            c.month = calMonth_;
+            c.day = idx + 1;
+            c.inMonth = true;
+        }
+        c.today = (c.year == todayYear_ && c.month == todayMonth_ && c.day == todayDay_);
+        const int wd = MondayBasedWeekday(c.year, c.month, c.day);
+        c.weekend = (wd >= 5);
+        c.dot = 0;
+        if (c.today) {
+            c.dot = 3;  // 今天下方白点
+        } else if (c.inMonth) {
+            if (!FestivalName(c.year, c.month, c.day).empty()) {
+                c.dot = 2;  // 节日红点
+            } else if (!SolarTermName(c.year, c.month, c.day).empty()) {
+                c.dot = 1;  // 节气灰点
+            }
+        }
+        calCells_.push_back(c);
+    }
 }
 
 void IslandWindow::UpdateClockAndStats(bool force) {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     bool changed = false;
-    if (force || st.wHour != lastHour_ || st.wMinute != lastMinute_ || st.wDay != lastDay_) {
+    const bool dayChanged = force || st.wYear != lastYear_ || st.wMonth != lastMonth_ || st.wDay != lastDay_;
+    if (dayChanged) {
+        lastYear_ = st.wYear;
+        lastMonth_ = st.wMonth;
+        lastDay_ = st.wDay;
+        RebuildDateTexts(st);
+        calYear_ = st.wYear;
+        calMonth_ = st.wMonth;
+        BuildCalendar();
+        changed = true;
+    }
+    if (dayChanged || st.wHour != lastHour_ || st.wMinute != lastMinute_) {
         lastHour_ = st.wHour;
         lastMinute_ = st.wMinute;
-        lastDay_ = st.wDay;
         clockText_ = IslandFormatClock(st);
-        dateText_ = IslandFormatDate(st);
         changed = true;
     }
     if (state_ == State::Expanded) {
-        stats_ = sysmon_.Sample();
-        const std::wstring cpu = IslandFormatStatsLine(stats_);
-        const std::wstring net = L"↓ " + FormatNetRate(stats_.netRecvBytesPerSec) + L"  ↑ " +
-                                 FormatNetRate(stats_.netSendBytesPerSec);
-        const std::wstring disk = IslandFormatDiskLine(stats_);
-        if (cpu != cpuText_ || net != netText_ || disk != diskText_) {
-            cpuText_ = cpu;
-            netText_ = net;
-            diskText_ = disk;
+        timeFullText_ = IslandFormatFullClock(st);
+        const int minutes = st.wHour * 60 + st.wMinute;
+        const int mon0 = ((st.wDayOfWeek % 7) + 6) % 7;
+        const int todayPct = IslandTimeProgressPercent(minutes);
+        const int weekPct = IslandWeekProgressPercent(mon0, minutes);
+        if (todayPct != todayPct_ || weekPct != weekPct_) {
+            todayPct_ = todayPct;
+            weekPct_ = weekPct;
             changed = true;
         }
+        stats_ = sysmon_.Sample();
+        const std::wstring perf = IslandFormatStatsLine(stats_) + L"   ·   ↓ " +
+                                  FormatNetRate(stats_.netRecvBytesPerSec) + L"  ↑ " +
+                                  FormatNetRate(stats_.netSendBytesPerSec) + L"   ·   " + IslandFormatDiskLine(stats_);
+        if (perf != perfLine_) {
+            perfLine_ = perf;
+            changed = true;
+        }
+        // 展开态显示到秒，秒数每秒变化，保证进度条与秒表按秒刷新
+        changed = true;
     }
     if (changed && visible_) Render();
 }
 
+int IslandWindow::HitCalendarArrow(float lx, float ly) const {
+    if (state_ != State::Expanded) return -1;
+    const float dy = ly - kCalArrowY;
+    const float dxl = lx - kCalArrowLX;
+    if (dxl * dxl + dy * dy <= 14.0f * 14.0f) return 0;
+    const float dxr = lx - kCalArrowRX;
+    if (dxr * dxr + dy * dy <= 14.0f * 14.0f) return 1;
+    return -1;
+}
+
 bool IslandWindow::HitMediaButton(float lx, float ly, int* which) const {
     if (state_ != State::Expanded || !mediaState_.present) return false;
-    const float W = LogicalWidth(State::Expanded);
     for (int i = 0; i < 3; ++i) {
-        const float dx = lx - BtnX(W, i);
-        const float dy = ly - kBtnY;
+        const float dx = lx - kBtnCX[i];
+        const float dy = ly - kBtnCY;
         if (dx * dx + dy * dy <= kBtnHitR * kBtnHitR) {
             if (which) *which = i;
             return true;
@@ -339,10 +501,29 @@ bool IslandWindow::HitMediaButton(float lx, float ly, int* which) const {
     return false;
 }
 
-void IslandWindow::DrawMediaButtons(ID2D1DeviceContext* dc, float W, float H, float s, ID2D1SolidColorBrush* brush) {
-    (void)H;
-    (void)s;
+void IslandWindow::EnsureCoverBitmap(ID2D1DeviceContext* dc) {
+    if (mediaState_.art == coverSource_) return;
+    coverSource_ = mediaState_.art;
+    coverBitmap_.Reset();
+    if (!coverSource_ || coverSource_->empty() || !dc) return;
+    DecodedImage img;
+    if (!DecodeImageToBgra(coverSource_->data(), coverSource_->size(), img) || img.empty()) {
+        log::Line(L"Island: cover decode failed (%zu bytes)", coverSource_->size());
+        return;
+    }
+    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ComPtr<ID2D1Bitmap1> bmp;
+    if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(img.width, img.height), img.bgra.data(), img.width * 4, &props,
+                                   bmp.Put())) &&
+        bmp) {
+        coverBitmap_ = std::move(bmp);
+    }
+}
+
+void IslandWindow::DrawMediaButtons(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush) {
     if (!renderer_ || !dc || !brush) return;
+    const float alpha = mediaState_.present ? 0.96f : 0.30f;
 
     auto fillTriangle = [&](float cx, float cy, float hw, float hh, bool pointRight) {
         ComPtr<ID2D1PathGeometry> geo;
@@ -362,32 +543,277 @@ void IslandWindow::DrawMediaButtons(ID2D1DeviceContext* dc, float W, float H, fl
         sink->Close();
         dc->FillGeometry(geo.Get(), brush);
     };
+    auto bar = [&](float x0, float y0, float x1, float y1, float r) {
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x0, y0, x1, y1), r, r);
+        dc->FillRoundedRectangle(&rr, brush);
+    };
 
+    brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, alpha));
     for (int i = 0; i < 3; ++i) {
-        const float cx = BtnX(W, i);
-        const float cy = kBtnY;
-        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.10f));
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), kBtnR, kBtnR), brush);
-        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.22f));
-        dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), kBtnR, kBtnR), brush, 1.0f);
-
-        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.92f));
+        const float cx = kBtnCX[i];
+        const float cy = kBtnCY;
         if (i == 0) {
-            // 上一首：左三角 + 左侧竖条
-            fillTriangle(cx + 2.0f, cy, 5.5f, 6.0f, false);
-            dc->FillRectangle(D2D1::RectF(cx - 8.5f, cy - 6.0f, cx - 6.2f, cy + 6.0f), brush);
+            fillTriangle(cx - 1.5f, cy, 9.0f, 10.0f, false);
+            bar(cx + 8.5f, cy - 10.0f, cx + 11.5f, cy + 10.0f, 1.4f);
         } else if (i == 2) {
-            fillTriangle(cx - 2.0f, cy, 5.5f, 6.0f, true);
-            dc->FillRectangle(D2D1::RectF(cx + 6.2f, cy - 6.0f, cx + 8.5f, cy + 6.0f), brush);
+            fillTriangle(cx + 1.5f, cy, 9.0f, 10.0f, true);
+            bar(cx - 11.5f, cy - 10.0f, cx - 8.5f, cy + 10.0f, 1.4f);
         } else if (mediaState_.playing) {
-            // 暂停：两条竖条
-            dc->FillRectangle(D2D1::RectF(cx - 5.0f, cy - 6.0f, cx - 1.6f, cy + 6.0f), brush);
-            dc->FillRectangle(D2D1::RectF(cx + 1.6f, cy - 6.0f, cx + 5.0f, cy + 6.0f), brush);
+            // 暂停：两条圆角竖条
+            bar(cx - 9.5f, cy - 10.5f, cx - 3.0f, cy + 10.5f, 1.6f);
+            bar(cx + 3.0f, cy - 10.5f, cx + 9.5f, cy + 10.5f, 1.6f);
         } else {
             // 播放：右三角
-            fillTriangle(cx + 1.2f, cy, 5.8f, 6.5f, true);
+            fillTriangle(cx + 1.5f, cy, 10.0f, 11.0f, true);
         }
     }
+}
+
+void IslandWindow::DrawExpanded(ID2D1DeviceContext* dc, float W, float H, ID2D1SolidColorBrush* brush) {
+    const float bgFactor = SurfaceOpacityFactor(style_.opacity);
+    auto text = [&](const std::wstring& str, float size, int weight, const D2D1_RECT_F& rect, const D2D1_COLOR_F& color,
+                    DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
+        IDWriteTextFormat* fmt = text_.Format(size, weight, align);
+        text_.Draw(dc, str, rect, fmt, color);
+    };
+
+    // 面板背景：深色渐变 + 高光描边
+    if (bgFactor > 0.0f) {
+        const D2D1_ROUNDED_RECT body =
+            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), kPanelRadius, kPanelRadius);
+        bool filled = false;
+        const D2D1_GRADIENT_STOP stops[2] = {
+            {0.0f, Rgba(0.080f, 0.086f, 0.122f, 0.96f * bgFactor)},
+            {1.0f, Rgba(0.035f, 0.037f, 0.054f, 0.985f * bgFactor)},
+        };
+        ComPtr<ID2D1GradientStopCollection> stopColl;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, stopColl.Put())) && stopColl) {
+            ComPtr<ID2D1LinearGradientBrush> grad;
+            if (SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, H)),
+                    stopColl.Get(), grad.Put())) &&
+                grad) {
+                dc->FillRoundedRectangle(&body, grad.Get());
+                filled = true;
+            }
+        }
+        if (!filled) {
+            brush->SetColor(Rgba(0.045f, 0.048f, 0.065f, 0.96f * bgFactor));
+            dc->FillRoundedRectangle(&body, brush);
+        }
+        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.12f * bgFactor));
+        dc->DrawRoundedRectangle(&body, brush, 1.0f);
+    }
+
+    // 中栏与右栏之间的细分隔线
+    brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.07f));
+    dc->DrawLine(D2D1::Point2F(562.0f, 26.0f), D2D1::Point2F(562.0f, 204.0f), brush, 1.0f);
+
+    // ---------------- 左栏 ----------------
+    text(dateShortText_, 14.5f, 600, D2D1::RectF(kLeftX, 34.0f, 134.0f, 54.0f), kWhite, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    text(weekShortText_, 14.5f, 600, D2D1::RectF(140.0f, 34.0f, 210.0f, 54.0f), kPurple);
+
+    const std::wstring hourPart = clockText_.size() >= 3 ? clockText_.substr(0, 3) : clockText_;
+    const std::wstring minPart = clockText_.size() >= 5 ? clockText_.substr(3) : L"";
+    text(hourPart, 58.0f, 600, D2D1::RectF(20.0f, 62.0f, 137.0f, 136.0f), kPurple, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    text(minPart, 58.0f, 600, D2D1::RectF(137.0f, 62.0f, 280.0f, 136.0f), kLightWhite);
+
+    const float barY = 161.5f;
+    const float barH = 3.5f;
+    auto progress = [&](float x, float pct, const D2D1_COLOR_F& fill) {
+        const float r = barH * 0.5f;
+        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.14f));
+        const D2D1_ROUNDED_RECT track =
+            D2D1::RoundedRect(D2D1::RectF(x, barY, x + kLeftBlockW, barY + barH), r, r);
+        dc->FillRoundedRectangle(&track, brush);
+        const float frac = std::clamp(pct / 100.0f, 0.0f, 1.0f);
+        const float fw = std::max(barH, kLeftBlockW * frac);
+        brush->SetColor(fill);
+        const D2D1_ROUNDED_RECT bar = D2D1::RoundedRect(D2D1::RectF(x, barY, x + fw, barY + barH), r, r);
+        dc->FillRoundedRectangle(&bar, brush);
+    };
+
+    text(L"今日", 11.5f, 500, D2D1::RectF(kLeftX, 138.0f, kLeftX + 40.0f, 160.0f), kPurple);
+    text(std::to_wstring(todayPct_) + L"%", 12.0f, 600, D2D1::RectF(kLeftX + 40.0f, 138.0f, kLeftX + kLeftBlockW, 160.0f),
+         kWhite, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    progress(kLeftX, static_cast<float>(todayPct_), kPurple);
+
+    const float x2 = kLeftX + kLeftBlockW + kLeftGap;
+    text(L"本周", 11.5f, 500, D2D1::RectF(x2, 138.0f, x2 + 40.0f, 160.0f), kSoftGray);
+    text(std::to_wstring(weekPct_) + L"%", 12.0f, 600, D2D1::RectF(x2 + 40.0f, 138.0f, x2 + kLeftBlockW, 160.0f), kWhite,
+         DWRITE_TEXT_ALIGNMENT_TRAILING);
+    progress(x2, static_cast<float>(weekPct_), Rgba(0.86f, 0.87f, 0.92f, 0.95f));
+
+    text(timeFullText_, 10.5f, 400, D2D1::RectF(kLeftX, 172.0f, kLeftX + 100.0f, 190.0f), kGray);
+    text(weekPosText_, 10.5f, 400, D2D1::RectF(x2, 172.0f, x2 + kLeftBlockW, 190.0f), kGray);
+
+    // ---------------- 中栏 ----------------
+    // 专辑封面（圆角裁切）或占位
+    const D2D1_RECT_F coverRect = D2D1::RectF(kCoverX, kCoverY, kCoverX + kCoverSize, kCoverY + kCoverSize);
+    bool drewCover = false;
+    if (coverBitmap_) {
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        if (SUCCEEDED(renderer_->d2dFactory()->CreateRoundedRectangleGeometry(D2D1::RoundedRect(coverRect, 12.0f, 12.0f),
+                                                                              geo.Put())) &&
+            geo) {
+            const D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(coverRect, geo.Get());
+            dc->PushLayer(&lp, nullptr);
+            dc->DrawBitmap(coverBitmap_.Get(), coverRect, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr);
+            dc->PopLayer();
+            drewCover = true;
+        }
+    }
+    if (!drewCover) {
+        const D2D1_ROUNDED_RECT coverBg = D2D1::RoundedRect(coverRect, 12.0f, 12.0f);
+        bool filled = false;
+        const D2D1_GRADIENT_STOP stops[2] = {
+            {0.0f, Rgba(0.26f, 0.25f, 0.56f, 0.95f)},
+            {1.0f, Rgba(0.11f, 0.115f, 0.22f, 0.95f)},
+        };
+        ComPtr<ID2D1GradientStopCollection> stopColl;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, stopColl.Put())) && stopColl) {
+            ComPtr<ID2D1LinearGradientBrush> grad;
+            if (SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(coverRect.left, coverRect.top),
+                                                        D2D1::Point2F(coverRect.right, coverRect.bottom)),
+                    stopColl.Get(), grad.Put())) &&
+                grad) {
+                dc->FillRoundedRectangle(&coverBg, grad.Get());
+                filled = true;
+            }
+        }
+        if (!filled) {
+            brush->SetColor(Rgba(0.16f, 0.17f, 0.30f, 0.94f));
+            dc->FillRoundedRectangle(&coverBg, brush);
+        }
+        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.10f));
+        dc->DrawRoundedRectangle(&coverBg, brush, 1.0f);
+        text(L"♪", 26.0f, 400, coverRect, Rgba(1.0f, 1.0f, 1.0f, 0.72f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    const bool hasMedia = mediaState_.present;
+    if (hasMedia) {
+        text(mediaState_.title, 15.5f, 600, D2D1::RectF(kMidTextX, 28.0f, 556.0f, 50.0f), kWhite);
+        text(mediaState_.artist.empty() ? mediaState_.app : mediaState_.artist, 12.0f, 400,
+             D2D1::RectF(kMidTextX, 50.0f, 556.0f, 68.0f), Rgba(0.68f, 0.69f, 0.73f, 0.90f));
+    } else {
+        text(L"没有正在播放的媒体", 13.0f, 500, D2D1::RectF(kMidTextX, 36.0f, 556.0f, 58.0f), kGray);
+    }
+
+    // 播放进度条与时间
+    const int64_t durMs = hasMedia ? mediaState_.durationMs : 0;
+    int64_t posMs = 0;
+    if (hasMedia && durMs > 0) {
+        posMs = mediaState_.positionMs;
+        if (mediaState_.playing && mediaState_.positionStampMs > 0) {
+            posMs += SteadyNowMs() - mediaState_.positionStampMs;
+        }
+        posMs = std::clamp<int64_t>(posMs, 0, durMs);
+    }
+    const float frac = durMs > 0 ? static_cast<float>(posMs) / static_cast<float>(durMs) : 0.0f;
+    {
+        const float r = kBarH * 0.5f;
+        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.22f));
+        const D2D1_ROUNDED_RECT track = D2D1::RoundedRect(D2D1::RectF(kBarX, kBarY, kBarX + kBarW, kBarY + kBarH), r, r);
+        dc->FillRoundedRectangle(&track, brush);
+        if (frac > 0.0f) {
+            const float fw = std::max(kBarH, kBarW * std::clamp(frac, 0.0f, 1.0f));
+            brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.95f));
+            const D2D1_ROUNDED_RECT played = D2D1::RoundedRect(D2D1::RectF(kBarX, kBarY, kBarX + fw, kBarY + kBarH), r, r);
+            dc->FillRoundedRectangle(&played, brush);
+        }
+        if (durMs > 0) {
+            // 播放位置小圆点
+            const float tx = kBarX + kBarW * std::clamp(frac, 0.0f, 1.0f);
+            const float ty = kBarY + kBarH * 0.5f;
+            brush->SetColor(Rgba(0.400f, 0.408f, 0.961f, 0.35f));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, ty), 6.2f, 6.2f), brush);
+            brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.98f));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(tx, ty), 4.0f, 4.0f), brush);
+        }
+    }
+    if (durMs > 0) {
+        const std::wstring leftTime = FormatMediaTime(posMs);
+        const std::wstring rightTime = L"-" + FormatMediaTime(durMs - posMs);
+        text(leftTime, 10.5f, 400, D2D1::RectF(248.0f, 109.0f, 302.0f, 127.0f), kGray, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        text(rightTime, 10.5f, 400, D2D1::RectF(488.0f, 109.0f, 562.0f, 127.0f), kGray);
+    }
+
+    DrawMediaButtons(dc, brush);
+
+    // ---------------- 右栏：今日日期 ----------------
+    text(todayLine_, 15.0f, 600, D2D1::RectF(kDateX, 28.0f, 712.0f, 50.0f), kRed);
+    text(dayNumberText_, 54.0f, 600, D2D1::RectF(kDateX - 2.0f, 46.0f, 704.0f, 116.0f), kWhite);
+    text(lunarLine_, 11.5f, 400, D2D1::RectF(kDateX, 102.0f, 712.0f, 120.0f), kGray);
+
+    const D2D1_RECT_F tagRect = D2D1::RectF(kDateX, 181.0f, kDateX + kTagW, 206.0f);
+    brush->SetColor(Rgba(0.161f, 0.043f, 0.035f, 0.92f));
+    const D2D1_ROUNDED_RECT tagRR = D2D1::RoundedRect(tagRect, 12.5f, 12.5f);
+    dc->FillRoundedRectangle(&tagRR, brush);
+    brush->SetColor(Rgba(1.0f, 0.271f, 0.227f, 0.28f));
+    dc->DrawRoundedRectangle(&tagRR, brush, 1.0f);
+    text(tagText_, 11.0f, 500, tagRect, Rgba(1.0f, 0.62f, 0.58f, 0.97f), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+    // ---------------- 右栏：月历 ----------------
+    text(monthTitle_, 12.5f, 600, D2D1::RectF(kCalX, 26.0f, kCalX + 48.0f, 46.0f), kWhite);
+    text(yearTitle_, 12.5f, 500, D2D1::RectF(kCalX + 50.0f, 26.0f, kCalX + 110.0f, 46.0f), kGray);
+    auto chevron = [&](float cx, float cy, bool pointLeft) {
+        const float dx = pointLeft ? 2.4f : -2.4f;
+        brush->SetColor(Rgba(0.86f, 0.87f, 0.92f, 0.80f));
+        dc->DrawLine(D2D1::Point2F(cx + dx, cy - 4.6f), D2D1::Point2F(cx - dx, cy), brush, 1.6f);
+        dc->DrawLine(D2D1::Point2F(cx - dx, cy), D2D1::Point2F(cx + dx, cy + 4.6f), brush, 1.6f);
+    };
+    chevron(kCalArrowLX, kCalArrowY, true);
+    chevron(kCalArrowRX, kCalArrowY, false);
+
+    static const wchar_t* kWeekHeads[] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+    for (int i = 0; i < 7; ++i) {
+        const float cx = kCalX + kCalCellW * (static_cast<float>(i) + 0.5f);
+        text(kWeekHeads[i], 10.5f, 500, D2D1::RectF(cx - 14.0f, 50.0f, cx + 14.0f, 66.0f),
+             Rgba(0.62f, 0.63f, 0.68f, 0.78f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    for (int i = 0; i < static_cast<int>(calCells_.size()) && i < 42; ++i) {
+        const CalCell& c = calCells_[static_cast<size_t>(i)];
+        const int row = i / 7;
+        const int col = i % 7;
+        const float cx = kCalX + kCalCellW * (static_cast<float>(col) + 0.5f);
+        const float cy = kCalTop + kCalRowH * static_cast<float>(row);
+        if (c.today) {
+            brush->SetColor(kRed);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), kCalRadius, kCalRadius), brush);
+            brush->SetColor(Rgba(1.0f, 0.5f, 0.45f, 0.35f));
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), kCalRadius + 1.2f, kCalRadius + 1.2f), brush, 1.2f);
+        }
+        D2D1_COLOR_F colr = Rgba(0.95f, 0.96f, 0.98f, 0.92f);
+        int weight = 500;
+        if (c.today) {
+            colr = Rgba(1.0f, 1.0f, 1.0f, 0.98f);
+            weight = 600;
+        } else if (!c.inMonth) {
+            colr = Rgba(1.0f, 1.0f, 1.0f, 0.30f);
+        } else if (c.weekend) {
+            colr = Rgba(1.0f, 1.0f, 1.0f, 0.48f);
+        }
+        text(std::to_wstring(c.day), 12.0f, weight, D2D1::RectF(cx - 14.0f, cy - 12.0f, cx + 14.0f, cy + 12.0f), colr,
+             DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (c.dot != 0) {
+            if (c.dot == 3) {
+                brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.95f));
+            } else if (c.dot == 2) {
+                brush->SetColor(kRed);
+            } else {
+                brush->SetColor(Rgba(0.70f, 0.71f, 0.75f, 0.75f));
+            }
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 13.6f), 1.3f, 1.3f), brush);
+        }
+    }
+
+    // ---------------- 底部系统性能实时数据 ----------------
+    brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.07f));
+    dc->DrawLine(D2D1::Point2F(28.0f, 213.0f), D2D1::Point2F(W - 28.0f, 213.0f), brush, 1.0f);
+    text(perfLine_, 10.0f, 400, D2D1::RectF(20.0f, 214.5f, W - 20.0f, 230.5f), Rgba(0.62f, 0.63f, 0.68f, 0.72f),
+         DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 void IslandWindow::Render() {
@@ -405,12 +831,20 @@ void IslandWindow::Render() {
         return;
     }
 
+    if (state_ == State::Expanded) {
+        EnsureCoverBitmap(dc);
+        DrawExpanded(dc, W, H, brush.Get());
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        if (!surface_.EndDraw()) return;
+        renderer_->Commit();
+        return;
+    }
+
     // 胶囊背景（透明度由桌面美化逐项设置：完全透明时不画背景，只留内容）
     const float bgFactor = SurfaceOpacityFactor(style_.opacity);
     if (bgFactor > 0.0f) {
         const float radius = (H - 1.0f) * 0.5f;
-        const D2D1_ROUNDED_RECT body =
-            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), radius, radius);
+        const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), radius, radius);
         brush->SetColor(Rgba(0.07f, 0.08f, 0.11f, 0.82f * bgFactor));
         dc->FillRoundedRectangle(&body, brush.Get());
         brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.16f * bgFactor));
@@ -430,7 +864,8 @@ void IslandWindow::Render() {
         }
         text(clockText_, 15.0f, 600, D2D1::RectF(0.0f, 0.0f, W, H), Rgba(0.96f, 0.97f, 1.0f, 0.96f),
              DWRITE_TEXT_ALIGNMENT_CENTER);
-    } else if (state_ == State::Capsule) {
+    } else {
+        // Capsule
         text(clockText_, 21.0f, 600, D2D1::RectF(18.0f, 3.0f, 150.0f, 33.0f), Rgba(0.96f, 0.97f, 1.0f, 0.96f));
         text(dateText_, 10.5f, 400, D2D1::RectF(18.0f, 31.0f, 160.0f, 50.0f), Rgba(1.0f, 1.0f, 1.0f, 0.68f));
         if (mediaState_.present) {
@@ -440,49 +875,6 @@ void IslandWindow::Render() {
                  Rgba(0.96f, 0.97f, 1.0f, 0.95f));
             text(mediaState_.artist.empty() ? mediaState_.app : mediaState_.artist, 10.5f, 400,
                  D2D1::RectF(170.0f, 28.0f, W - 18.0f, 47.0f), Rgba(1.0f, 1.0f, 1.0f, 0.66f));
-        }
-    } else {
-        // Expanded
-        text(clockText_, 26.0f, 600, D2D1::RectF(20.0f, 10.0f, 180.0f, 48.0f), Rgba(0.96f, 0.97f, 1.0f, 0.97f));
-        text(dateText_, 11.0f, 400, D2D1::RectF(20.0f, 47.0f, 190.0f, 66.0f), Rgba(1.0f, 1.0f, 1.0f, 0.70f));
-        text(cpuText_, 11.5f, 500, D2D1::RectF(W - 250.0f, 10.0f, W - 20.0f, 27.0f), Rgba(1.0f, 1.0f, 1.0f, 0.90f),
-             DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(netText_, 10.0f, 400, D2D1::RectF(W - 250.0f, 27.0f, W - 20.0f, 43.0f), Rgba(1.0f, 1.0f, 1.0f, 0.62f),
-             DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(diskText_, 10.0f, 400, D2D1::RectF(W - 250.0f, 43.0f, W - 20.0f, 59.0f), Rgba(1.0f, 1.0f, 1.0f, 0.62f),
-             DWRITE_TEXT_ALIGNMENT_TRAILING);
-
-        if (mediaState_.present) {
-            text(mediaState_.title, 14.5f, 600, D2D1::RectF(20.0f, 68.0f, W - 172.0f, 90.0f),
-                 Rgba(0.97f, 0.98f, 1.0f, 0.96f));
-            text(mediaState_.artist.empty() ? mediaState_.app : mediaState_.artist, 11.0f, 400,
-                 D2D1::RectF(20.0f, 90.0f, W - 172.0f, 109.0f), Rgba(1.0f, 1.0f, 1.0f, 0.66f));
-            DrawMediaButtons(dc, W, H, s, brush.Get());
-        } else {
-            text(L"没有正在播放的媒体", 12.0f, 400, D2D1::RectF(20.0f, 74.0f, W - 20.0f, 100.0f),
-                 Rgba(1.0f, 1.0f, 1.0f, 0.45f));
-        }
-
-        // 频谱：底部 20 根圆角柱
-        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.08f));
-        dc->DrawLine(D2D1::Point2F(20.0f, 115.0f), D2D1::Point2F(W - 20.0f, 115.0f), brush.Get(), 1.0f);
-        const float x0 = 20.0f;
-        const float x1 = W - 20.0f;
-        const float barTop = 121.0f;
-        const float barBottom = 160.0f;
-        const float maxH = barBottom - barTop;
-        const float gap = 4.0f;
-        const float barW = ((x1 - x0) - gap * (kSpectrumBands - 1)) / static_cast<float>(kSpectrumBands);
-        for (int b = 0; b < kSpectrumBands; ++b) {
-            const float v = std::clamp(bands_[b], 0.0f, 1.0f);
-            const float bh = std::max(2.0f, v * maxH);
-            const float bx = x0 + static_cast<float>(b) * (barW + gap);
-            const float t = static_cast<float>(b) / static_cast<float>(kSpectrumBands - 1);
-            brush->SetColor(Rgba(0.45f + 0.35f * t, 0.82f - 0.10f * t, 1.0f,
-                                 v > 0.01f ? 0.55f + 0.35f * v : 0.22f));
-            const D2D1_ROUNDED_RECT bar =
-                D2D1::RoundedRect(D2D1::RectF(bx, barBottom - bh, bx + barW, barBottom), barW * 0.5f, barW * 0.5f);
-            dc->FillRoundedRectangle(&bar, brush.Get());
         }
     }
 
@@ -515,23 +907,6 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mediaState_ = media_.TakeState();
             if (visible_ && renderer_) Render();
             return 0;
-        case kMsgSpectrum: {
-            if (!visible_ || !renderer_ || state_ != State::Expanded) return 0;
-            float next[kSpectrumBands]{};
-            spectrum_.TakeBands(next, kSpectrumBands);
-            bool changed = false;
-            for (int i = 0; i < kSpectrumBands; ++i) {
-                if (std::fabs(next[i] - drawnBands_[i]) > 0.004f) {
-                    changed = true;
-                    break;
-                }
-            }
-            if (!changed) return 0;
-            std::memcpy(bands_, next, sizeof(bands_));
-            std::memcpy(drawnBands_, next, sizeof(drawnBands_));
-            Render();
-            return 0;
-        }
         case WM_TIMER:
             if (wp == kTimerClock) {
                 UpdateClockAndStats(false);
@@ -570,6 +945,30 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const float lx = static_cast<float>(GET_X_LPARAM(lp)) / s;
             const float ly = static_cast<float>(GET_Y_LPARAM(lp)) / s;
             if (state_ == State::Expanded) {
+                const int arrow = HitCalendarArrow(lx, ly);
+                if (arrow >= 0) {
+                    int y = calYear_;
+                    int m = calMonth_;
+                    if (arrow == 0) {
+                        if (--m < 1) {
+                            m = 12;
+                            --y;
+                        }
+                    } else {
+                        if (++m > 12) {
+                            m = 1;
+                            ++y;
+                        }
+                    }
+                    if (y >= 1900 && y <= 2100) {
+                        calYear_ = y;
+                        calMonth_ = m;
+                        BuildCalendar();
+                        log::Line(L"Island: calendar -> %ls %ls", yearTitle_.c_str(), monthTitle_.c_str());
+                        Render();
+                    }
+                    return 0;
+                }
                 int which = -1;
                 if (HitMediaButton(lx, ly, &which)) {
                     MediaCommand cmd = MediaCommand::PlayPause;
@@ -597,12 +996,13 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const float ly = static_cast<float>(pt.y) / s;
             const float W = LogicalWidth(state_);
             const float H = LogicalHeight(state_);
-            const float r = H * 0.5f;
+            const float r = state_ == State::Expanded ? kPanelRadius : H * 0.5f;
             bool inside = lx >= 0.0f && lx <= W && ly >= 0.0f && ly <= H;
-            if (inside && (lx < r || lx > W - r)) {
-                const float cx = lx < r ? r : W - r;
+            if (inside) {
+                const float cx = std::clamp(lx, r, W - r);
+                const float cy = std::clamp(ly, r, H - r);
                 const float dx = lx - cx;
-                const float dy = ly - H * 0.5f;
+                const float dy = ly - cy;
                 if (dx * dx + dy * dy > r * r) inside = false;
             }
             return inside ? HTCLIENT : HTTRANSPARENT;

@@ -58,6 +58,10 @@ public:
     void SetHiddenIconHandler(std::function<void(size_t, const std::wstring&)> handler) {
         hiddenIconActivate_ = std::move(handler);
     }
+    // 隐藏托盘图标：右键第 index 个（弹出应用右键菜单，如退出）
+    void SetHiddenIconContextHandler(std::function<void(size_t, const std::wstring&)> handler) {
+        hiddenIconContext_ = std::move(handler);
+    }
     // 开关控件：0 = Wi-Fi，1 = 蓝牙，2 = 静音；on 为目标状态
     void SetToggleHandler(std::function<void(int, bool)> handler) { toggle_ = std::move(handler); }
     // 滑杆控件：0 = 音量（0..100），1 = 亮度（0..100）
@@ -134,6 +138,7 @@ private:
     std::function<void(const std::wstring&)> contextMenu_;
     std::function<void()> hidden_;
     std::function<void(size_t, const std::wstring&)> hiddenIconActivate_;
+    std::function<void(size_t, const std::wstring&)> hiddenIconContext_;
     std::function<void(int, bool)> toggle_;
     std::function<void(int, int)> slider_;
 };

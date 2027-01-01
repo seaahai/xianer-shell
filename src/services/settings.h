@@ -53,6 +53,7 @@ struct Settings {
     bool dockHideTaskbar = false;     // Dock 代替任务栏：自动隐藏并把系统任务栏移出屏幕（Dock 隐藏时自动还原）
     bool dockFloating = false;        // 浮动显示：不注册 AppBar、不占用屏幕空间，最大化窗口可延伸到屏幕底部
     bool islandVisible = true;        // 顶部灵动岛是否显示
+    bool spectrumWidget = false;      // 桌面组件：音频频谱（独立桌面小部件，默认关闭）
     std::wstring dockMonitor;         // Dock 所在显示器设备名（空 = 主显示器）
     std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）
     SurfaceSettings dockSurface;      // Dock 透明度与位置偏移

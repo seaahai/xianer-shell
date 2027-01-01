@@ -894,6 +894,17 @@ LRESULT TrayPanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_RBUTTONUP: {
             const int x = GET_X_LPARAM(lp);
             const int y = GET_Y_LPARAM(lp);
+            const Hit h = HitTest(x, y);
+            if (h.kind == Hit::Icon && h.index >= 0 && h.index < static_cast<int>(hiddenIcons_.size())) {
+                // 隐藏托盘图标右键：收起面板，在系统溢出浮层里对该图标发右键（弹出应用菜单，如退出）
+                log::Line(L"TrayPanel: hidden icon context menu '%ls' [%d]", hiddenIcons_[h.index].name.c_str(),
+                          h.index);
+                const std::wstring name = hiddenIcons_[h.index].name;
+                const size_t index = static_cast<size_t>(h.index);
+                Hide();
+                if (hiddenIconContext_) hiddenIconContext_(index, name);
+                return 0;
+            }
             const int idx = HitRow(x, y);
             if (idx >= 0 && idx < static_cast<int>(items_.size())) {
                 const std::wstring id = items_[static_cast<size_t>(idx)].id;

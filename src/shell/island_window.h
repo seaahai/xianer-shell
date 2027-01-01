@@ -2,16 +2,19 @@
 
 #include <windows.h>
 
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "core/com_ptr.h"
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
 #include "platform/monitor.h"
 #include "services/media_session.h"
 #include "services/settings.h"
-#include "services/spectrum.h"
 #include "services/sysmonitor.h"
 
 namespace xs {
@@ -19,8 +22,13 @@ namespace xs {
 // 顶部居中的灵动岛：
 //   Sliver   (168x36)  时钟 + 播放指示点
 //   Capsule  (360x56)  悬停展开：时钟/日期 + 媒体标题或 CPU/内存
-//   Expanded (440x172) 点击展开：时钟、系统监控、媒体信息与控制按钮、实时频谱
-// 纯 GPU 合成、不可激活；隐藏时停止媒体/频谱工作线程并释放渲染器。
+//   Expanded (940x232) 点击展开的三栏面板：
+//     左栏：日期 + 大号时钟（冒号紫色/分钟浅白）+ 今日/本周进度条 + 秒表/周几
+//     中栏：专辑封面 + 标题/歌手 + 播放进度条与时间 + 上一首/播放暂停/下一首
+//     右栏：今天 · 星期X + 大号日期 + 农历与 ISO 周数 + 今日节日标签 + 可翻页月历
+//     底部：系统性能实时数据（CPU/内存、网络、磁盘）
+// 音频频谱已拆为独立的桌面组件（SpectrumWidget）。
+// 纯 GPU 合成、不可激活；隐藏时停止媒体工作线程并释放渲染器。
 class IslandWindow {
 public:
     enum class State {
@@ -49,6 +57,16 @@ public:
     static const wchar_t* StateName(State s);
 
 private:
+    struct CalCell {
+        int year = 0;
+        int month = 0;
+        int day = 0;
+        bool inMonth = true;
+        bool today = false;
+        bool weekend = false;
+        int dot = 0;  // 0 无，1 节气（灰点），2 节日（红点），3 今天（白点）
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -61,9 +79,14 @@ private:
     void StartCollapse(UINT ms);
     void CancelCollapse();
     void UpdateClockAndStats(bool force);
+    void RebuildDateTexts(const SYSTEMTIME& st);
+    void BuildCalendar();
     void Render();
-    void DrawMediaButtons(ID2D1DeviceContext* dc, float W, float H, float s, ID2D1SolidColorBrush* brush);
+    void DrawExpanded(ID2D1DeviceContext* dc, float W, float H, ID2D1SolidColorBrush* brush);
+    void DrawMediaButtons(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush);
+    void EnsureCoverBitmap(ID2D1DeviceContext* dc);
     bool HitMediaButton(float lx, float ly, int* which) const;
+    int HitCalendarArrow(float lx, float ly) const;
     float DpiScale() const;
     float LogicalWidth(State s) const;
     float LogicalHeight(State s) const;
@@ -85,20 +108,40 @@ private:
 
     MediaSessionMonitor media_;
     MediaState mediaState_;
-    SpectrumCapture spectrum_;
     SystemMonitor sysmon_;
     SystemStats stats_;
-    std::wstring clockText_;
-    std::wstring dateText_;
-    std::wstring cpuText_;
-    std::wstring ramText_;
-    std::wstring netText_;
-    std::wstring diskText_;
+
+    // 文本缓存
+    std::wstring clockText_;       // "HH:MM"
+    std::wstring dateText_;        // "12月31日 周四"（Capsule）
+    std::wstring dateShortText_;   // "1月1日"
+    std::wstring weekShortText_;   // "周五"
+    std::wstring todayLine_;       // "今天 · 星期五"
+    std::wstring dayNumberText_;   // "1"
+    std::wstring lunarLine_;       // "冬月廿四 · 第53周"
+    std::wstring tagText_;         // "今日 · 元旦节"
+    std::wstring timeFullText_;    // "19:13:40"
+    std::wstring weekPosText_;     // "周5/7"
+    std::wstring monthTitle_;      // "一月"
+    std::wstring yearTitle_;       // "2027"
+    std::wstring perfLine_;        // "CPU 12%  内存 64%    ↓ …  ↑ …    磁盘 读 …  写 …"
+
+    int lastYear_ = -1;
+    int lastMonth_ = -1;
     int lastHour_ = -1;
     int lastMinute_ = -1;
     int lastDay_ = -1;
-    float bands_[kSpectrumBands]{};
-    float drawnBands_[kSpectrumBands]{};
+    int todayYear_ = 0;
+    int todayMonth_ = 0;
+    int todayDay_ = 0;
+    int todayPct_ = 0;
+    int weekPct_ = 0;
+    int calYear_ = 0;
+    int calMonth_ = 0;
+    std::vector<CalCell> calCells_;
+
+    std::shared_ptr<const std::vector<uint8_t>> coverSource_;
+    ComPtr<ID2D1Bitmap1> coverBitmap_;
 
     UINT_PTR clockTimer_ = 0;
     UINT_PTR collapseTimer_ = 0;
@@ -111,12 +154,45 @@ inline std::wstring IslandFormatClock(const SYSTEMTIME& st) {
     return buf;
 }
 
+inline std::wstring IslandFormatFullClock(const SYSTEMTIME& st) {
+    wchar_t buf[16]{};
+    swprintf_s(buf, L"%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+
+inline std::wstring IslandFormatMonthDay(const SYSTEMTIME& st) {
+    wchar_t buf[32]{};
+    swprintf_s(buf, L"%u月%u日", st.wMonth, st.wDay);
+    return buf;
+}
+
+// 周日=0..周六=6 -> "周日".."周六" / "星期日".."星期六"
+inline const wchar_t* IslandWeekdayShort(int wday) {
+    static const wchar_t* kShort[] = {L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+    return kShort[(wday >= 0 && wday < 7) ? wday : 0];
+}
+
 inline std::wstring IslandFormatDate(const SYSTEMTIME& st) {
-    static const wchar_t* kWeek[] = {L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
     const int wd = (st.wDayOfWeek >= 0 && st.wDayOfWeek < 7) ? st.wDayOfWeek : 0;
     wchar_t buf[48]{};
-    swprintf_s(buf, L"%u月%u日 %ls", st.wMonth, st.wDay, kWeek[wd]);
+    swprintf_s(buf, L"%u月%u日 %ls", st.wMonth, st.wDay, IslandWeekdayShort(wd));
     return buf;
+}
+
+// 今日时间进度（0..100）：minutesOfDay = hour*60+minute
+inline int IslandTimeProgressPercent(int minutesOfDay) {
+    if (minutesOfDay < 0) minutesOfDay = 0;
+    if (minutesOfDay > 1440) minutesOfDay = 1440;
+    return static_cast<int>(lround(minutesOfDay * 100.0 / 1440.0));
+}
+
+// 本周时间进度（0..100）：weekdayMon0 = 0(周一)..6(周日)
+inline int IslandWeekProgressPercent(int weekdayMon0, int minutesOfDay) {
+    if (weekdayMon0 < 0) weekdayMon0 = 0;
+    if (weekdayMon0 > 6) weekdayMon0 = 6;
+    if (minutesOfDay < 0) minutesOfDay = 0;
+    if (minutesOfDay > 1440) minutesOfDay = 1440;
+    return static_cast<int>(lround((weekdayMon0 * 1440 + minutesOfDay) * 100.0 / 10080.0));
 }
 
 inline std::wstring IslandFormatStatsLine(const SystemStats& stats) {

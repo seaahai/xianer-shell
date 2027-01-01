@@ -18,6 +18,7 @@
 #include "services/asset_cache.h"
 #include "services/desktop_icons.h"
 #include "services/media_session.h"
+#include "services/lunar.h"
 #include "services/online_library.h"
 #include "services/settings.h"
 #include "services/taskbar_hide.h"
@@ -1184,6 +1185,103 @@ void TestIslandFormat() {
     stats.diskReadBytesPerSec = 0.0;
     stats.diskWriteBytesPerSec = 512.0;
     CHECK(IslandFormatDiskLine(stats) == L"磁盘 读 0 B/s  写 512 B/s");
+
+    // 完整时钟、月日、星期、进度百分比
+    using xs::IslandFormatFullClock;
+    using xs::IslandFormatMonthDay;
+    using xs::IslandTimeProgressPercent;
+    using xs::IslandWeekProgressPercent;
+    using xs::IslandWeekdayShort;
+    CHECK(IslandFormatFullClock(st) == L"23:41:07");
+    st.wMonth = 1;
+    st.wDay = 1;
+    CHECK(IslandFormatMonthDay(st) == L"1月1日");
+    CHECK(std::wstring(IslandWeekdayShort(5)) == L"周五");
+    CHECK(std::wstring(IslandWeekdayShort(-1)) == L"周日");
+    CHECK(std::wstring(IslandWeekdayShort(99)) == L"周日");
+    // 参考截图：19:13 周五 -> 今日 80%，本周 69%
+    CHECK(IslandTimeProgressPercent(19 * 60 + 13) == 80);
+    CHECK(IslandWeekProgressPercent(4, 19 * 60 + 13) == 69);
+    CHECK(IslandTimeProgressPercent(0) == 0);
+    CHECK(IslandTimeProgressPercent(1440) == 100);
+    CHECK(IslandWeekProgressPercent(0, 0) == 0);
+    CHECK(IslandWeekProgressPercent(6, 1440) == 100);
+    CHECK(IslandTimeProgressPercent(-5) == 0);
+    CHECK(IslandWeekProgressPercent(99, 99999) == 100);
+}
+
+void TestLunarCalendar() {
+    using namespace xs;
+
+    // ISO 周：2027-01-01 是周五，属 2026 年第 53 周
+    CHECK(IsoWeekNumber(2027, 1, 1) == 53);
+    CHECK(IsoWeekNumber(2026, 12, 31) == 53);
+    CHECK(IsoWeekNumber(2026, 1, 1) == 1);
+    CHECK(IsoWeekNumber(2024, 12, 30) == 1);  // 属 2025-W01
+    CHECK(IsoWeekNumber(2027, 1, 4) == 1);
+    CHECK(IsoWeekNumber(2023, 1, 1) == 52);
+    // 周一=0..周日=6
+    CHECK(MondayBasedWeekday(2027, 1, 1) == 4);
+    CHECK(MondayBasedWeekday(2027, 1, 4) == 0);
+    CHECK(MondayBasedWeekday(2027, 1, 3) == 6);
+    CHECK(DaysInMonth(2024, 2) == 29);
+    CHECK(DaysInMonth(2025, 2) == 28);
+    CHECK(DaysInMonth(2027, 1) == 31);
+
+    // 公历转农历：参考日期 2027-01-01 = 冬月廿四
+    LunarDate ld = SolarToLunar(2027, 1, 1);
+    CHECK(ld.valid() && ld.year == 2026 && ld.month == 11 && ld.day == 24 && !ld.leap);
+    CHECK(LunarDateText(ld) == L"冬月廿四");
+    CHECK(LunarMonthName(11) == L"冬月");
+    CHECK(LunarMonthName(12) == L"腊月");
+    CHECK(LunarDayName(1) == L"初一");
+    CHECK(LunarDayName(10) == L"初十");
+    CHECK(LunarDayName(21) == L"廿一");
+    CHECK(LunarDayName(30) == L"三十");
+
+    // 春节（正月初一）
+    CHECK(LunarDateText(SolarToLunar(2024, 2, 10)) == L"正月初一");
+    CHECK(LunarDateText(SolarToLunar(2025, 1, 29)) == L"正月初一");
+    CHECK(LunarDateText(SolarToLunar(2026, 2, 17)) == L"正月初一");
+    CHECK(LunarDateText(SolarToLunar(2027, 2, 6)) == L"正月初一");
+    CHECK(LunarFestival(2024, 2, 10) == L"春节");
+    CHECK(LunarDateText(SolarToLunar(2027, 2, 5)) == L"腊月廿九");
+    CHECK(LunarFestival(2027, 2, 5) == L"除夕");
+    // 闰月：2023 闰二月（2023-03-22 闰二月初一），2025 闰六月（2025-07-25 闰六月初一）
+    ld = SolarToLunar(2023, 3, 22);
+    CHECK(ld.valid() && ld.month == 2 && ld.day == 1 && ld.leap);
+    CHECK(LunarDateText(ld) == L"闰二月初一");
+    ld = SolarToLunar(2025, 7, 25);
+    CHECK(ld.valid() && ld.month == 6 && ld.day == 1 && ld.leap);
+    CHECK(LunarDateText(ld) == L"闰六月初一");
+    CHECK(LunarDateText(SolarToLunar(2023, 3, 21)) == L"二月三十");
+    CHECK(LunarDateText(SolarToLunar(2025, 7, 24)) == L"六月三十");
+
+    // 农历节日
+    CHECK(LunarFestival(2027, 1, 15) == L"腊八节");
+    CHECK(LunarFestival(2026, 3, 3) == L"元宵节");
+    CHECK(LunarFestival(2026, 6, 19) == L"端午节");
+    CHECK(LunarFestival(2026, 9, 25) == L"中秋节");
+    // 公历节日优先
+    CHECK(SolarFestival(2027, 1, 1) == L"元旦节");
+    CHECK(FestivalName(2027, 1, 1) == L"元旦节");
+    CHECK(FestivalName(2027, 10, 1) == L"国庆节");
+    CHECK(FestivalName(2027, 1, 6).empty());
+
+    // 节气：2027-01-05 小寒，2027-01-20 大寒
+    CHECK(SolarTermName(2027, 1, 5) == L"小寒");
+    CHECK(SolarTermName(2027, 1, 20) == L"大寒");
+    CHECK(SolarTermName(2027, 1, 6).empty());
+    CHECK(SolarTermName(2026, 12, 22) == L"冬至");
+    CHECK(SolarTermName(2027, 2, 4) == L"立春");
+    CHECK(SolarTermName(2027, 3, 21) == L"春分");
+
+    // 边界：超出历法范围返回无效
+    CHECK(!SolarToLunar(1899, 12, 31).valid());
+    CHECK(!SolarToLunar(1900, 1, 30).valid());
+    CHECK(LunarDateText(SolarToLunar(1900, 1, 31)) == L"正月初一");
+    CHECK(SolarTermName(1899, 1, 5).empty());
+    CHECK(SolarTermName(2100, 1, 5).empty());
 }
 
 void TestSettingsIslandRoundTrip() {
@@ -1204,6 +1302,24 @@ void TestSettingsIslandRoundTrip() {
     Settings bad;
     CHECK(SettingsStore::FromJson("{\"island\":{\"visible\":\"no\"}}", bad, &err));
     CHECK(bad.islandVisible);
+
+    // 桌面组件开关：widgets.spectrum 默认关闭，可往返
+    Settings ws;
+    CHECK(!ws.spectrumWidget);
+    CHECK(SettingsStore::ToJson(ws).find("\"spectrum\"") != std::string::npos);
+    ws.spectrumWidget = true;
+    const std::string wjson = SettingsStore::ToJson(ws);
+    CHECK(wjson.find("\"widgets\"") != std::string::npos);
+    Settings wback;
+    CHECK(SettingsStore::FromJson(wjson, wback, &err));
+    CHECK(wback.spectrumWidget);
+    // 旧文件没有 widgets 字段时默认关闭；类型不符时保留默认
+    Settings wold;
+    CHECK(SettingsStore::FromJson("{\"version\":1}", wold, &err));
+    CHECK(!wold.spectrumWidget);
+    Settings wbad;
+    CHECK(SettingsStore::FromJson("{\"widgets\":{\"spectrum\":\"yes\"}}", wbad, &err));
+    CHECK(!wbad.spectrumWidget);
 }
 
 void TestLaunchpadAnim() {
@@ -1832,6 +1948,7 @@ int main() {
     TestSpectrum();
     TestSysMonitor();
     TestIslandFormat();
+    TestLunarCalendar();
     TestSettingsIslandRoundTrip();
     TestLaunchpadAnim();
     TestAssetCache();

@@ -78,6 +78,7 @@ set(XIANER_CORE_SOURCES
   src/services/desktop_icons.cpp
   src/services/http.cpp
   src/services/asset_cache.cpp
+  src/services/lunar.cpp
   src/services/media_session.cpp
   src/services/online_library.cpp
   src/services/quick_controls.cpp
@@ -106,6 +107,7 @@ add_executable(XianerShell WIN32
   src/shell/island_window.cpp
   src/shell/launchpad_window.cpp
   src/shell/panel_window.cpp
+  src/shell/spectrum_widget.cpp
   src/shell/tray_panel.cpp
   ${XIANER_CORE_SOURCES}
   res/app.rc

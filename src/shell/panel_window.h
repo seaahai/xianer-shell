@@ -36,6 +36,7 @@ struct PanelActions {
     std::function<void(int mode)> setDesktopIcons;        // 桌面图标：0 显示（关闭） / 1 双击隐藏 / 2 完全隐藏
     std::function<void(bool visible)> setDockTrayVisible;
     std::function<void(bool visible)> setIslandVisible;
+    std::function<void(bool visible)> setSpectrumWidget;  // 桌面组件：音频频谱
     std::function<void(const SurfaceSettings& style)> setDockSurface;
     std::function<void(const SurfaceSettings& style)> setIslandSurface;
     std::function<void(std::vector<DockItem> items)> setDockItems;
@@ -112,6 +113,7 @@ private:
         ActToggleDesktopIcons,  // 桌面图标卡片右侧内联开关：隐藏图标（显示 <-> 隐藏）
         ActToggleDockTray,
         ActToggleIsland,
+        ActToggleSpectrumWidget,  // 桌面组件：音频频谱开关
         ActOpacitySlider,      // param = item（0 Dock / 1 灵动岛）：拖动/点击透明度滑杆 0..100
         ActSurfaceStep,        // param = item*100 + axis*10 + 方向（0 = −step / 1 = +step）
         ActSurfaceReset,       // param = item：位置归零

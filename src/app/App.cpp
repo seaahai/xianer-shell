@@ -20,6 +20,7 @@
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
 #include "shell/tray_panel.h"
+#include "shell/spectrum_widget.h"
 
 namespace xs {
 namespace {
@@ -230,6 +231,11 @@ int App::Run(int showCmd) {
                 if (trayPanel_) trayPanel_->Hide();
                 if (mirror_) mirror_->ActivateHiddenTray(index, name);
             });
+            trayPanel_->SetHiddenIconContextHandler([this](size_t index, const std::wstring& name) {
+                log::Line(L"App: hidden tray icon context menu '%ls' [%zu]", name.c_str(), index);
+                if (trayPanel_) trayPanel_->Hide();
+                if (mirror_) mirror_->ContextMenuHiddenTray(index, name);
+            });
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
             });
@@ -265,6 +271,14 @@ int App::Run(int showCmd) {
         } else {
             log::Line(L"Island window unavailable; continuing without it.");
             island_.reset();
+        }
+        spectrumWidget_ = std::make_unique<SpectrumWidget>(hinst_);
+        if (spectrumWidget_->Create()) {
+            spectrumWidget_->SetMonitor(settingsData_.islandMonitor);
+            if (settingsData_.spectrumWidget) spectrumWidget_->Show();
+        } else {
+            log::Line(L"Spectrum widget unavailable; continuing without it.");
+            spectrumWidget_.reset();
         }
         InitPanel();
         ApplyStartupWallpaper();
@@ -365,6 +379,7 @@ void App::InitPanel() {
     };
     actions.setDockTrayVisible = [this](bool visible) { SetDockTrayVisible(visible); };
     actions.setIslandVisible = [this](bool visible) { SetIslandVisible(visible); };
+    actions.setSpectrumWidget = [this](bool visible) { SetSpectrumWidget(visible); };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
     actions.setDockSurface = [this](const SurfaceSettings& style) { SetDockSurface(style); };
     actions.setIslandSurface = [this](const SurfaceSettings& style) { SetIslandSurface(style); };
@@ -667,6 +682,20 @@ void App::SetIslandSurface(const SurfaceSettings& style) {
     if (panel_) panel_->Refresh();
 }
 
+void App::SetSpectrumWidget(bool visible) {
+    settingsData_.spectrumWidget = visible;
+    MarkSettingsDirty();
+    if (spectrumWidget_) {
+        if (visible) {
+            spectrumWidget_->Show();
+        } else {
+            spectrumWidget_->Hide();
+        }
+    }
+    log::Line(L"Spectrum: desktop widget %ls", visible ? L"on" : L"off");
+    if (panel_) panel_->Refresh();
+}
+
 void App::SetDockMonitor(const std::wstring& device) {
     settingsData_.dockMonitor = device;
     MarkSettingsDirty();
@@ -678,6 +707,7 @@ void App::SetIslandMonitor(const std::wstring& device) {
     settingsData_.islandMonitor = device;
     MarkSettingsDirty();
     if (island_) island_->SetMonitor(device);
+    if (spectrumWidget_) spectrumWidget_->SetMonitor(device);
     log::Line(L"Display: island monitor -> '%ls'", device.empty() ? L"(primary)" : device.c_str());
 }
 
@@ -1046,6 +1076,7 @@ void App::Shutdown() {
     desktopIcons_.Shutdown();
     panel_.reset();
     launchpad_.reset();
+    spectrumWidget_.reset();
     island_.reset();
     if (quick_) {
         quick_->Stop();

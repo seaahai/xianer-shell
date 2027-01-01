@@ -38,6 +38,7 @@ constexpr UINT kMsgActivateTray = WM_APP + 14;
 constexpr UINT kMsgTrayMenu = WM_APP + 15;
 constexpr UINT kMsgStartMenu = WM_APP + 16;
 constexpr UINT kMsgActivateHidden = WM_APP + 17;
+constexpr UINT kMsgHiddenContext = WM_APP + 19;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -246,6 +247,9 @@ struct TaskbarMirror::Impl {
     size_t pendingHiddenIndex = 0;
     std::wstring pendingHiddenName;
     bool hasPendingHidden = false;
+    size_t pendingHiddenCtxIndex = 0;
+    std::wstring pendingHiddenCtxName;
+    bool hasPendingHiddenCtx = false;
 
     // 以下只在镜像线程（STA）访问
     ComPtr<IUIAutomation> uia;
@@ -289,6 +293,7 @@ struct TaskbarMirror::Impl {
     void CloseOverflowFlyout(HWND fly, IUIAutomationElement* flyEl, IUIAutomationElement* overflow);
     bool CaptureHiddenIcons(std::vector<HiddenTrayIcon>& out);
     void ActivateHiddenOnThread(size_t index, const std::wstring& name);
+    void ContextMenuHiddenOnThread(size_t index, const std::wstring& name);
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -1389,6 +1394,78 @@ void TaskbarMirror::Impl::ActivateHiddenOnThread(size_t index, const std::wstrin
               matchedByName ? L"name" : L"index", ok ? L"ok" : L"failed");
 }
 
+void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wstring& name) {
+    if (!EnsureUia()) return;
+    ComPtr<IUIAutomationElement> overflow = FindOverflowElement();
+    if (!overflow) {
+        log::Line(L"HiddenTray: menu '%ls' -> overflow button gone", name.c_str());
+        return;
+    }
+    if (!InvokeUia(overflow.Get())) return;
+    const HWND fly = FindOverflowFlyout(900);
+    if (!fly) {
+        log::Line(L"HiddenTray: menu '%ls' -> flyout did not open", name.c_str());
+        return;
+    }
+    Sleep(260);
+    ComPtr<IUIAutomationElement> flyEl;
+    ComPtr<IUIAutomationElement> chosen;
+    bool matchedByName = false;
+    if (SUCCEEDED(uia->ElementFromHandle(fly, flyEl.Put())) && flyEl) {
+        ComPtr<IUIAutomationCondition> cond = MakeCond(UIA_AutomationIdPropertyId, L"NotifyItemIcon");
+        ComPtr<IUIAutomationElementArray> arr;
+        if (cond && SUCCEEDED(flyEl->FindAll(TreeScope_Descendants, cond.Get(), arr.Put())) && arr) {
+            int len = 0;
+            arr->get_Length(&len);
+            ComPtr<IUIAutomationElement> atIndex;
+            for (int i = 0; i < len; ++i) {
+                ComPtr<IUIAutomationElement> el;
+                if (FAILED(arr->GetElement(i, el.Put())) || !el) continue;
+                if (static_cast<size_t>(i) == index) atIndex = el;
+                if (!name.empty() && !matchedByName) {
+                    BSTR nm = nullptr;
+                    el->get_CurrentName(&nm);
+                    const std::wstring nmTrim = TrimCopy(nm ? nm : L"");
+                    if (nm) SysFreeString(nm);
+                    if (nmTrim == name) {
+                        chosen = el;
+                        matchedByName = true;
+                    }
+                }
+            }
+            if (!chosen) chosen = atIndex;
+        }
+    }
+    RECT br{};
+    if (!chosen || FAILED(chosen->get_CurrentBoundingRectangle(&br)) || br.right <= br.left ||
+        br.bottom <= br.top) {
+        if (IsWindow(fly) && IsWindowVisible(fly)) CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+        log::Line(L"HiddenTray: menu '%ls' [%zu] -> icon not found in flyout", name.c_str(), index);
+        return;
+    }
+    const int cx = (br.left + br.right) / 2;
+    const int cy = (br.top + br.bottom) / 2;
+    SetCursorPos(cx, cy);
+    Sleep(40);
+    SetCursorPos(cx, cy);
+    Sleep(30);
+    INPUT in[2]{};
+    in[0].type = INPUT_MOUSE;
+    in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
+    in[1].type = INPUT_MOUSE;
+    in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    const UINT sent = SendInput(2, in, sizeof(INPUT));
+    Sleep(360);
+    // 右键后若前台仍是溢出浮层（没有弹出菜单），把浮层收起；否则菜单是独立弹窗，等用户操作即可
+    const HWND fgNow = GetForegroundWindow();
+    if (IsWindow(fly) && IsWindowVisible(fly) && fgNow == fly) {
+        CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+    }
+    log::Line(L"HiddenTray: context menu '%ls' [%zu] (%ls) at %d,%d -> %ls (fg %p)", name.c_str(), index,
+              matchedByName ? L"name" : L"index", cx, cy, sent == 2 ? L"ok" : L"failed",
+              static_cast<void*>(fgNow));
+}
+
 void TaskbarMirror::Impl::OpenStartMenuOnThread(const RECT* dockBar) {
     const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (tray && EnsureUia()) {
@@ -1595,6 +1672,20 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 hasPendingHidden = false;
             }
             ActivateHiddenOnThread(index, name);
+            return 0;
+        }
+        case kMsgHiddenContext: {
+            size_t index = 0;
+            std::wstring name;
+            {
+                std::lock_guard lk(mutex);
+                if (!hasPendingHiddenCtx) return 0;
+                index = pendingHiddenCtxIndex;
+                name = std::move(pendingHiddenCtxName);
+                pendingHiddenCtxName.clear();
+                hasPendingHiddenCtx = false;
+            }
+            ContextMenuHiddenOnThread(index, name);
             return 0;
         }
         case WM_CLOSE:
@@ -1805,6 +1896,18 @@ void TaskbarMirror::ActivateHiddenTray(size_t index, const std::wstring& name) {
     }
     const HWND w = impl_->threadWndAtomic.load();
     if (w) PostMessageW(w, kMsgActivateHidden, 0, 0);
+}
+
+void TaskbarMirror::ContextMenuHiddenTray(size_t index, const std::wstring& name) {
+    if (!impl_) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->pendingHiddenCtxIndex = index;
+        impl_->pendingHiddenCtxName = name;
+        impl_->hasPendingHiddenCtx = true;
+    }
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w) PostMessageW(w, kMsgHiddenContext, 0, 0);
 }
 
 void TaskbarMirror::OpenStartMenu(const RECT* dockBar) {

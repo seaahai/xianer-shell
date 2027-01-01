@@ -178,6 +178,10 @@ std::string SettingsStore::ToJson(const Settings& s) {
     island["offset_y"] = JsonValue(static_cast<double>(s.islandSurface.offsetY));
     root["island"] = std::move(island);
 
+    JsonValue widgets = JsonValue::MakeObject();
+    widgets["spectrum"] = JsonValue(s.spectrumWidget);
+    root["widgets"] = std::move(widgets);
+
     JsonValue taskbar = JsonValue::MakeObject();
     taskbar["hide_mode"] = JsonValue(Utf8FromWide(s.taskbarHideMode == L"auto" ? L"auto" : L"full"));
     root["taskbar"] = std::move(taskbar);
@@ -305,6 +309,10 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
             s.islandMonitor = std::move(w);
         }
         readSurface(*island, s.islandSurface);
+    }
+
+    if (const JsonValue* widgets = root.Find("widgets"); widgets && widgets->is_object()) {
+        if (const JsonValue* v = widgets->Find("spectrum"); v && v->is_bool()) s.spectrumWidget = v->as_bool();
     }
 
     if (const JsonValue* taskbar = root.Find("taskbar"); taskbar && taskbar->is_object()) {

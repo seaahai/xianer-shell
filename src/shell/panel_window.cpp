@@ -1656,8 +1656,12 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
               D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 48.0f), 11.5f, 400, White(0.45f),
               DWRITE_TEXT_ALIGNMENT_LEADING, true);
     } else if (tab == 4) {  // 桌面组件
-        Label(dc, L"暂无桌面组件设置", D2D1::RectF(L2 + 4.0f, y + 6.0f, R2 - 4.0f, y + 34.0f), 12.5f, 400,
-              White(0.45f), DWRITE_TEXT_ALIGNMENT_LEADING);
+        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"音频频谱",
+                     model_->spectrumWidget, ActToggleSpectrumWidget);
+        y += 48.0f;
+        Label(dc, L"音频频谱：在桌面上显示实时音频频谱组件（跟随灵动岛所在显示器，显示在灵动岛下方）。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 30.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
     } else {  // 系统设置
         RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"开机自启",
                      IsAutoStartEnabled(CurrentExePath()), ActToggleAutoStart);
@@ -1901,6 +1905,9 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActToggleIsland:
             if (actions_.setIslandVisible) actions_.setIslandVisible(!model_->islandVisible);
+            break;
+        case ActToggleSpectrumWidget:
+            if (actions_.setSpectrumWidget) actions_.setSpectrumWidget(!model_->spectrumWidget);
             break;
         case ActOpacitySlider:
             // 透明度滑杆的点击/拖动在鼠标消息里按坐标实时处理
