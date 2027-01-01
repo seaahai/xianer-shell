@@ -1394,6 +1394,36 @@ void TaskbarMirror::Impl::ActivateHiddenOnThread(size_t index, const std::wstrin
               matchedByName ? L"name" : L"index", ok ? L"ok" : L"failed");
 }
 
+namespace {
+struct NewMenuSearch {
+    const std::vector<HWND>* before = nullptr;
+    HWND menu = nullptr;
+};
+
+BOOL CALLBACK FindNewMenuProc(HWND h, LPARAM lp) {
+    auto* s = reinterpret_cast<NewMenuSearch*>(lp);
+    if (!IsWindowVisible(h)) return TRUE;
+    if (std::find(s->before->begin(), s->before->end(), h) != s->before->end()) return TRUE;
+    wchar_t cls[64]{};
+    if (!GetClassNameW(h, cls, 64)) return TRUE;
+    if (wcscmp(cls, L"#32768") == 0) {
+        s->menu = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void CollectVisibleWindows(std::vector<HWND>& out) {
+    out.clear();
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            if (IsWindowVisible(h)) reinterpret_cast<std::vector<HWND>*>(lp)->push_back(h);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&out));
+}
+}  // namespace
+
 void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wstring& name) {
     if (!EnsureUia()) return;
     ComPtr<IUIAutomationElement> overflow = FindOverflowElement();
@@ -1401,12 +1431,23 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
         log::Line(L"HiddenTray: menu '%ls' -> overflow button gone", name.c_str());
         return;
     }
+    // 用户在控制中心隐藏图标格上的右键位置：菜单要在这里弹出，而不是跳到屏幕右下角
+    POINT userPt{};
+    GetCursorPos(&userPt);
+    std::vector<HWND> windowsBefore;
+    CollectVisibleWindows(windowsBefore);
     if (!InvokeUia(overflow.Get())) return;
     const HWND fly = FindOverflowFlyout(900);
     if (!fly) {
         log::Line(L"HiddenTray: menu '%ls' -> flyout did not open", name.c_str());
         return;
     }
+    // 溢出浮层默认弹在任务栏右下角：先立刻把它挪到用户光标附近，避免右下角闪出；
+    // 找到目标图标后，再把浮层精确对齐到「图标中心 = 用户光标」，右键就在原地弹出菜单。
+    RECT fr{};
+    GetWindowRect(fly, &fr);
+    SetWindowPos(fly, nullptr, userPt.x - (fr.right - fr.left) / 2, userPt.y - (fr.bottom - fr.top) / 2, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     Sleep(260);
     ComPtr<IUIAutomationElement> flyEl;
     ComPtr<IUIAutomationElement> chosen;
@@ -1439,15 +1480,24 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
     RECT br{};
     if (!chosen || FAILED(chosen->get_CurrentBoundingRectangle(&br)) || br.right <= br.left ||
         br.bottom <= br.top) {
-        if (IsWindow(fly) && IsWindowVisible(fly)) CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+        if (IsWindow(fly)) {
+            CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+            if (IsWindow(fly) && IsWindowVisible(fly)) ShowWindow(fly, SW_HIDE);
+        }
         log::Line(L"HiddenTray: menu '%ls' [%zu] -> icon not found in flyout", name.c_str(), index);
         return;
     }
-    const int cx = (br.left + br.right) / 2;
-    const int cy = (br.top + br.bottom) / 2;
-    SetCursorPos(cx, cy);
+    // 精确对齐：图标中心移到 userPt 后直接原地右键
+    GetWindowRect(fly, &fr);
+    const int iconCx = (br.left + br.right) / 2;
+    const int iconCy = (br.top + br.bottom) / 2;
+    const int dx = userPt.x - iconCx;
+    const int dy = userPt.y - iconCy;
+    SetWindowPos(fly, nullptr, fr.left + dx, fr.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    Sleep(90);
+    SetCursorPos(userPt.x, userPt.y);
     Sleep(40);
-    SetCursorPos(cx, cy);
+    SetCursorPos(userPt.x, userPt.y);
     Sleep(30);
     INPUT in[2]{};
     in[0].type = INPUT_MOUSE;
@@ -1455,15 +1505,41 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
     in[1].type = INPUT_MOUSE;
     in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
     const UINT sent = SendInput(2, in, sizeof(INPUT));
-    Sleep(360);
-    // 右键后若前台仍是溢出浮层（没有弹出菜单），把浮层收起；否则菜单是独立弹窗，等用户操作即可
-    const HWND fgNow = GetForegroundWindow();
-    if (IsWindow(fly) && IsWindowVisible(fly) && fgNow == fly) {
-        CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+    // 等真实菜单窗口（#32768）出现，记录其矩形；此时光标一直在用户点击处，没有跳走
+    HWND menu = nullptr;
+    const ULONGLONG waitStart = GetTickCount64();
+    while (GetTickCount64() - waitStart < 900) {
+        NewMenuSearch search;
+        search.before = &windowsBefore;
+        EnumWindows(FindNewMenuProc, reinterpret_cast<LPARAM>(&search));
+        if (search.menu) {
+            menu = search.menu;
+            break;
+        }
+        Sleep(25);
     }
-    log::Line(L"HiddenTray: context menu '%ls' [%zu] (%ls) at %d,%d -> %ls (fg %p)", name.c_str(), index,
-              matchedByName ? L"name" : L"index", cx, cy, sent == 2 ? L"ok" : L"failed",
-              static_cast<void*>(fgNow));
+    Sleep(120);
+    // 弹出菜单后收起溢出浮层：先让浮层自己 WindowPattern::Close（复位任务栏溢出开关状态），
+    // 不能用 UIA 切换溢出按钮（会把刚弹出的菜单关掉）；菜单属于托盘应用，是独立弹窗，不受影响
+    if (IsWindow(fly) && IsWindowVisible(fly)) {
+        if (flyEl) {
+            ComPtr<IUIAutomationWindowPattern> wp;
+            if (SUCCEEDED(flyEl->GetCurrentPattern(UIA_WindowPatternId, reinterpret_cast<IUnknown**>(wp.Put()))) &&
+                wp) {
+                wp->Close();
+            }
+            Sleep(90);
+        }
+        if (IsWindow(fly) && IsWindowVisible(fly)) PostMessageW(fly, WM_CLOSE, 0, 0);
+        Sleep(70);
+        if (IsWindow(fly) && IsWindowVisible(fly)) ShowWindow(fly, SW_HIDE);
+    }
+    RECT mr{};
+    if (menu && IsWindow(menu)) GetWindowRect(menu, &mr);
+    log::Line(L"HiddenTray: context menu '%ls' [%zu] (%ls) at %d,%d -> %ls (menu %ld,%ld %ldx%ld)", name.c_str(),
+              index, matchedByName ? L"name" : L"index", userPt.x, userPt.y, sent == 2 ? L"ok" : L"failed",
+              static_cast<long>(mr.left), static_cast<long>(mr.top), static_cast<long>(mr.right - mr.left),
+              static_cast<long>(mr.bottom - mr.top));
 }
 
 void TaskbarMirror::Impl::OpenStartMenuOnThread(const RECT* dockBar) {

@@ -33,6 +33,12 @@ constexpr float kTopMargin = 10.0f;
 constexpr UINT kMsgMedia = WM_APP + 501;
 constexpr UINT_PTR kTimerClock = 1;
 constexpr UINT_PTR kTimerCollapse = 2;
+constexpr UINT_PTR kTimerTuck = 3;
+constexpr UINT_PTR kTimerSlide = 4;
+constexpr UINT_PTR kTimerBars = 5;
+constexpr float kTuckPeek = 6.0f;                  // 缩回上沿时露出的圆角底边高度（逻辑 px）
+constexpr UINT kTuckDelayMs = 1600;                // 不活动后多久自动缩回
+constexpr ULONGLONG kSlideDurationMs = 160;        // 滑出/缩回动画时长
 
 // 左栏
 constexpr float kLeftX = 28.0f;
@@ -114,9 +120,15 @@ IslandWindow::~IslandWindow() {
     if (hwnd_) {
         if (clockTimer_) KillTimer(hwnd_, clockTimer_);
         if (collapseTimer_) KillTimer(hwnd_, collapseTimer_);
+        if (tuckTimer_) KillTimer(hwnd_, tuckTimer_);
+        if (slideTimer_) KillTimer(hwnd_, slideTimer_);
+        if (barsTimer_) KillTimer(hwnd_, barsTimer_);
     }
     clockTimer_ = 0;
     collapseTimer_ = 0;
+    tuckTimer_ = 0;
+    slideTimer_ = 0;
+    barsTimer_ = 0;
     media_.Stop();
     ReleaseRenderer();
     if (hwnd_) {
@@ -259,7 +271,14 @@ void IslandWindow::ApplyGeometry() {
     y += static_cast<int>(std::lround(style_.offsetY * s));
     // 安全收拢：窗口始终留在目标显示器内（超高/超宽时贴左上角）
     x = std::max<int>(area.left, std::min<int>(x, area.right - static_cast<int>(pw)));
-    y = std::max<int>(area.top, std::min<int>(y, area.bottom - static_cast<int>(ph)));
+    if (state_ == State::Sliver && slide_ > 0.0f) {
+        // 缩回上沿：窗口向上滑动到只露出底部 kTuckPeek 高的圆角细边（允许部分移出屏幕）
+        const float basePx = static_cast<float>(y - area.top);
+        const float shiftPx = basePx + (LogicalHeight(state_) - kTuckPeek) * s;
+        y = area.top + static_cast<int>(std::lround(basePx - slide_ * shiftPx));
+    } else {
+        y = std::max<int>(area.top, std::min<int>(y, area.bottom - static_cast<int>(ph)));
+    }
     if (static_cast<int>(pw) >= RectWidth(area)) x = area.left;
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(pw), static_cast<int>(ph), SWP_NOACTIVATE);
 
@@ -278,6 +297,9 @@ void IslandWindow::Show() {
     visible_ = true;
     trackingMouse_ = false;
     state_ = State::Sliver;
+    slide_ = 0.0f;
+    slideTarget_ = 0.0f;
+    barsPhase_ = 0.0f;
     mediaState_ = MediaState{};
     coverSource_.reset();
     coverBitmap_.Reset();
@@ -293,6 +315,8 @@ void IslandWindow::Show() {
     UpdateClockAndStats(true);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     Render();
+    // 没在播放音乐时，短暂停留后自动缩回上沿
+    ScheduleTuck(2200);
     log::Line(L"Island: shown");
 }
 
@@ -302,6 +326,14 @@ void IslandWindow::Hide() {
     clockTimer_ = 0;
     if (collapseTimer_) KillTimer(hwnd_, collapseTimer_);
     collapseTimer_ = 0;
+    if (tuckTimer_) KillTimer(hwnd_, tuckTimer_);
+    tuckTimer_ = 0;
+    if (slideTimer_) KillTimer(hwnd_, slideTimer_);
+    slideTimer_ = 0;
+    if (barsTimer_) KillTimer(hwnd_, barsTimer_);
+    barsTimer_ = 0;
+    slide_ = 0.0f;
+    slideTarget_ = 0.0f;
     media_.Stop();
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
@@ -331,14 +363,67 @@ void IslandWindow::CancelCollapse() {
     collapseTimer_ = 0;
 }
 
+void IslandWindow::ScheduleTuck(UINT delayMs) {
+    if (!hwnd_) return;
+    if (tuckTimer_) KillTimer(hwnd_, kTimerTuck);
+    tuckTimer_ = SetTimer(hwnd_, kTimerTuck, delayMs, nullptr);
+}
+
+void IslandWindow::CancelTuck() {
+    if (tuckTimer_ && hwnd_) KillTimer(hwnd_, kTimerTuck);
+    tuckTimer_ = 0;
+}
+
+void IslandWindow::UpdateBarsTimer() {
+    if (!hwnd_) return;
+    const bool want = visible_ && state_ == State::Sliver && MediaPlaying() && slide_ < 0.999f;
+    if (want && !barsTimer_) {
+        barsTimer_ = SetTimer(hwnd_, kTimerBars, 70, nullptr);
+    } else if (!want && barsTimer_) {
+        KillTimer(hwnd_, kTimerBars);
+        barsTimer_ = 0;
+    }
+}
+
+void IslandWindow::StartSlide(bool tuck) {
+    if (!hwnd_ || !visible_) return;
+    const float target = tuck ? 1.0f : 0.0f;
+    if (slideTarget_ == target && (slide_ == target || slideTimer_)) return;
+    slideTarget_ = target;
+    lastSlideTickMs_ = static_cast<ULONGLONG>(SteadyNowMs());
+    if (!slideTimer_) slideTimer_ = SetTimer(hwnd_, kTimerSlide, 15, nullptr);
+    if (tuck) UpdateBarsTimer();
+    log::Line(tuck ? L"Island: tuck (auto hide to top edge)" : L"Island: untuck (active)");
+}
+
 void IslandWindow::SetState(State next) {
     if (state_ == next) return;
     const State prev = state_;
     state_ = next;
+    if (next == State::Expanded) {
+        // 展开时一定完全滑出
+        CancelTuck();
+        if (slideTimer_) {
+            KillTimer(hwnd_, kTimerSlide);
+            slideTimer_ = 0;
+        }
+        if (slide_ > 0.0f || slideTarget_ > 0.0f) log::Line(L"Island: untuck (hover)");
+        slide_ = 0.0f;
+        slideTarget_ = 0.0f;
+    }
     if (!visible_ || !renderer_) return;
     ApplyGeometry();
     log::Line(L"Island: state %ls -> %ls (%gx%g logical)", StateName(prev), StateName(next),
               static_cast<double>(LogicalWidth(next)), static_cast<double>(LogicalHeight(next)));
+    if (next == State::Sliver) {
+        if (MediaPlaying()) {
+            CancelTuck();
+            StartSlide(false);
+        } else if (!trackingMouse_) {
+            ScheduleTuck(kTuckDelayMs);
+        }
+    }
+    UpdateBarsTimer();
     Render();
 }
 
@@ -858,12 +943,29 @@ void IslandWindow::Render() {
     };
 
     if (state_ == State::Sliver) {
-        if (mediaState_.present) {
-            brush->SetColor(mediaState_.playing ? Rgba(0.32f, 0.86f, 0.50f, 0.95f) : Rgba(1.0f, 1.0f, 1.0f, 0.45f));
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(24.0f, H * 0.5f), 3.2f, 3.2f), brush.Get());
+        // 左：时间；右：音乐跳动条（播放时起伏，暂停/未播放时低幅度静止）
+        text(clockText_, 15.0f, 600, D2D1::RectF(22.0f, 0.0f, 112.0f, H), Rgba(0.96f, 0.97f, 1.0f, 0.96f));
+        const bool playing = MediaPlaying();
+        constexpr int kBars = 5;
+        const float barW = 3.2f;
+        const float barGap = 3.4f;
+        const float totalW = kBars * barW + (kBars - 1) * barGap;
+        const float barsX = W - 16.0f - totalW;
+        const float midY = H * 0.5f;
+        static const float kIdle[kBars] = {4.0f, 7.0f, 5.0f, 8.0f, 4.5f};
+        for (int i = 0; i < kBars; ++i) {
+            float h = kIdle[i];
+            if (playing) {
+                const float phase = barsPhase_ * (0.85f + 0.09f * i) + i * 1.37f;
+                const float wave = 0.5f + 0.5f * std::sin(phase);
+                const float wave2 = 0.5f + 0.5f * std::sin(phase * 1.7f + i * 0.6f);
+                h = 4.0f + 10.0f * (0.35f + 0.65f * (wave * 0.7f + wave2 * 0.3f));
+            }
+            const float x = barsX + i * (barW + barGap);
+            const D2D1_ROUNDED_RECT bar = D2D1::RoundedRect(D2D1::RectF(x, midY - h * 0.5f, x + barW, midY + h * 0.5f), 1.6f, 1.6f);
+            brush->SetColor(playing ? Rgba(0.52f, 0.53f, 1.0f, 0.96f) : Rgba(1.0f, 1.0f, 1.0f, 0.34f));
+            dc->FillRoundedRectangle(&bar, brush.Get());
         }
-        text(clockText_, 15.0f, 600, D2D1::RectF(0.0f, 0.0f, W, H), Rgba(0.96f, 0.97f, 1.0f, 0.96f),
-             DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
         // Capsule
         text(clockText_, 21.0f, 600, D2D1::RectF(18.0f, 3.0f, 150.0f, 33.0f), Rgba(0.96f, 0.97f, 1.0f, 0.96f));
@@ -903,10 +1005,24 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             EndPaint(hwnd, &ps);
             return 0;
         }
-        case kMsgMedia:
-            mediaState_ = media_.TakeState();
-            if (visible_ && renderer_) Render();
+        case kMsgMedia: {
+            const MediaState next = media_.TakeState();
+            const bool wasPlaying = MediaPlaying();
+            mediaState_ = next;
+            if (visible_ && renderer_) {
+                if (MediaPlaying()) {
+                    // 有音乐播放：活动状态，取消缩回并滑出；播放条开始跳动
+                    CancelTuck();
+                    if (state_ == State::Sliver) StartSlide(false);
+                } else {
+                    // 暂停/停止：滑出状态下停留片刻后缩回上沿
+                    if (state_ == State::Sliver && !trackingMouse_) ScheduleTuck(kTuckDelayMs);
+                }
+                if (wasPlaying != MediaPlaying() || state_ == State::Sliver) UpdateBarsTimer();
+                Render();
+            }
             return 0;
+        }
         case WM_TIMER:
             if (wp == kTimerClock) {
                 UpdateClockAndStats(false);
@@ -916,6 +1032,34 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 collapseTimer_ = 0;
                 KillTimer(hwnd, kTimerCollapse);
                 if (state_ == State::Capsule || state_ == State::Expanded) SetState(State::Sliver);
+                return 0;
+            }
+            if (wp == kTimerTuck) {
+                tuckTimer_ = 0;
+                KillTimer(hwnd, kTimerTuck);
+                if (state_ == State::Sliver && !trackingMouse_ && !MediaPlaying()) StartSlide(true);
+                return 0;
+            }
+            if (wp == kTimerSlide) {
+                const ULONGLONG now = static_cast<ULONGLONG>(SteadyNowMs());
+                const float dt = static_cast<float>(now > lastSlideTickMs_ ? now - lastSlideTickMs_ : 0);
+                lastSlideTickMs_ = now;
+                const float step = dt / static_cast<float>(kSlideDurationMs);
+                if (slide_ < slideTarget_) slide_ = std::min(slideTarget_, slide_ + step);
+                else slide_ = std::max(slideTarget_, slide_ - step);
+                if (slide_ == slideTarget_) {
+                    KillTimer(hwnd, kTimerSlide);
+                    slideTimer_ = 0;
+                    UpdateBarsTimer();
+                }
+                ApplyGeometry();
+                if (slide_ < 0.999f) Render();
+                return 0;
+            }
+            if (wp == kTimerBars) {
+                barsPhase_ += 0.62f;
+                if (barsPhase_ > 1000.0f) barsPhase_ = 0.0f;
+                if (state_ == State::Sliver && visible_ && renderer_) Render();
                 return 0;
             }
             break;
@@ -929,15 +1073,18 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 trackingMouse_ = true;
             }
             CancelCollapse();
-            if (state_ == State::Sliver) SetState(State::Capsule);
+            CancelTuck();
+            // 悬停直接展开为完整面板（不再经过中间胶囊），鼠标离开即收回
+            if (state_ == State::Sliver) {
+                SetState(State::Expanded);
+                UpdateClockAndStats(true);
+            }
             return 0;
         }
         case WM_MOUSELEAVE:
             trackingMouse_ = false;
-            if (state_ == State::Capsule) {
-                StartCollapse(700);
-            } else if (state_ == State::Expanded) {
-                StartCollapse(5000);
+            if (state_ == State::Capsule || state_ == State::Expanded) {
+                StartCollapse(220);
             }
             return 0;
         case WM_LBUTTONUP: {
@@ -976,9 +1123,8 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (which == 2) cmd = MediaCommand::Next;
                     log::Line(L"Island: media button %d", which);
                     media_.Command(cmd);
-                } else {
-                    SetState(State::Sliver);
                 }
+                // 展开态由悬停驱动：点击面板空白处不再收起，鼠标离开即收回
                 return 0;
             }
             CancelCollapse();

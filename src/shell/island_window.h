@@ -20,9 +20,10 @@
 namespace xs {
 
 // 顶部居中的灵动岛：
-//   Sliver   (168x36)  时钟 + 播放指示点
-//   Capsule  (360x56)  悬停展开：时钟/日期 + 媒体标题或 CPU/内存
-//   Expanded (940x232) 点击展开的三栏面板：
+//   Sliver   (168x36)  左侧时间 + 右侧音乐跳动条；有音乐播放或鼠标悬停时留在桌面上，
+//                      不活动时自动缩回屏幕上沿（只露一条细边），活动时滑出
+//   Capsule  (360x56)  旧版中间态（悬停已直接展开，不再进入）
+//   Expanded (940x232) 悬停展开的三栏面板（鼠标离开即收回 Sliver，不活动再缩回上沿）：
 //     左栏：日期 + 大号时钟（冒号紫色/分钟浅白）+ 今日/本周进度条 + 秒表/周几
 //     中栏：专辑封面 + 标题/歌手 + 播放进度条与时间 + 上一首/播放暂停/下一首
 //     右栏：今天 · 星期X + 大号日期 + 农历与 ISO 周数 + 今日节日标签 + 可翻页月历
@@ -78,6 +79,11 @@ private:
     void SetState(State next);
     void StartCollapse(UINT ms);
     void CancelCollapse();
+    void ScheduleTuck(UINT delayMs);
+    void CancelTuck();
+    void StartSlide(bool tuck);
+    void UpdateBarsTimer();
+    bool MediaPlaying() const { return mediaState_.present && mediaState_.playing; }
     void UpdateClockAndStats(bool force);
     void RebuildDateTexts(const SYSTEMTIME& st);
     void BuildCalendar();
@@ -145,6 +151,13 @@ private:
 
     UINT_PTR clockTimer_ = 0;
     UINT_PTR collapseTimer_ = 0;
+    UINT_PTR tuckTimer_ = 0;
+    UINT_PTR slideTimer_ = 0;
+    UINT_PTR barsTimer_ = 0;
+    float slide_ = 0.0f;        // 0 = 完全滑出，1 = 缩回上沿
+    float slideTarget_ = 0.0f;
+    float barsPhase_ = 0.0f;
+    ULONGLONG lastSlideTickMs_ = 0;
 };
 
 // 纯函数（单测覆盖）：时间 "HH:MM"、日期 "12月31日 周四"、统计行 "CPU 12%  内存 64%"

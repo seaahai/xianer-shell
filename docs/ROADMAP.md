@@ -252,3 +252,12 @@
 - [x] 单测：新增 `TestLunarCalendar`（ISO 周/周一基准星期/农历转换 2024–2027 春节与闰月/节日/节气/边界）与 `IslandFormatFullClock/MonthDay/WeekdayShort/TimeProgressPercent/WeekProgressPercent` 断言；`TestSettingsIslandRoundTrip` 加 `widgets.spectrum` 往返/默认/类型不符断言；`XianerSettingsTests` all passed
 - [x] 本地实测（3840×2160@150%，XianerSettingsTests all passed）：展开态 rect `(1215,15) 1410×348` 截图 `m50_island_expanded.png`、媒体态 `m50_island_media.png`（fakemedia 无 timeline/thumbnail，进度条时间与封面解码分支仅编译通过未真机验证）；按钮/翻月日志日期 2027-01-01 显示冬月廿四·第53周、今日 80%/本周 69%、元旦节红标签、月历今天红圈、5/20 灰点、15 红点；频谱组件设置写 `widgets.spectrum=true` 启动后 `XianerShell.SpectrumWidget` 可见 rect `(1680,87) 480×144`，面板开关切换日志 `Spectrum: shown / desktop widget on / loopback capture started` → `capture stopped / hidden / desktop widget off` 且持久化；隐藏托盘右键 NVIDIA 设置日志 `HiddenTray: context menu 'NVIDIA 设置' [2] (name) at 3517,1912 -> ok`，截图 `m50_ctx_now.png` 显示 NVIDIA App / 退出菜单
 - [x] 打包：`Xianer.exe` 1,232,384 B，`dist/Xianer-0.1.0-win64.zip` 598,350 B
+
+## M33 — 灵动岛悬停直展、空闲缩回上沿 + 左时间右音乐跳动；隐藏托盘右键菜单改为原地弹出
+
+- [x] 灵动岛悬停直达展开态：移除中间胶囊过渡（`WM_MOUSEMOVE` 时 `Sliver` 直接 `SetState(Expanded)` + `UpdateClockAndStats(true)`，不再进入 360×56 Capsule）；`WM_MOUSELEAVE` 统一 220 ms 后收回 Sliver；展开态点击面板空白处不再收起（避免悬停时闪烁），仅日历箭头/媒体按钮响应点击
+- [x] 紧凑态重绘：Sliver 168×36 左侧时间（15/600 白）、右侧 5 根圆角音乐跳动条（播放时 `kTimerBars` 70 ms 驱动正弦起伏，紫色；暂停/未播放时低幅度灰白静止）
+- [x] 不活动自动缩回上沿：无媒体播放且鼠标不在岛上时，Sliver 待 1.6 s 后 `kTimerSlide`（15 ms 步进、160 ms 时长）把窗口上移，只露 6 逻辑 px 圆角底边（`kTuckPeek`）；有音乐开始播放或鼠标碰到露出的细边则滑出/展开（`Island: tuck (auto hide to top edge)` / `Island: untuck (active)` / `Island: untuck (hover)`）；`Show()` 后 2.2 s 内无播放则缩回
+- [x] 隐藏托盘图标右键菜单不再跳到右下角：`ContextMenuHiddenOnThread` 记录用户右键时的光标位置 → 打开溢出浮层后立刻把浮层挪到光标处 → 取目标图标 UIA 矩形并把浮层精确对齐到「图标中心 = 光标」→ 原地 `SendInput` 右键（光标全程不移动）→ 轮询新的 `#32768` 菜单窗口；菜单出现后用 `WindowPattern::Close` / `WM_CLOSE`（回退 `SW_HIDE`）收起浮层（不切换溢出按钮，菜单保留）；日志 `HiddenTray: context menu '...' [i] (name) at x,y -> ok (menu x,y wxh)`
+- [x] 本地实测（3840×2160@150%）：空闲 `(1794,-45,252,54)` 仅露 9px 细边（截图 `m52_tucked.png`）；悬停细边日志 `untuck (hover)` → `sliver -> expanded`；离开 220 ms 回 Sliver、1.6 s 后 `tuck`；fakemedia 播放日志 `Media: playing ...` → `untuck (active)` 滑出、截图 `m52_sliver_playing.png`（左「20:02」右 5 根紫条）；播放中悬停展开/离开保持 Sliver（截图）、停止后 1.6 s 缩回；隐藏托盘右键 Xianer 托盘图标两次均日志 `at 2236,1884 -> ok (menu 2236,1425 381x459)`（菜单底边贴光标、向上翻转，光标不动），左键激活 `HiddenTray: activate 'Xianer' [0] (name) -> ok` 正常，截图 `m52_ctx_xianer.png`；`XianerSettingsTests` all passed
+- [x] 打包：`Xianer.exe` 1,236,480 B，`dist/Xianer-0.1.0-win64.zip` 600,773 B
