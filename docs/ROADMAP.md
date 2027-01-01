@@ -112,3 +112,10 @@
 - [x] 本地壁纸视图重做成壁纸库：4 列 16:10 封面网格（缩略图在后台线程解码 ≤512 px，`FetchLocalThumb` + 按路径 LRU 96），点卡片设为壁纸并打上「当前」金色描边与角标，悬停卡片右上角出现 ×（移除非当前壁纸会删掉副本；移除当前壁纸会先切到列表下一张，切换完成后再删旧副本）；顶行是「导入壁纸 / 浏览在线壁纸 → / 填充方式」，空状态与底部状态行都有说明，超过一页时提供上一页/下一页
 - [x] 壁纸轮播：第二行的开关 + 5 分钟 / 15 分钟 / 30 分钟 / 1 小时间隔（存 `wallpaper.rotate` / `wallpaper.rotate_minutes`），由宿主窗口定时器（`App::UpdateRotateTimer` / `RotateLocalWallpaper`）驱动，至少 2 张才启用；每到一个间隔切到列表里的下一张（跳过已不存在的文件，绕回开头），面板没打开时也照常轮播
 - [x] 设置读写补齐 `wallpaper.local`（字符串数组，上限 200）、`wallpaper.rotate`、`wallpaper.rotate_minutes`（1..1440，越界/类型不对回退默认 30），`settings_tests` 覆盖往返、清洗与上限
+
+## M15 — 在线壁纸「导入到本地」（普通用户每天 3 次 / 会员每天 30 次）
+
+- [x] 本地壁纸顶行的「浏览在线壁纸 →」按钮去掉（导入只走「导入壁纸」与在线详情里的「导入到本地」）
+- [x] 在线壁纸详情弹层加「导入到本地」按钮：客户端 `ImportDetail` → 工作线程 `ImportJob` 先 `POST /wp-json/xianer/v1/wallpapers/import { id }` 由网站扣一次当日导入次数并取原图地址，再把原图下载进缓存、复制到 `%LOCALAPPDATA%\XianerShell\wallpapers\local`（文件名用壁纸标题）并加进 `wallpaper.local`，随后在本地壁纸列表里可设为壁纸 / 参与轮播；成功/失败与额度提示显示在弹层信息行
+- [x] 服务端新增 `inc/wall-import.php`：独立的导入计数表 `wp_xianer_import_quota`（身份口径与下载额度一致：登录按用户、未登录按 IP 加盐哈希），上限沿用「设置 → 常规」的每天免费 / 会员下载次数（默认 3 / 30，可用 `xianer_import_quota_limit` 过滤器单独调整）；列表接口 `quota` 增加 `import_left / import_limit / import_msg`，额度用完时接口返回 `ok=false` 与提示文案、不扣次数
+- [x] 弹层信息行同时显示 `4K 剩余 N 次 · 导入剩余 N 次`，导入成功变绿显示「已导入到本地壁纸库」；额度为 0 时客户端直接提示不再请求；旧服务端没有 `import_left` 时自动退化为直接下载原图（不拦、不计次）

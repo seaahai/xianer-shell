@@ -43,6 +43,7 @@ struct PanelActions {
     std::function<void(const std::wstring& path)> removeLocalWallpaper;
     std::function<void(bool enabled, int minutes)> setLocalRotate;
     std::function<void(const std::wstring& cachePath, const std::wstring& title)> applyOnlineWallpaper;
+    std::function<void(const std::wstring& cachePath, const std::wstring& title)> importOnlineWallpaper;  // 在线壁纸「导入到本地」：复制进本地壁纸库
     std::function<void()> accountChanged;  // 账号信息（settings.account）变化后由 App 落盘
 };
 
@@ -87,6 +88,7 @@ private:
         ActDetailClose,   // 详情弹层：关闭
         ActApplyDetail,   // 详情弹层：设为壁纸
         ActDownloadDetail,// 详情弹层：打开网站 4K 原图下载链接（消耗网站每日次数）
+        ActImportDetail,  // 详情弹层：导入到本地壁纸库（消耗每日导入次数，普通 3 / 会员 30）
         ActApplyHero,     // 轮播大图上的「设为壁纸」
         ActHeroPrev,
         ActHeroNext,
@@ -113,7 +115,7 @@ private:
         ActLogout,
     };
 
-    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchLocalThumb, StartLogin, PollLogin, FetchMe, RevokeLogin };
+    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchLocalThumb, ImportWallpaper, StartLogin, PollLogin, FetchMe, RevokeLogin };
 
     struct Hot {
         D2D1_RECT_F rect{};
@@ -132,6 +134,7 @@ private:
         std::wstring title;
         std::wstring deviceCode;
         std::wstring token;
+        bool useImportApi = false;  // ImportWallpaper：先 POST /wallpapers/import 扣次数取原图地址
     };
 
     struct WorkerResult {
@@ -150,6 +153,8 @@ private:
         std::wstring token;
         AccountInfo account;
         bool invalidToken = false;
+        int importLeft = -1;   // ImportWallpaper：接口返回的今日剩余导入次数（-1 = 未提供）
+        int importLimit = 0;
     };
 
     struct ThumbEntry {
@@ -231,6 +236,7 @@ private:
     void CloseDetail();
     void ApplyDetail();
     void DownloadDetail();
+    void ImportDetail();
     void SubmitSearch();
     void ClearSearch();
     void ApplyHero();
@@ -250,6 +256,8 @@ private:
     WorkerResult FetchHeroJob(const WorkerJob& job) const;
     // 本地壁纸库卡片缩略图：读文件解码为 ≤kThumbEdge 像素（工作线程执行）
     WorkerResult FetchLocalThumbJob(const WorkerJob& job) const;
+    // 在线壁纸「导入到本地」：先调网站接口扣次数拿原图地址，再下载到壁纸缓存（工作线程执行）
+    WorkerResult ImportJob(const WorkerJob& job) const;
     // 把缩略图像素插入图集并记入缩略图 LRU（超出条数时移除最久未用的一项）
     bool InsertThumb(long long id, const IconPixels& px);
     // 确保第 index 张卡片的缩略图精灵可绘制：失效时先试内存缓存，未命中则重新排队让工作线程取
@@ -336,7 +344,7 @@ private:
     int downloadingIndex_ = -1;
     long long downloadingId_ = 0;
 
-    // 在线壁纸详情弹层（点卡片打开）：大图预览 + 设为壁纸 / 下载 4K 原图
+    // 在线壁纸详情弹层（点卡片打开）：大图预览 + 设为壁纸 / 导入到本地 / 下载 4K 原图
     bool detailOpen_ = false;
     int detailIndex_ = -1;
     long long detailId_ = 0;
@@ -345,7 +353,7 @@ private:
     int detailW_ = 0;
     int detailH_ = 0;
     std::wstring detailDl4k_;       // 该壁纸的网站 4K 原图下载链接（空 = 未配置）
-    int detailBusy_ = 0;            // 0 空闲 / 1 正在设为壁纸
+    int detailBusy_ = 0;           // 0 空闲 / 1 正在设为壁纸 / 2 正在导入到本地
     std::wstring detailNotice_;     // 弹层底部状态文字
     bool detailNoticeErr_ = false;
     std::wstring statusText_;

@@ -935,8 +935,13 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
         Label(dc, L"×", close, 18.0f, 400, White(0.95f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 底部信息：标题 + #id · 分辨率 · 状态
-    const float infoRight = mx + mw - 18.0f - 132.0f - 10.0f - 108.0f - 14.0f;
+    // 底部信息：标题 + #id · 分辨率 · 今日 4K / 导入剩余次数 · 状态
+    const float barRight = mx + mw - 18.0f;
+    const float dlW = 132.0f;
+    const float impW = 112.0f;
+    const float setW = 108.0f;
+    const float gap = 10.0f;
+    const float infoRight = barRight - dlW - gap - impW - gap - setW - 14.0f;
     const float infoW = std::max(100.0f, infoRight - (mx + 18.0f));
     const std::wstring title = detailTitle_.empty() ? (L"#" + std::to_wstring(detailId_)) : detailTitle_;
     Label(dc, FitText(title, infoW, 13.0f),
@@ -947,7 +952,10 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
         sub += L" · " + std::to_wstring(detailW_) + L" × " + std::to_wstring(detailH_);
     }
     if (page_.quotaLeft >= 0) {
-        sub += L" · 今日 4K 原图剩余 " + std::to_wstring(page_.quotaLeft) + L" 次";
+        sub += L" · 4K 剩余 " + std::to_wstring(page_.quotaLeft) + L" 次";
+    }
+    if (page_.importLeft >= 0) {
+        sub += L" · 导入剩余 " + std::to_wstring(page_.importLeft) + L" 次";
     }
     const bool hasNotice = !detailNotice_.empty();
     if (hasNotice) sub += L" · " + detailNotice_;
@@ -956,10 +964,11 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
           hasNotice ? (detailNoticeErr_ ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f)) : White(0.55f),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 
-    // 按钮：设为壁纸 / 下载 4K 原图（打开网站同款 4K 原图下载链接，由网站扣每日次数）
+    // 按钮：设为壁纸 / 导入到本地（复制进本地壁纸库，消耗每日导入次数）/ 下载 4K 原图（打开网站 4K 链接）
     const float by = my + mh - barH + (barH - 38.0f) * 0.5f;
-    const D2D1_RECT_F dl = D2D1::RectF(mx + mw - 18.0f - 132.0f, by, mx + mw - 18.0f, by + 38.0f);
-    const D2D1_RECT_F set = D2D1::RectF(dl.left - 10.0f - 108.0f, by, dl.left - 10.0f, by + 38.0f);
+    const D2D1_RECT_F dl = D2D1::RectF(barRight - dlW, by, barRight, by + 38.0f);
+    const D2D1_RECT_F imp = D2D1::RectF(dl.left - gap - impW, by, dl.left - gap, by + 38.0f);
+    const D2D1_RECT_F set = D2D1::RectF(imp.left - gap - setW, by, imp.left - gap, by + 38.0f);
     {
         const int h1 = AddHot(dl, ActDownloadDetail, 0, detailBusy_ == 0);
         FillRound(dc, dl, 12.0f, h1 == hovered_ ? White(0.18f) : White(0.10f));
@@ -967,6 +976,13 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
         const bool has4k = !detailDl4k_.empty();
         Label(dc, L"下载 4K 原图", dl, 12.0f, 500, has4k ? White(0.92f) : White(0.45f),
               DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const int hi = AddHot(imp, ActImportDetail, 0, detailBusy_ == 0);
+        const bool importing = detailBusy_ == 2;
+        FillRound(dc, imp, 12.0f,
+                  detailBusy_ != 0 ? White(0.10f) : (hi == hovered_ ? ColGoldBright() : ColGold()));
+        Label(dc, importing ? L"导入中…" : L"导入到本地", imp, 12.0f, 600,
+              detailBusy_ != 0 ? White(0.55f) : White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
 
         const int h2 = AddHot(set, ActApplyDetail, 0, detailBusy_ == 0);
         FillRound(dc, set, 12.0f, h2 == hovered_ ? White(0.26f) : White(0.16f));
@@ -1121,7 +1137,7 @@ void PanelWindow::RenderLocal(ID2D1DeviceContext* dc) {
     const std::vector<std::wstring>& list = wp.localList;
     const float gx = 24.0f;
 
-    // ---- 第 1 行（y 84..118）：导入壁纸 / 浏览在线壁纸 / 填充方式（右对齐） ----
+    // ---- 第 1 行（y 84..118）：导入壁纸 / 填充方式（右对齐） ----
     {
         const float y = 84.0f;
         const float h = 34.0f;
@@ -1129,11 +1145,6 @@ void PanelWindow::RenderLocal(ID2D1DeviceContext* dc) {
         const int hImp = AddHot(imp, ActPickLocal, 0, true);
         FillRound(dc, imp, 17.0f, hImp == hovered_ ? ColGoldBright() : ColGold());
         Label(dc, L"导入壁纸", imp, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
-
-        const D2D1_RECT_F online = D2D1::RectF(gx + 128.0f, y, gx + 266.0f, y + h);
-        const int hOnline = AddHot(online, ActOpenOnline, 0, true);
-        FillRound(dc, online, 17.0f, hOnline == hovered_ ? White(0.13f) : White(0.07f));
-        Label(dc, L"浏览在线壁纸 →", online, 12.5f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
 
         const float chipW = 62.0f;
         const float chipGap = 6.0f;
@@ -1230,7 +1241,7 @@ void PanelWindow::RenderLocal(ID2D1DeviceContext* dc) {
     if (total == 0) {
         Label(dc, L"还没有导入壁纸", D2D1::RectF(gx, gridTop + 56.0f, uiW_ - gx, gridTop + 92.0f), 16.0f, 600,
               ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        Label(dc, L"点击左上角「导入壁纸」选择图片（可多选），导入后会出现在这里，点一下即可设为壁纸",
+        Label(dc, L"点击左上角「导入壁纸」选择图片（可多选），或在「在线壁纸」详情里点「导入到本地」；导入后出现在这里，点一下即可设为壁纸",
               D2D1::RectF(gx, gridTop + 100.0f, uiW_ - gx, gridTop + 132.0f), 12.5f, 400, ColMuted(),
               DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
@@ -1702,6 +1713,9 @@ void PanelWindow::Execute(int action, int param) {
         case ActDownloadDetail:
             DownloadDetail();
             break;
+        case ActImportDetail:
+            ImportDetail();
+            break;
         case ActApplyHero:
             ApplyHero();
             break;
@@ -2095,7 +2109,8 @@ void PanelWindow::LoadPage(int page) {
         std::lock_guard lk(workerMutex_);
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                    [](const WorkerJob& j) {
-                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero;
+                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero &&
+                                              j.kind != JobKind::ImportWallpaper;
                                    }),
                     jobs_.end());
     }
@@ -2192,6 +2207,37 @@ void PanelWindow::DownloadDetail() {
     detailNotice_ = L"已打开 4K 原图下载链接";
     if (page_.quotaLeft >= 0) detailNotice_ += L"，今日剩余 " + std::to_wstring(page_.quotaLeft) + L" 次";
     log::Line(L"Library: open 4k link id=%lld left=%d", detailId_, page_.quotaLeft);
+    Render();
+}
+
+void PanelWindow::ImportDetail() {
+    if (!detailOpen_ || detailBusy_ != 0 || detailId_ == 0) return;
+    if (model_ && model_->wallpaper.localList.size() >= kLocalWallpaperMax) {
+        detailNotice_ = L"本地壁纸库已满，请先在「本地壁纸」里移除一些再导入";
+        detailNoticeErr_ = true;
+        Render();
+        return;
+    }
+    if (page_.importLeft == 0) {
+        detailNotice_ = page_.importMsg.empty() ? L"今天的导入次数已用完，明天再来。" : page_.importMsg;
+        detailNoticeErr_ = true;
+        Render();
+        return;
+    }
+    detailBusy_ = 2;
+    detailNotice_ = L"正在导入到本地壁纸库…";
+    detailNoticeErr_ = false;
+    log::Line(L"Library: import request id=%lld left=%d api=%d", detailId_, page_.importLeft,
+              page_.importLeft >= 0 ? 1 : 0);
+    WorkerJob job;
+    job.kind = JobKind::ImportWallpaper;
+    job.gen = pageGen_;
+    job.index = detailIndex_;
+    job.id = detailId_;
+    job.title = detailTitle_;
+    job.url = detailFullUrl_;
+    job.useImportApi = page_.importLeft >= 0;
+    PushJob(std::move(job));
     Render();
 }
 
@@ -2337,6 +2383,9 @@ void PanelWindow::WorkerMain() {
                 break;
             case JobKind::FetchLocalThumb:
                 r = FetchLocalThumbJob(job);
+                break;
+            case JobKind::ImportWallpaper:
+                r = ImportJob(job);
                 break;
             case JobKind::StartLogin: {
                 r.kind = job.kind;
@@ -2531,6 +2580,56 @@ PanelWindow::WorkerResult PanelWindow::FetchHeroJob(const WorkerJob& job) const 
         return r;
     }
     r.image = std::move(px);
+    return r;
+}
+
+PanelWindow::WorkerResult PanelWindow::ImportJob(const WorkerJob& job) const {
+    WorkerResult r;
+    r.kind = job.kind;
+    r.gen = job.gen;
+    r.index = job.index;
+    r.id = job.id;
+    r.title = job.title;
+
+    std::wstring url = job.url;
+    // 服务端带导入额度（列表接口给了 import_left）时：先 POST 扣一次次数并取原图地址
+    if (job.useImportApi) {
+        const std::string body = "{\"id\":" + std::to_string(job.id) + "}";
+        const HttpResult http =
+            HttpPostJson(BuildImportUrl(LibraryBaseUrl()), body, kMaxPageBytes, nullptr, LoadAccountToken());
+        if (!http.ok) {
+            r.error = L"导入失败：" + (http.error.empty() ? L"网络错误" : http.error);
+            return r;
+        }
+        if (http.status != 200) {
+            r.error = L"导入失败：HTTP " + std::to_wstring(http.status);
+            return r;
+        }
+        ImportResult res;
+        std::wstring perr;
+        if (!ParseImportResult(http.body, res, &perr)) {
+            r.error = perr.empty() ? L"导入失败：返回数据不正确" : perr;
+            return r;
+        }
+        r.importLeft = res.left;
+        r.importLimit = res.limit;
+        if (!res.ok) {
+            r.error = res.msg.empty() ? L"今天的导入次数已用完，明天再来。" : res.msg;
+            return r;
+        }
+        if (!res.url.empty()) url = res.url;
+    }
+
+    // 下载原图到壁纸缓存（和设为壁纸/轮播共用同一份 online_<id> 文件）
+    WorkerJob dl = job;
+    dl.kind = JobKind::DownloadFull;
+    dl.url = url;
+    WorkerResult d = DownloadJob(dl);
+    if (!d.error.empty()) {
+        r.error = d.error;
+        return r;
+    }
+    r.path = d.path;
     return r;
 }
 
@@ -2791,6 +2890,36 @@ void PanelWindow::OnWorkerResults() {
                                          .id == r.id;
                 if (current) needRender = true;
                 if (detailOpen_ && r.id == detailId_) needRender = true;
+                break;
+            }
+            case JobKind::ImportWallpaper: {
+                needRender = true;
+                if (r.importLeft >= 0) {
+                    page_.importLeft = r.importLeft;
+                    if (r.importLimit > 0) page_.importLimit = r.importLimit;
+                }
+                const bool inDetail = detailOpen_ && r.id == detailId_;
+                if (r.error.empty() && !r.path.empty()) {
+                    if (actions_.importOnlineWallpaper) actions_.importOnlineWallpaper(r.path, r.title);
+                    if (inDetail) {
+                        detailBusy_ = 0;
+                        detailNoticeErr_ = false;
+                        detailNotice_ = L"已导入到本地壁纸库";  // 剩余次数已在上方「导入剩余 N 次」里
+                    }
+                    statusError_ = false;
+                    statusText_ = L"已导入到本地壁纸库" + (r.title.empty() ? std::wstring() : L"：" + r.title);
+                    log::Line(L"Library: imported wallpaper %lld to local library (left=%d)", r.id, page_.importLeft);
+                } else {
+                    const std::wstring err = r.error.empty() ? L"导入失败" : r.error;
+                    if (inDetail) {
+                        detailBusy_ = 0;
+                        detailNoticeErr_ = true;
+                        detailNotice_ = err;
+                    }
+                    statusError_ = true;
+                    statusText_ = err;
+                    log::Line(L"Library: import wallpaper %lld failed: %ls", r.id, err.c_str());
+                }
                 break;
             }
             case JobKind::FetchLocalThumb: {

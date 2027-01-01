@@ -48,8 +48,11 @@ private:
     void OnWallpaperDone();
     void ApplyOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title);
 
-    // 本地壁纸库：导入（复制到 AppData\wallpapers\local；托盘菜单与面板「导入壁纸」共用）、列表内设置 / 移除、定时轮播
+    // 本地壁纸库：导入（复制到 AppData\wallpapers\local；托盘菜单与面板「导入壁纸」共用）、
+    // 在线壁纸「导入到本地」、列表内设置 / 移除、定时轮播
     void ImportLocalWallpapers();
+    void ImportOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title);
+    std::wstring AddLocalWallpaperCopy(const std::wstring& src, const std::wstring& preferStem, bool* added);
     void ApplyLocalWallpaper(const std::wstring& path);
     void RemoveLocalWallpaper(const std::wstring& path);
     void SetLocalRotate(bool enabled, int minutes);

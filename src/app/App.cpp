@@ -75,6 +75,25 @@ bool IsUnderDir(const std::wstring& path, const std::wstring& dir) {
     return path[dir.size()] == L'\\' || path[dir.size()] == L'/';
 }
 
+// 文件名主干清洗（在线导入用壁纸标题当文件名）：去掉路径分隔符与 Windows 不允许的字符，去头尾空格/点，限长
+std::wstring SafeFileStem(const std::wstring& value) {
+    std::wstring out;
+    for (const wchar_t c : value) {
+        if (c < 0x20 || c == L'\\' || c == L'/' || c == L':' || c == L'*' || c == L'?' || c == L'"' || c == L'<' ||
+            c == L'>' || c == L'|') {
+            continue;
+        }
+        out.push_back(c);
+    }
+    size_t begin = 0;
+    while (begin < out.size() && (out[begin] == L' ' || out[begin] == L'.')) ++begin;
+    size_t end = out.size();
+    while (end > begin && (out[end - 1] == L' ' || out[end - 1] == L'.')) --end;
+    out = out.substr(begin, end - begin);
+    if (out.size() > 60) out.resize(60);
+    return out;
+}
+
 constexpr WallpaperFit kFitOrder[] = {WallpaperFit::Fill, WallpaperFit::Fit, WallpaperFit::Stretch,
                                       WallpaperFit::Center, WallpaperFit::Tile};
 
@@ -269,6 +288,9 @@ void App::InitPanel() {
     actions.setLocalRotate = [this](bool on, int minutes) { SetLocalRotate(on, minutes); };
     actions.applyOnlineWallpaper = [this](const std::wstring& path, const std::wstring& title) {
         ApplyOnlineWallpaper(path, title);
+    };
+    actions.importOnlineWallpaper = [this](const std::wstring& path, const std::wstring& title) {
+        ImportOnlineWallpaper(path, title);
     };
     actions.accountChanged = [this]() {
         MarkSettingsDirty();
@@ -542,60 +564,73 @@ void App::OnWallpaperDone() {
 
 // 本地壁纸 = 导入制：选中的图片复制一份进壁纸库（%LOCALAPPDATA%\XianerShell\wallpapers\local），
 // 之后在面板「本地壁纸」列表里点击切换、右上角 × 移除，由「壁纸轮播」定时自动换下一张。
+// 把一张图片复制进本地壁纸库并加入 wallpaper.local：同名同大小视为同一张（复用已有副本），
+// 同名不同图依次尝试 "name (2).ext"…。preferStem 非空时用它当文件名主干（在线导入用壁纸标题）。
+// 返回库内路径（失败为空）；added：true = 新加入列表，false = 列表里本来就有该副本。
+std::wstring App::AddLocalWallpaperCopy(const std::wstring& src, const std::wstring& preferStem, bool* added) {
+    if (added) *added = false;
+    if (!IsSupportedWallpaperFile(src)) return {};
+    const std::wstring dir = LocalWallpaperDir();
+    if (dir.empty()) return {};
+
+    WIN32_FILE_ATTRIBUTE_DATA srcInfo{};
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &srcInfo)) return {};
+    const auto sizeOf = [](const WIN32_FILE_ATTRIBUTE_DATA& d) {
+        return (static_cast<ULONGLONG>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+    };
+
+    const std::wstring name = BaseNameOf(src);
+    const size_t dot = name.find_last_of(L'.');
+    const std::wstring ext = dot == std::wstring::npos ? std::wstring() : name.substr(dot);
+    std::wstring stem = SafeFileStem(preferStem);
+    if (stem.empty()) stem = dot == std::wstring::npos ? name : name.substr(0, dot);
+
+    auto& list = settingsData_.wallpaper.localList;
+    for (size_t k = 1; k <= kMaxImportNameTries; ++k) {
+        const std::wstring candidate =
+            dir + L"\\" + stem + (k == 1 ? std::wstring() : L" (" + std::to_wstring(k) + L")") + ext;
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (GetFileAttributesExW(candidate.c_str(), GetFileExInfoStandard, &info)) {
+            if (sizeOf(info) != sizeOf(srcInfo)) continue;
+        } else if (!CopyFileW(src.c_str(), candidate.c_str(), TRUE)) {
+            continue;
+        }
+        const bool known = std::any_of(list.begin(), list.end(),
+                                       [&](const std::wstring& p) { return PathEquals(p, candidate); });
+        if (!known) {
+            list.push_back(candidate);
+            if (added) *added = true;
+        }
+        return candidate;
+    }
+    return {};
+}
+
 void App::ImportLocalWallpapers() {
     const std::vector<std::wstring> picked = PickImageFiles(hwnd_);
     if (picked.empty()) return;
 
-    const std::wstring dir = LocalWallpaperDir();
-    if (dir.empty()) {
+    if (LocalWallpaperDir().empty()) {
         log::Line(L"Wallpaper: local library dir unavailable");
         if (tray_) tray_->Notify(L"Xianer", L"无法创建本地壁纸目录");
         return;
     }
 
-    // 目标文件名：保留原名；同名同大小视为已有副本（复用），同名不同图则依次尝试 "name (2).ext"…
-    auto importOne = [&dir](const std::wstring& src) -> std::wstring {
-        WIN32_FILE_ATTRIBUTE_DATA srcInfo{};
-        if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &srcInfo)) return {};
-        const auto sizeOf = [](const WIN32_FILE_ATTRIBUTE_DATA& d) {
-            return (static_cast<ULONGLONG>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
-        };
-        const std::wstring name = BaseNameOf(src);
-        const size_t dot = name.find_last_of(L'.');
-        const std::wstring stem = dot == std::wstring::npos ? name : name.substr(0, dot);
-        const std::wstring ext = dot == std::wstring::npos ? std::wstring() : name.substr(dot);
-        for (size_t k = 1; k <= kMaxImportNameTries; ++k) {
-            const std::wstring candidate =
-                dir + L"\\" + stem + (k == 1 ? std::wstring() : L" (" + std::to_wstring(k) + L")") + ext;
-            WIN32_FILE_ATTRIBUTE_DATA info{};
-            if (GetFileAttributesExW(candidate.c_str(), GetFileExInfoStandard, &info)) {
-                if (sizeOf(info) == sizeOf(srcInfo)) return candidate;
-                continue;
-            }
-            return CopyFileW(src.c_str(), candidate.c_str(), TRUE) ? candidate : std::wstring{};
-        }
-        return {};
-    };
-
     auto& list = settingsData_.wallpaper.localList;
     std::vector<std::wstring> added;
     int skipped = 0;
     for (const std::wstring& src : picked) {
-        if (list.size() >= kLocalWallpaperMax || !IsSupportedWallpaperFile(src)) {
+        if (list.size() >= kLocalWallpaperMax) {
             ++skipped;
             continue;
         }
-        const std::wstring dst = importOne(src);
+        bool isNew = false;
+        const std::wstring dst = AddLocalWallpaperCopy(src, std::wstring(), &isNew);
         if (dst.empty()) {
             ++skipped;
             continue;
         }
-        const bool known = std::any_of(list.begin(), list.end(),
-                                       [&](const std::wstring& p) { return PathEquals(p, dst); });
-        if (!known) {
-            list.push_back(dst);
-            added.push_back(dst);
-        }
+        if (isNew) added.push_back(dst);
     }
 
     if (added.empty()) {
@@ -617,6 +652,34 @@ void App::ImportLocalWallpapers() {
         _snwprintf_s(msg, _countof(msg), _TRUNCATE, L"已导入 %zu 张本地壁纸", added.size());
         tray_->Notify(L"Xianer", msg);
     }
+}
+
+// 在线壁纸详情「导入到本地」：把刚下载到缓存的原图复制进本地壁纸库（文件名用壁纸标题），
+// 之后就在「本地壁纸」列表里，可设为壁纸、参与轮播。每日导入次数由网站接口扣减（普通 3 次 / 会员 30 次）。
+void App::ImportOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title) {
+    auto& list = settingsData_.wallpaper.localList;
+    if (list.size() >= kLocalWallpaperMax) {
+        if (tray_) tray_->Notify(L"Xianer", L"本地壁纸库已满，请先移除一些再导入");
+        if (panel_) panel_->Refresh();
+        return;
+    }
+    bool isNew = false;
+    const std::wstring dst = AddLocalWallpaperCopy(cachePath, title, &isNew);
+    if (dst.empty()) {
+        log::Line(L"Wallpaper: import online '%ls' failed", cachePath.c_str());
+        if (tray_) tray_->Notify(L"Xianer", L"导入本地壁纸失败");
+        if (panel_) panel_->Refresh();
+        return;
+    }
+    MarkSettingsDirty();
+    UpdateRotateTimer();
+    if (panel_) panel_->Refresh();
+    log::Line(L"Wallpaper: imported online wallpaper '%ls' -> '%ls' (%ls, list now %zu)", title.c_str(), dst.c_str(),
+              isNew ? L"new" : L"existing", list.size());
+    if (settingsData_.wallpaper.source == L"none" || settingsData_.wallpaper.path.empty()) {
+        ApplyLocalWallpaper(dst);
+    }
+    if (tray_) tray_->Notify(L"Xianer", L"已导入到本地壁纸库");
 }
 
 void App::ApplyLocalWallpaper(const std::wstring& path) {

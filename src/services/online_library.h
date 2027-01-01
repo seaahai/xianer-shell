@@ -24,7 +24,20 @@ struct LibraryPage {
     int quotaLimit = 0;
     std::wstring quotaMsg;
     std::wstring quotaVipUrl;
+    // 今日「导入到本地」次数（服务端单独计数，普通 3 次 / 会员 30 次）：left < 0 = 服务端未提供
+    int importLeft = -1;
+    int importLimit = 0;
+    std::wstring importMsg;
     std::vector<OnlineWallpaper> items;
+};
+
+// POST <base>/wallpapers/import 的返回：{ ok, url, left, limit, msg }
+struct ImportResult {
+    bool ok = false;
+    std::wstring url;   // 原图地址（ok=true 时给）
+    int left = -1;      // 扣完之后的今日剩余导入次数
+    int limit = 0;
+    std::wstring msg;   // ok=false 时的提示（额度用尽 / 壁纸不存在）
 };
 
 // 壁纸库基地址：默认 https://xianer.vip；环境变量 XIANER_LIBRARY_BASE 可改写（本地联调/测试用）。
@@ -35,8 +48,12 @@ std::wstring LibraryBaseUrl();
 std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort,
                              const std::wstring& query = L"", bool featured = false);
 
-// 解析上面接口的 JSON：{ page, pages, total, quota: { left, limit, msg, vip },
+// 解析上面接口的 JSON：{ page, pages, total, quota: { left, limit, msg, vip, import_left, import_limit, import_msg },
 //   items: [{ id, title, thumb, full, width, height, dl4k }] }
 bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* error = nullptr);
+
+// 「导入到本地」接口地址：<base>/wp-json/xianer/v1/wallpapers/import（POST {"id":ID}）
+std::wstring BuildImportUrl(const std::wstring& baseUrl);
+bool ParseImportResult(const std::string& json, ImportResult& out, std::wstring* error = nullptr);
 
 }  // namespace xs

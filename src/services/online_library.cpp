@@ -97,6 +97,15 @@ bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* e
         if (const JsonValue* v = quota->Find("limit"); v && v->is_number()) page.quotaLimit = static_cast<int>(v->as_number());
         if (const JsonValue* v = quota->Find("msg"); v && v->is_string()) page.quotaMsg = WideFromUtf8(v->as_string());
         if (const JsonValue* v = quota->Find("vip"); v && v->is_string()) page.quotaVipUrl = WideFromUtf8(v->as_string());
+        if (const JsonValue* v = quota->Find("import_left"); v && v->is_number()) {
+            page.importLeft = static_cast<int>(v->as_number());
+        }
+        if (const JsonValue* v = quota->Find("import_limit"); v && v->is_number()) {
+            page.importLimit = static_cast<int>(v->as_number());
+        }
+        if (const JsonValue* v = quota->Find("import_msg"); v && v->is_string()) {
+            page.importMsg = WideFromUtf8(v->as_string());
+        }
     }
 
     if (const JsonValue* items = root.Find("items"); items && items->is_array()) {
@@ -127,6 +136,29 @@ bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* e
     }
 
     out = std::move(page);
+    return true;
+}
+
+std::wstring BuildImportUrl(const std::wstring& baseUrl) { return baseUrl + kEndpoint + L"/import"; }
+
+bool ParseImportResult(const std::string& json, ImportResult& out, std::wstring* error) {
+    std::string parseError;
+    JsonValue root;
+    if (!JsonValue::Parse(json, root, &parseError)) {
+        if (error) *error = L"返回内容不是合法 JSON";
+        return false;
+    }
+    if (!root.is_object()) {
+        if (error) *error = L"返回内容格式不正确";
+        return false;
+    }
+    ImportResult res;
+    if (const JsonValue* v = root.Find("ok"); v && v->is_bool()) res.ok = v->as_bool();
+    if (const JsonValue* v = root.Find("url"); v && v->is_string()) res.url = WideFromUtf8(v->as_string());
+    if (const JsonValue* v = root.Find("left"); v && v->is_number()) res.left = static_cast<int>(v->as_number());
+    if (const JsonValue* v = root.Find("limit"); v && v->is_number()) res.limit = static_cast<int>(v->as_number());
+    if (const JsonValue* v = root.Find("msg"); v && v->is_string()) res.msg = WideFromUtf8(v->as_string());
+    out = std::move(res);
     return true;
 }
 
