@@ -436,6 +436,10 @@ void TestWallpaperHelpers() {
 void TestOnlineLibraryHelpers() {
     const std::wstring url = xs::BuildLibraryUrl(L"https://xianer.vip", 2, 12, L"newest");
     CHECK(url == L"https://xianer.vip/wp-json/xianer/v1/wallpapers?page=2&per=12&sort=newest&orientation=landscape");
+    const std::wstring featured = xs::BuildLibraryUrl(L"https://xianer.vip", 1, 12, L"yesterday", L"", true);
+    CHECK(featured == L"https://xianer.vip/wp-json/xianer/v1/wallpapers?page=1&per=12&sort=yesterday&orientation=landscape&featured=1");
+    const std::wstring searched = xs::BuildLibraryUrl(L"https://xianer.vip", 1, 12, L"yesterday", L"雪山", false);
+    CHECK(searched == L"https://xianer.vip/wp-json/xianer/v1/wallpapers?page=1&per=12&sort=yesterday&orientation=landscape&q=%E9%9B%AA%E5%B1%B1");
 
     xs::LibraryPage page;
     std::wstring err;

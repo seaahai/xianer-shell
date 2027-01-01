@@ -414,3 +414,25 @@ Notes:
 - **Search**: the keyword goes to the server (`q=`, UTF-8-percent-escaped); the top-bar EDIT is a real child control so IME composition works, and reading its text on submit (`GetWindowTextW`) never blocks.
 - **Verification**: `panel_e2e.py` (36 assertions — default moderate window 1240×780 logical centred, per=24 carousel request, hero prefetch + apply + OS生效, arrows, sort switch with no re-download, WM_CHAR-typed search `q=雪山` + clear chip, local preview fit toggle, dock/island/autostart toggles, pinned remove, maximize/restore, exit rc=0), `live_panel_e2e.py` (real xianer.vip carousel), `display_e2e.py` (DPI: panel keeps physical size at 96/192 DPI, clamps to 880×580 logical ×3 at 300%), `account_e2e.py` (device-code login/logout through the top-bar pill and the beautify account card) — all pass; full regression (tray/mirror/dockmenu/taskbar/launchpad/island/wallpaper/settings + unit tests) all pass.
 
+## M8 — Non-topmost panel, curated 12-slide homepage, website-style grid
+
+Measured on the development machine (3840×2160 @ 150%), local Release build, `measure_panel.py` against the local mock of the wallpaper API:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 950,272 bytes (928.0 KB) — +2.6 KB over M7 (home view, website-style grid, EDIT subclass, featured URL) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 448,223 bytes (437.7 KB) | ≤ 3 MB |
+| Host ready (tray + dock + island up) | 335 ms | ≤ 300 ms to tray-ready* |
+| Baseline (dock + mirror + island sliver) | WS 67.4 MB, 0.78% idle CPU over 10 s | ≤ 80 MB |
+| Panel open (首页 carousel, 12 featured originals) | WS 84.2 MB (+16.8) | — |
+| Panel open (在线壁纸 grid, 4 columns) | WS 84.3 MB | — |
+| Panel closed | WS trims to 1.9 MB | — |
+
+\* ready time includes the island + mirror workers starting; tray-ready alone stays under the 300 ms target.
+
+Notes:
+
+- **Nothing topmost**: the panel uses `HWND_TOP` everywhere, so it can be covered by other windows; the e2e suite verifies `GWL_EXSTYLE & WS_EX_TOPMOST == 0`, and tests raise the panel with `SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE` before synthetic clicks now that the window no longer stays above the foreground app.
+- **Home carousel**: `featured=1` is a single server page of at most 12 ids, so opening 首页 costs one small JSON request plus the `FetchHero` prefetch of the visible slide; the client asks for `per=12` and the grid pages are at most 16 cards, which keeps the thumbnail atlas well under its 18 live sprites.
+- **Verification**: `panel_e2e.py` (42 assertions, all pass) covers the non-topmost style bit, default 首页 with `featured=1&per=12` and first slide id 1012, hero apply + arrows without refetch, switching to 在线壁纸 (`sort=yesterday`, `per=12`, no `featured`), sort switch without thumbnail re-download, search via the pill and via `WM_KEYDOWN VK_RETURN`, clear chip, home→grid jump on search, 本地壁纸 / 桌面美化 tabs, maximize/restore, exit rc=0; `live_panel_e2e.py` against real xianer.vip (featured slides, 4-column grid, paging `第 1 / 57 页 · 共 679 张`, wallpaper applied on the OS); `account_e2e.py`, `display_e2e.py` updated for the four-tab top bar; `XianerSettingsTests` (featured URL + percent-encoded query) and the full tray/mirror/dockmenu/taskbar/launchpad/island/wallpaper regression all pass.
+

@@ -41,9 +41,10 @@ struct PanelActions {
     std::function<void()> accountChanged;  // 账号信息（settings.account）变化后由 App 落盘
 };
 
-// xianer.vip 桌面端面板：WS_POPUP + DirectComposition 的近全屏窗口，D2D 绘制 + DirectWrite 文本。
-// 三个视图：在线壁纸（默认，全屏轮播 + 卡片网格 + 搜索）/ 本地壁纸（当前壁纸预览与填充方式）/ 桌面美化（全部设置项）。
-// 顶部是透明胶囊导航（叠在轮播上），右侧搜索胶囊与登录入口，配色沿用 xianer.vip 暗色主题。
+// xianer.vip 桌面端面板：WS_OVERLAPPEDWINDOW（无边框）+ DirectComposition 窗口，D2D 绘制 + DirectWrite 文本。
+// 四个视图：首页（默认，全屏轮播，12 张由网站后台「桌面端轮播」配置）/ 在线壁纸（网站同款 4 列卡片网格 + 搜索）
+// / 本地壁纸（当前壁纸预览与填充方式）/ 桌面美化（全部设置项）。
+// 顶部是透明胶囊导航（叠在内容上），右侧搜索胶囊与登录入口，配色沿用 xianer.vip 暗色主题。
 // 打开时才创建渲染器与表面，关闭时全部释放（静止不占资源）；只有输入或数据变化才重绘。
 // 在线壁纸的 HTTP、缩略图解码、原图下载都在面板内的后台线程完成，结果 PostMessage 回 UI 线程。
 class PanelWindow {
@@ -54,18 +55,19 @@ public:
     PanelWindow(const PanelWindow&) = delete;
     PanelWindow& operator=(const PanelWindow&) = delete;
 
-    void ShowSettings();  // 打开「桌面美化」视图（托盘/Dock 菜单入口）
-    void ShowLibrary();   // 打开「在线壁纸」视图
+    void ShowSettings();  // 打开面板（首页轮播，托盘/Dock 菜单入口）
+    void ShowLibrary();   // 打开「在线壁纸」视图（网站同款网格）
     void Refresh();
     void Hide();
     bool visible() const noexcept { return visible_; }
 
 private:
-    enum class View { Online, Local, Beautify };
+    enum class View { Home, Online, Local, Beautify };
     enum Action : int {
         ActNone = 0,
         ActClose,
         ActToggleMax,
+        ActNavHome,
         ActNavOnline,
         ActNavLocal,
         ActNavBeautify,
@@ -150,15 +152,15 @@ private:
         float gy = 0.0f;
         float cw = 176.0f;
         float ch = 132.0f;
-        float imgH = 104.0f;
-        float gapX = 16.0f;
-        float gapY = 16.0f;
+        float gapX = 24.0f;
+        float gapY = 20.0f;
         int cols = 4;
         int rows = 2;
         int capacity() const noexcept { return cols * rows; }
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     bool EnsureWindow();
@@ -174,6 +176,8 @@ private:
     float DpiScale() const;
     // 窗口逻辑尺寸（96 DPI 空间）：适中窗口（不超过 1240x780），随显示器缩放
     GridMetrics ComputeGrid() const;
+    // 当前视图一页取多少条：首页固定 12（轮播位），在线壁纸 = 网格容量
+    int DesiredPageCapacity() const;
     // 顶层控件随窗口尺寸/DPI 摆放：搜索输入框等子窗口的物理位置
     void LayoutChrome();
     // 搜索输入框字体按 DPI 重建（仅 DPI 变化时）
@@ -182,6 +186,7 @@ private:
     // 绘制
     void Render();
     void RenderTopBar(ID2D1DeviceContext* dc);
+    void RenderHome(ID2D1DeviceContext* dc);
     void RenderOnline(ID2D1DeviceContext* dc);
     void RenderHero(ID2D1DeviceContext* dc);
     void RenderSortPills(ID2D1DeviceContext* dc, float y);
@@ -257,7 +262,7 @@ private:
     Surface surface_;
     TextRenderer text_;
     bool visible_ = false;
-    View view_ = View::Online;
+    View view_ = View::Home;
 
     std::vector<Hot> hots_;
     int hovered_ = -1;
@@ -268,6 +273,7 @@ private:
 
     // 搜索（顶栏右侧胶囊里的 EDIT 子窗口）
     HWND edit_ = nullptr;
+    WNDPROC editOrigProc_ = nullptr;  // EDIT 原子类窗口过程（用于拦截回车提交 / Esc 关闭）
     HBRUSH editBrush_ = nullptr;
     HFONT editFont_ = nullptr;
     UINT editFontDpi_ = 0;
@@ -281,7 +287,8 @@ private:
     // 在线壁纸状态
     int sortIndex_ = 0;
     LibraryPage page_;
-    int pageCapacity_ = 0;        // 当前页请求时的每页卡片数（随窗口尺寸变化，变了就重取第一页）
+    int pageCapacity_ = 0;        // 当前页请求时的每页条数（随窗口尺寸/视图变化，变了就重取）
+    int dataMode_ = 0;            // 当前 page_ 属于哪份列表：0 未加载 / 1 首页轮播（featured）/ 2 在线壁纸网格
     bool pageLoading_ = false;
     std::wstring libraryError_;
     int requestedPage_ = 1;

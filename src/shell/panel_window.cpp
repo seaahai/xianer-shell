@@ -40,7 +40,7 @@ constexpr float kTopBar = 72.0f;          // 顶部胶囊导航叠放高度
 constexpr int kMaxVisibleDockItems = 5;
 constexpr size_t kMaxThumbEntries = 18;
 constexpr int kThumbEdge = 512;           // 缩略图长边上限（卡片显示宽度约 176 逻辑 px，足够锐利）
-constexpr int kCarouselPer = 24;          // 首页轮播每次取的壁纸数（也是轮播位数量）
+constexpr int kCarouselPer = 12;          // 首页轮播固定 12 张（与网站后台「桌面端轮播」上限一致）
 constexpr int kHeroEdge = 1600;           // 轮播大图长边上限
 constexpr int kPreviewEdge = 2048;        // 本地壁纸预览长边上限
 constexpr int kMaxBigEntries = 4;         // 轮播/预览大图图集 LRU 上限
@@ -136,6 +136,22 @@ std::wstring TrimAscii(const std::wstring& s) {
     return s.substr(a, b - a);
 }
 
+// 按估算字宽截断（CJK ≈ size，ASCII ≈ 0.58*size），超出宽度时补省略号。
+std::wstring FitText(const std::wstring& text, float maxW, float size) {
+    float w = 0.0f;
+    std::wstring out;
+    for (const wchar_t c : text) {
+        const float cw = (c >= 0x2E80) ? size : size * 0.58f;
+        if (w + cw > maxW - size * 0.8f) {
+            out.push_back(L'…');
+            return out;
+        }
+        out.push_back(c);
+        w += cw;
+    }
+    return out;
+}
+
 }  // namespace
 
 PanelWindow::PanelWindow(HINSTANCE hinst, Settings* model, PanelActions actions)
@@ -183,7 +199,9 @@ bool PanelWindow::EnsureWindow() {
         log::Line(L"Panel: RegisterClassEx failed: %lu", GetLastError());
         return false;
     }
-    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    // 不置顶：普通顶层窗口（WS_EX_TOPMOST 去掉），和网站一样的窗口层级；
+    // WS_EX_TOOLWINDOW 不进任务栏/Alt-Tab，WS_EX_NOREDIRECTIONBITMAP 走 DirectComposition。
+    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
     // WS_OVERLAPPEDWINDOW 提供可缩放边框与最大化能力；标准边框由 WM_NCCALCSIZE 移除，
     // 边缘缩放靠 WM_NCHITTEST 返回 HT* 边缘码。
     const DWORD style = WS_OVERLAPPEDWINDOW;
@@ -198,6 +216,10 @@ bool PanelWindow::EnsureWindow() {
                                 hwnd_, nullptr, hinst_, nullptr);
         if (edit_) {
             SendMessageW(edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"搜索壁纸…"));
+            // 子类化 EDIT：回车提交搜索、Esc 关闭面板（单行 EDIT 默认对回车只会“叮”一声）
+            SetWindowLongPtrW(edit_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+            editOrigProc_ = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(edit_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&PanelWindow::EditProc)));
         }
     }
     return true;
@@ -278,7 +300,7 @@ void PanelWindow::PlaceWindow() {
     const int h = static_cast<int>(std::lround(uiH_ * s));
     const int mx = std::max(0, (RectWidth(work) - w) / 2);
     const int my = std::max(0, (RectHeight(work) - h) / 2);
-    SetWindowPos(hwnd_, HWND_TOPMOST, work.left + mx, work.top + my, w, h, SWP_NOACTIVATE);
+    SetWindowPos(hwnd_, HWND_TOP, work.left + mx, work.top + my, w, h, SWP_NOACTIVATE);
     userSized_ = false;
 }
 
@@ -307,7 +329,7 @@ void PanelWindow::ApplyDpiChange(UINT newDpi, const RECT* suggested) {
         const int my = std::max(0, (RectHeight(work) - h) / 2);
         want = RECT{work.left + mx, work.top + my, work.left + mx + w, work.top + my + h};
     }
-    SetWindowPos(hwnd_, HWND_TOPMOST, want.left, want.top, w, h, SWP_NOACTIVATE);
+    SetWindowPos(hwnd_, HWND_TOP, want.left, want.top, w, h, SWP_NOACTIVATE);
     if (RecreateSurface()) {
         if (view_ == View::Online && !page_.items.empty() && !pageLoading_ &&
             ComputeGrid().capacity() != pageCapacity_) {
@@ -336,7 +358,7 @@ void PanelWindow::HandleDisplayChange() {
     GetWindowRect(hwnd_, &cur);
     RECT want{cur.left, cur.top, cur.left + w, cur.top + h};
     want = ClampRectIn(want, work);
-    SetWindowPos(hwnd_, HWND_TOPMOST, want.left, want.top, w, h, SWP_NOACTIVATE);
+    SetWindowPos(hwnd_, HWND_TOP, want.left, want.top, w, h, SWP_NOACTIVATE);
     const bool resized = !surface_.valid() || surface_.width() != static_cast<UINT>(w) ||
                          surface_.height() != static_cast<UINT>(h);
     if (!resized || RecreateSurface()) {
@@ -350,9 +372,9 @@ void PanelWindow::HandleDisplayChange() {
     log::Line(L"Panel: display change on '%ls' (%dx%d)", target.device.c_str(), w, h);
 }
 
-// 托盘/菜单「打开设置」= 打开面板：窗口打开即全屏轮播壁纸（在线壁纸视图），
-// 桌面美化等设置项从顶栏胶囊导航进入。
-void PanelWindow::ShowSettings() { ShowView(View::Online); }
+// 托盘/菜单「打开设置」= 打开面板：窗口打开即首页全屏轮播壁纸，
+// 在线壁纸 / 本地壁纸 / 桌面美化从顶栏胶囊导航进入。
+void PanelWindow::ShowSettings() { ShowView(View::Home); }
 
 void PanelWindow::ShowLibrary() { ShowView(View::Online); }
 
@@ -378,7 +400,7 @@ void PanelWindow::ShowView(View view) {
             const int h = cur.bottom - cur.top;
             const int x = std::max(workNow.left, std::min(cur.left, workNow.right - w));
             const int y = std::max(workNow.top, std::min(cur.top, workNow.bottom - h));
-            SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+            SetWindowPos(hwnd_, HWND_TOP, x, y, w, h, SWP_NOACTIVATE);
         } else {
             PlaceWindow();
         }
@@ -406,9 +428,11 @@ void PanelWindow::ShowView(View view) {
     SetFocus(hwnd_);
     StartWorker();
     RequestMeIfStale(false);
-    if (view_ == View::Online) {
-        const int cap = ComputeGrid().capacity();
-        if (page_.items.empty() || pageLoading_ || cap != pageCapacity_) LoadPage(1);
+    if (view_ == View::Home || view_ == View::Online) {
+        // 首页（轮播列表）与在线壁纸（网格列表）是两份数据：切换模式 / 每页数量变化时重取
+        const int wantMode = (view_ == View::Home) ? 1 : 2;
+        const int cap = DesiredPageCapacity();
+        if (page_.items.empty() || pageLoading_ || cap != pageCapacity_ || dataMode_ != wantMode) LoadPage(1);
     } else if (view_ == View::Local) {
         LoadLocalPreview();
     }
@@ -508,14 +532,25 @@ std::vector<DockItem> PanelWindow::ResolvedItems() const {
 }
 
 PanelWindow::GridMetrics PanelWindow::ComputeGrid() const {
+    // 与 xianer.vip 网站横屏壁纸列表一致的排列：4 列等宽、16:10 封面、列距 24、卡片距 20，
+    // 标题压在封面底部的渐变浮层上（.wallpaper-card / .wp-cap）。
     GridMetrics g;
+    g.cols = 4;
+    g.gapX = 24.0f;
+    g.gapY = 20.0f;
     const float inner = uiW_ - g.gx * 2.0f;
-    g.cols = std::clamp(static_cast<int>((inner + g.gapX) / (g.cw + g.gapX)), 4, 12);
+    g.cw = (inner - g.gapX * static_cast<float>(g.cols - 1)) / static_cast<float>(g.cols);
+    g.ch = g.cw * 10.0f / 16.0f;
     const float gridTop = 104.0f;  // 排序胶囊行（60..92）之下
     g.gy = gridTop;
     const float gridBottom = uiH_ - 96.0f;
     g.rows = std::clamp(static_cast<int>((gridBottom - gridTop + g.gapY) / (g.ch + g.gapY)), 1, 4);
     return g;
+}
+
+int PanelWindow::DesiredPageCapacity() const {
+    if (view_ == View::Home) return kCarouselPer;
+    return ComputeGrid().capacity();
 }
 
 void PanelWindow::Render() {
@@ -530,6 +565,9 @@ void PanelWindow::Render() {
     StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, uiW_ - 0.5f, uiH_ - 0.5f), kRadiusLg, White(0.08f), 1.0f);
 
     switch (view_) {
+        case View::Home:
+            RenderHome(dc);
+            break;
         case View::Online:
             RenderOnline(dc);
             break;
@@ -551,19 +589,21 @@ void PanelWindow::Render() {
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderTopBar(ID2D1DeviceContext* dc) {
-    // 左侧：三个胶囊导航（active = 白 14% 底，对应站点 .category-nav 的胶囊样式）
-    const wchar_t* navLabels[] = {L"在线壁纸", L"本地壁纸", L"桌面美化"};
-    const View navViews[] = {View::Online, View::Local, View::Beautify};
+    // 左侧：四个胶囊导航（首页 / 在线壁纸 / 本地壁纸 / 桌面美化；active = 白 14% 底，对应站点 .category-nav 的胶囊样式）
+    const wchar_t* navLabels[] = {L"首页", L"在线壁纸", L"本地壁纸", L"桌面美化"};
+    const float navWidths[] = {72.0f, 96.0f, 96.0f, 96.0f};
+    const View navViews[] = {View::Home, View::Online, View::Local, View::Beautify};
     float x = 20.0f;
-    for (int i = 0; i < 3; ++i) {
-        const D2D1_RECT_F pill = D2D1::RectF(x, 16.0f, x + 108.0f, 52.0f);
-        const int h = AddHot(pill, ActNavOnline + i, 0, true);
+    for (int i = 0; i < 4; ++i) {
+        const D2D1_RECT_F pill = D2D1::RectF(x, 16.0f, x + navWidths[i], 52.0f);
+        const int h = AddHot(pill, ActNavHome + i, 0, true);
         const bool sel = view_ == navViews[i];
         FillRound(dc, pill, 18.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
         Label(dc, navLabels[i], pill, 14.0f, sel ? 600 : 400, sel ? White(0.95f) : ColMuted(),
               DWRITE_TEXT_ALIGNMENT_CENTER);
-        x += 116.0f;
+        x += navWidths[i] + 6.0f;
     }
+    const float navEnd = x - 6.0f;
 
     // 最大化 / 关闭（右上）
     const D2D1_RECT_F maxBtn = D2D1::RectF(uiW_ - 92.0f, 16.0f, uiW_ - 60.0f, 52.0f);
@@ -609,21 +649,28 @@ void PanelWindow::RenderTopBar(ID2D1DeviceContext* dc) {
               DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 搜索胶囊（只在在线壁纸视图显示）
-    if (view_ == View::Online) {
-        const D2D1_RECT_F search = D2D1::RectF(login.left - 16.0f - 300.0f, 16.0f, login.left - 16.0f, 52.0f);
-        const int h = AddHot(search, ActSearchSubmit, 0, true);
-        FillRound(dc, search, 18.0f, h == hovered_ ? White(0.12f) : White(0.09f));
-        StrokeRound(dc, search, 18.0f, White(0.12f), 1.0f);
-        ComPtr<ID2D1SolidColorBrush> icon;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(White(0.65f), icon.Put()))) {
-            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(search.left + 24.0f, 32.0f), 6.5f, 6.5f), icon.Get(), 1.6f);
-            dc->DrawLine(D2D1::Point2F(search.left + 29.0f, 37.0f), D2D1::Point2F(search.left + 35.0f, 43.0f),
-                         icon.Get(), 1.8f);
+    // 搜索胶囊（首页与在线壁纸视图都显示；提交后在在线壁纸网格展示结果）
+    if (view_ == View::Home || view_ == View::Online) {
+        const float right = login.left - 16.0f;
+        const float left = std::max(navEnd + 12.0f, right - 300.0f);
+        if (right - left >= 150.0f) {
+            const D2D1_RECT_F search = D2D1::RectF(left, 16.0f, right, 52.0f);
+            const int h = AddHot(search, ActSearchSubmit, 0, true);
+            FillRound(dc, search, 18.0f, h == hovered_ ? White(0.12f) : White(0.09f));
+            StrokeRound(dc, search, 18.0f, White(0.12f), 1.0f);
+            ComPtr<ID2D1SolidColorBrush> icon;
+            if (SUCCEEDED(dc->CreateSolidColorBrush(White(0.65f), icon.Put()))) {
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(search.left + 24.0f, 32.0f), 6.5f, 6.5f), icon.Get(),
+                                1.6f);
+                dc->DrawLine(D2D1::Point2F(search.left + 29.0f, 37.0f), D2D1::Point2F(search.left + 35.0f, 43.0f),
+                             icon.Get(), 1.8f);
+            }
+            editRect_ = D2D1::RectF(search.left + 42.0f, 22.0f, search.right - 64.0f, 46.0f);
+            Label(dc, L"搜索", D2D1::RectF(search.right - 58.0f, 22.0f, search.right - 12.0f, 46.0f), 13.0f, 600,
+                  ColGoldBright(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        } else {
+            editRect_ = D2D1_RECT_F{};
         }
-        editRect_ = D2D1::RectF(search.left + 42.0f, 22.0f, search.right - 64.0f, 46.0f);
-        Label(dc, L"搜索", D2D1::RectF(search.right - 58.0f, 22.0f, search.right - 12.0f, 46.0f), 13.0f, 600,
-              ColGoldBright(), DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
         editRect_ = D2D1_RECT_F{};
     }
@@ -642,34 +689,34 @@ void PanelWindow::LayoutChrome() {
         editPlacedX_ = x;
         editPlacedY_ = y;
     }
-    const bool show = visible_ && view_ == View::Online && w > 0;
+    const bool show = visible_ && (view_ == View::Home || view_ == View::Online) && w > 0;
     ShowWindow(edit_, show ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
 // ---------------------------------------------------------------------------
-// 在线壁纸视图：全屏轮播 + 排序胶囊 + 卡片网格
+// 首页视图：全屏轮播壁纸（12 张，由网站后台「设置 → 桌面端轮播」配置）
+// ---------------------------------------------------------------------------
+
+void PanelWindow::RenderHome(ID2D1DeviceContext* dc) {
+    RenderHero(dc);
+    if (!statusText_.empty()) {
+        Label(dc, statusText_, D2D1::RectF(28.0f, 100.0f, uiW_ - 28.0f, 124.0f), 12.0f, 500,
+              statusError_ ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 在线壁纸视图：与 xianer.vip 网站同款的 4 列卡片网格（+ 排序 / 搜索 / 分页）
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
-    if (!searchActive_) {
-        // 首页 = 全屏壁纸轮播；排序胶囊与下载状态作为浮层叠在轮播上
-        RenderHero(dc);
-        RenderSortPills(dc, 60.0f);
-        if (!statusText_.empty()) {
-            Label(dc, statusText_, D2D1::RectF(28.0f, 100.0f, uiW_ - 28.0f, 124.0f), 12.0f, 500,
-                  statusError_ ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f), DWRITE_TEXT_ALIGNMENT_LEADING);
-        }
-        return;
-    }
-
-    // 搜索结果网格
     const GridMetrics g = ComputeGrid();
     RenderSortPills(dc, 60.0f);
-    wchar_t buf[160]{};
-    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"搜索 “%ls” · 共 %d 张", searchQuery_.c_str(), page_.total);
-    Label(dc, buf, D2D1::RectF(g.gx + 292.0f, 60.0f, g.gx + 712.0f, 92.0f), 13.0f, 500, ColInk(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    {
+    if (searchActive_) {
+        wchar_t buf[160]{};
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"搜索 “%ls” · 共 %d 张", searchQuery_.c_str(), page_.total);
+        Label(dc, buf, D2D1::RectF(g.gx + 292.0f, 60.0f, g.gx + 712.0f, 92.0f), 13.0f, 500, ColInk(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
         const D2D1_RECT_F clear = D2D1::RectF(g.gx + 724.0f, 62.0f, g.gx + 804.0f, 90.0f);
         const int h = AddHot(clear, ActSearchClear, 0, true);
         FillRound(dc, clear, 14.0f, h == hovered_ ? White(0.14f) : White(0.07f));
@@ -687,10 +734,22 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
         FillRound(dc, retry, 10.0f, h == hovered_ ? White(0.14f) : White(0.07f));
         Label(dc, L"重试", retry, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (page_.items.empty()) {
-        Label(dc, L"没有匹配的壁纸，换个关键词试试",
+        Label(dc, searchActive_ ? L"没有匹配的壁纸，换个关键词试试" : L"这个分类下暂时没有静态壁纸",
               D2D1::RectF(g.gx, g.gy + 40.0f, uiW_ - g.gx, g.gy + 100.0f), 14.0f, 400, ColMuted(),
               DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
+        // 封面圆角裁剪几何（半径与网站卡片 --radius 一致）
+        if (!cardClip_ || cardClipW_ != g.cw || cardClipH_ != g.ch) {
+            cardClip_.Reset();
+            if (ID2D1Factory1* factory = renderer_->d2dFactory()) {
+                factory->CreateRoundedRectangleGeometry(
+                    D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, g.cw, g.ch), kRadius, kRadius), cardClip_.Put());
+                cardClipW_ = g.cw;
+                cardClipH_ = g.ch;
+            }
+        }
+        ComPtr<ID2D1SolidColorBrush> scrim;
+        dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), scrim.Put());
         const int n = std::min<int>(static_cast<int>(page_.items.size()), g.capacity());
         for (int i = 0; i < n; ++i) {
             const int col = i % g.cols;
@@ -698,51 +757,61 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
             const float x = g.gx + static_cast<float>(col) * (g.cw + g.gapX);
             const float y = g.gy + static_cast<float>(row) * (g.ch + g.gapY);
             const D2D1_RECT_F card = D2D1::RectF(x, y, x + g.cw, y + g.ch);
-            const D2D1_RECT_F img = D2D1::RectF(x, y, x + g.cw, y + g.imgH);
             const int h = AddHot(card, ActPickCard, i, !pageLoading_ && downloadingId_ == 0);
             const bool active = i == downloadingIndex_;
 
-            FillRound(dc, card, 10.0f, active ? White(0.10f) : (h == hovered_ ? White(0.09f) : ColCard()));
+            FillRound(dc, card, kRadius, active ? White(0.10f) : ColCard());
             if (i < static_cast<int>(cardSprites_.size()) && EnsureCardSprite(static_cast<size_t>(i))) {
                 const AtlasSprite& sp = cardSprites_[static_cast<size_t>(i)];
                 const float bw = static_cast<float>(sp.w);
                 const float bh = static_cast<float>(sp.h);
                 float srcW = bw;
-                float srcH = bw * g.imgH / g.cw;
+                float srcH = bw * g.ch / g.cw;
                 if (srcH > bh) {
                     srcH = bh;
-                    srcW = bh * g.cw / g.imgH;
+                    srcW = bh * g.cw / g.ch;
                 }
                 const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
                                                     (bh + srcH) * 0.5f);
-                // 缩略图按卡片圆角裁切，避免直角图片顶破圆角卡片
-                if (!cardClip_ || cardClipW_ != g.cw || cardClipH_ != g.ch) {
-                    cardClip_.Reset();
-                    if (ID2D1Factory1* factory = renderer_->d2dFactory()) {
-                        factory->CreateRoundedRectangleGeometry(
-                            D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, g.cw, g.ch), 10.0f, 10.0f), cardClip_.Put());
-                        cardClipW_ = g.cw;
-                        cardClipH_ = g.ch;
-                    }
-                }
+                // 封面 + 底部渐变浮层一起按卡片圆角裁切，避免直角图片顶破圆角卡片
                 if (cardClip_) {
                     const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
                         D2D1::InfiniteRect(), cardClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         D2D1::Matrix3x2F::Translation(x, y));
                     dc->PushLayer(layer, nullptr);
-                    atlas_.Draw(dc, sp, img, 1.0f, &src);
+                    atlas_.Draw(dc, sp, card, 1.0f, &src);
+                    if (scrim) {
+                        // 底部渐变：从透明到 82% 黑，对应网站 .wallpaper-card.has-cap 的 --cap-scrim
+                        const float bandH = g.ch * 0.11f;
+                        for (int k = 0; k < 5; ++k) {
+                            const float alpha = 0.06f + 0.15f * static_cast<float>(k);
+                            scrim->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, alpha));
+                            const float top = y + g.ch - bandH * static_cast<float>(5 - k);
+                            dc->FillRectangle(D2D1::RectF(x, top, x + g.cw, top + bandH), scrim.Get());
+                        }
+                    }
                     dc->PopLayer();
                 } else {
-                    atlas_.Draw(dc, sp, img, 1.0f, &src);
+                    atlas_.Draw(dc, sp, card, 1.0f, &src);
                 }
             } else {
-                Label(dc, L"加载中…", img, 11.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+                Label(dc, L"加载中…", card, 11.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
             }
+            // 底部浮层第一行：标题（与网站卡片底条一致：取标题第一个词，白色 600，压在图左下角）
             const OnlineWallpaper& w = page_.items[static_cast<size_t>(i)];
-            const std::wstring title = w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title;
-            Label(dc, title, D2D1::RectF(x + 6.0f, y + g.imgH + 2.0f, x + g.cw - 6.0f, y + g.ch - 2.0f), 11.0f, 400,
-                  ColMuted(), DWRITE_TEXT_ALIGNMENT_LEADING);
-            if (active || h == hovered_) StrokeRound(dc, card, 10.0f, ColGoldBright(), 1.5f);
+            std::wstring title = w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title;
+            const size_t sp = title.find_first_of(L" \t");
+            if (sp != std::wstring::npos && sp > 0) title.resize(sp);
+            Label(dc, FitText(title, g.cw - 20.0f, 12.0f),
+                  D2D1::RectF(x + 10.0f, y + g.ch - 30.0f, x + g.cw - 10.0f, y + g.ch - 8.0f), 12.0f, 600,
+                  White(0.96f), DWRITE_TEXT_ALIGNMENT_LEADING);
+            if (active) {
+                const D2D1_RECT_F badge = D2D1::RectF(x + g.cw - 74.0f, y + g.ch - 34.0f, x + g.cw - 10.0f,
+                                                      y + g.ch - 8.0f);
+                FillRound(dc, badge, 12.0f, Rgba(0.069f, 0.069f, 0.086f, 0.86f));
+                Label(dc, L"下载中…", badge, 10.0f, 500, ColGoldBright(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            if (active || h == hovered_) StrokeRound(dc, card, kRadius, ColGoldBright(), 1.5f);
         }
     }
 
@@ -1250,6 +1319,9 @@ void PanelWindow::Execute(int action, int param) {
                 }
             }
             break;
+        case ActNavHome:
+            ShowView(View::Home);
+            break;
         case ActNavOnline:
             ShowView(View::Online);
             break;
@@ -1362,6 +1434,23 @@ void PanelWindow::Execute(int action, int param) {
         default:
             break;
     }
+}
+
+LRESULT CALLBACK PanelWindow::EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* self = reinterpret_cast<PanelWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (self && self->editOrigProc_) {
+        if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+            self->SubmitSearch();  // 回车提交搜索
+            return 0;
+        }
+        if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n')) return 0;  // 吞掉单行 EDIT 的回车提示音
+        if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+            self->Hide();
+            return 0;
+        }
+        return CallWindowProcW(self->editOrigProc_, hwnd, msg, wp, lp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 LRESULT CALLBACK PanelWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1549,7 +1638,9 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // ---------------------------------------------------------------------------
 
 void PanelWindow::LoadPage(int page) {
-    if (page < 1) page = 1;
+    // 首页轮播只有一页（后台配置的 12 张）；在线壁纸按网格分页
+    const bool home = (view_ == View::Home);
+    if (home || page < 1) page = 1;
     requestedPage_ = page;
     ++pageGen_;
     pageLoading_ = true;
@@ -1557,7 +1648,8 @@ void PanelWindow::LoadPage(int page) {
     statusText_.clear();
     statusError_ = false;
     heroIndex_ = 0;
-    pageCapacity_ = ComputeGrid().capacity();
+    pageCapacity_ = DesiredPageCapacity();
+    dataMode_ = home ? 1 : 2;
 
     // 丢弃尚未开始的旧缩略图/翻页请求（进行中的下载保留）
     {
@@ -1573,7 +1665,7 @@ void PanelWindow::LoadPage(int page) {
     job.kind = JobKind::FetchPage;
     job.gen = pageGen_;
     job.url = BuildLibraryUrl(LibraryBaseUrl(), page, pageCapacity_, kSortIds[sortIndex_],
-                              searchActive_ ? searchQuery_ : std::wstring());
+                              home ? std::wstring() : (searchActive_ ? searchQuery_ : std::wstring()), home);
     PushJob(std::move(job));
     UpdateHeroTimer();
     Render();
@@ -1606,14 +1698,18 @@ void PanelWindow::SubmitSearch() {
     wchar_t buf[128]{};
     const int len = GetWindowTextW(edit_, buf, _countof(buf));
     const std::wstring q = TrimAscii(buf);
-    log::Line(L"Panel: search submit len=%d raw='%ls' (active %d)", len, buf, searchActive_ ? 1 : 0);
+    log::Line(L"Panel: search submit len=%d raw='%ls'", len, buf);
     if (q.empty()) {
         if (searchActive_) ClearSearch();
         return;
     }
     searchActive_ = true;
     searchQuery_ = q;
-    LoadPage(1);
+    if (view_ != View::Online) {
+        ShowView(View::Online);  // 首页/其他视图发起搜索：切到在线壁纸网格展示结果（切换会按关键词重取）
+    } else {
+        LoadPage(1);
+    }
 }
 
 void PanelWindow::ClearSearch() {
@@ -1656,25 +1752,15 @@ void PanelWindow::ApplyHero() {
 
 void PanelWindow::AdvanceHero() {
     const int n = static_cast<int>(page_.items.size());
-    if (n < 2 || searchActive_ || view_ != View::Online || !visible_) return;
-    if (heroIndex_ + 1 >= n) {
-        // 到本页末尾：自动翻下一页继续轮播；没有下一页就回到第一张
-        if (page_.page < page_.pages && !pageLoading_) {
-            LoadPage(page_.page + 1);
-            return;
-        }
-        heroIndex_ = 0;
-        Render();
-        return;
-    }
-    ++heroIndex_;
+    if (n < 2 || view_ != View::Home || !visible_ || pageLoading_) return;
+    // 首页轮播固定 12 张（单页），到末尾回到第一张循环
+    heroIndex_ = (heroIndex_ + 1) % n;
     Render();
 }
 
 void PanelWindow::UpdateHeroTimer() {
     if (!hwnd_) return;
-    const bool want =
-        visible_ && view_ == View::Online && !searchActive_ && page_.items.size() > 1 && !pageLoading_;
+    const bool want = visible_ && view_ == View::Home && !pageLoading_ && page_.items.size() > 1;
     KillTimer(hwnd_, kTimerHero);
     if (want) SetTimer(hwnd_, kTimerHero, 5000, nullptr);
 }

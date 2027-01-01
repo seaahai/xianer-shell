@@ -58,13 +58,14 @@ std::wstring LibraryBaseUrl() {
 }
 
 std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort,
-                             const std::wstring& query) {
+                             const std::wstring& query, bool featured) {
     std::wstring url = baseUrl + kEndpoint;
     wchar_t queryBuf[160]{};
     _snwprintf_s(queryBuf, _countof(queryBuf), _TRUNCATE, L"?page=%d&per=%d&sort=", page < 1 ? 1 : page, perPage);
     url += queryBuf;
     url += UrlEncodeAscii(sort);
     url += L"&orientation=landscape";
+    if (featured) url += L"&featured=1";
     if (!query.empty()) {
         url += L"&q=";
         url += UrlEncodeUtf8Query(query);
