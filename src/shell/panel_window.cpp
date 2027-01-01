@@ -972,11 +972,7 @@ void PanelWindow::RenderHero(ID2D1DeviceContext* dc) {
     }
     if (heroClip_) dc->PopLayer();
 
-    // 底部渐变遮罩（静态绘制、不逐帧动画）
-    for (int k = 0; k < 4; ++k) {
-        const D2D1_RECT_F band = D2D1::RectF(0.0f, uiH_ - 40.0f * (k + 1), uiW_, uiH_ - 40.0f * k);
-        FillRound(dc, band, 0.0f, Rgba(0.0f, 0.0f, 0.0f, 0.14f + 0.12f * k));
-    }
+    // 底部不加任何渐变/背景层：壁纸原样铺到底
 
     // 底部只保留一行小字 #id-xianer.vip（去掉标题）+ 半透明底色的「设为壁纸」
     wchar_t sub[96]{};
