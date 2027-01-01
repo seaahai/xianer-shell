@@ -229,6 +229,61 @@ void TestSettingsDefaults() {
     CHECK(back.wallpaper.localList.empty() && back.wallpaper.rotate == false && back.wallpaper.rotateMinutes == 30);
 }
 
+void TestAppendPinnedPaths() {
+    TempDir dir;
+    // 真实存在的假 exe 文件（内容无所谓，只看扩展名与路径存在性）
+    const std::wstring exe = dir.path + L"\\New App.exe";
+    CHECK(WriteBytes(exe, "x"));
+    const std::wstring lnk = dir.path + L"\\工具快捷方式.lnk";
+    CHECK(WriteBytes(lnk, "y"));
+    const std::wstring missing = dir.path + L"\\not-there.exe";
+
+    std::vector<xs::DockItem> items = xs::DefaultDockItems();
+    const size_t base = items.size();
+
+    std::wstring lastName = L"stale";
+    bool hitLimit = true;
+    // 新文件 + 重复（同路径、大小写不同）+ 目录（dir.path）+ 不存在路径：只应新增 1 项
+    int added = xs::AppendPinnedPaths(items, {exe, lnk, exe, dir.path, missing, lnk}, &lastName, &hitLimit);
+    CHECK(added == 2);
+    CHECK(items.size() == base + 2);
+    CHECK(!hitLimit);
+    CHECK(lastName == L"工具快捷方式");
+    if (items.size() == base + 2) {
+        CHECK(items[base].name == L"New App");
+        CHECK(items[base].target == exe);
+        CHECK(items[base + 1].name == L"工具快捷方式");
+        CHECK(items[base + 1].target == lnk);
+    }
+
+    // 大小写不同的同一路径视为重复
+    std::wstring upper = exe;
+    CharUpperBuffW(upper.data(), static_cast<DWORD>(upper.size()));
+    added = xs::AppendPinnedPaths(items, {upper}, &lastName, &hitLimit);
+    CHECK(added == 0);
+    CHECK(lastName.empty());
+
+    // 填到上限后再加：截断并标记 hitLimit
+    int n = 0;
+    while (items.size() < xs::kDockItemsMax) {
+        const std::wstring p = dir.path + L"\\fill_" + std::to_wstring(n) + L".exe";
+        WriteBytes(p, "z");
+        ++n;
+        items.push_back(xs::DockItem{L"fill", p});
+    }
+    const std::wstring extra = dir.path + L"\\overflow.exe";
+    WriteBytes(extra, "q");
+    added = xs::AppendPinnedPaths(items, {extra}, &lastName, &hitLimit);
+    CHECK(added == 0);
+    CHECK(hitLimit);
+    CHECK(items.size() == xs::kDockItemsMax);
+
+    // 空列表输入安全
+    std::vector<xs::DockItem> empty;
+    added = xs::AppendPinnedPaths(empty, {}, nullptr, nullptr);
+    CHECK(added == 0 && empty.empty());
+}
+
 void TestSettingsRoundTrip() {
     Settings s;
     s.dockVisible = false;
@@ -1656,6 +1711,7 @@ int main() {
     TestJsonParse();
     TestJsonRejects();
     TestSettingsDefaults();
+    TestAppendPinnedPaths();
     TestSettingsRoundTrip();
     TestSettingsSanitize();
     TestStoreSaveLoad();

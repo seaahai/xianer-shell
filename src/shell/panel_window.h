@@ -36,7 +36,6 @@ struct PanelActions {
     std::function<void(const SurfaceSettings& style)> setDockSurface;
     std::function<void(const SurfaceSettings& style)> setIslandSurface;
     std::function<void(std::vector<DockItem> items)> setDockItems;
-    std::function<void()> addDockApp;
     std::function<void(WallpaperFit fit)> setWallpaperFit;
     std::function<void()> pickLocalWallpaper;  // 导入图片到本地壁纸库（可多选）
     std::function<void(const std::wstring& path)> applyLocalWallpaper;
@@ -101,7 +100,7 @@ private:
         ActLocalPagePrev,   // 本地壁纸列表上一页
         ActLocalPageNext,   // 本地壁纸列表下一页
         ActSetFit,
-        ActOpenOnline,    // 桌面美化里的「浏览在线壁纸」
+        ActBeautifyTab,   // 桌面美化：切换卡片（param = 卡片下标：0 Dock / 1 灵动岛 / 2 桌面组件 / 3 系统设置）
         ActToggleDock,
         ActToggleHideTaskbar,
         ActToggleDockTray,
@@ -110,8 +109,6 @@ private:
         ActSurfaceStep,        // param = item*100 + axis*10 + 方向（0 = −step / 1 = +step）
         ActSurfaceReset,       // param = item：位置归零
         ActToggleAutoStart,
-        ActRemoveItem,
-        ActAddItem,
         ActLogout,
     };
 
@@ -214,6 +211,7 @@ private:
     void RenderHero(ID2D1DeviceContext* dc);
     void RenderLocal(ID2D1DeviceContext* dc);
     void RenderBeautify(ID2D1DeviceContext* dc);
+    void RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x1);
     void RenderAccountBar(ID2D1DeviceContext* dc, float x0, float x1, float y);
     void RenderToggle(ID2D1DeviceContext* dc, const D2D1_RECT_F& row, const std::wstring& title, bool on, int action);
     void FillRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
@@ -230,7 +228,6 @@ private:
     void Execute(int action, int param);
 
     // 在线壁纸库
-    std::vector<DockItem> ResolvedItems() const;
     void LoadPage(int page);
     void PushPageJob(int page, bool home, int capacity);
     // 首页 / 在线壁纸各留一份列表缓存：离开该视图时记下，切回来先还原再后台静默刷新（避免闪屏）
@@ -298,6 +295,7 @@ private:
     TextRenderer text_;
     bool visible_ = false;
     View view_ = View::Home;
+    int beautifyTab_ = 0;  // 桌面美化：当前切到的卡片（0 Dock / 1 灵动岛 / 2 桌面组件 / 3 系统设置）
 
     std::vector<Hot> hots_;
     int hovered_ = -1;

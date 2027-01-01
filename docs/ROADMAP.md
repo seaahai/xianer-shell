@@ -119,3 +119,10 @@
 - [x] 在线壁纸详情弹层加「导入到本地」按钮：客户端 `ImportDetail` → 工作线程 `ImportJob` 先 `POST /wp-json/xianer/v1/wallpapers/import { id }` 由网站扣一次当日导入次数并取原图地址，再把原图下载进缓存、复制到 `%LOCALAPPDATA%\XianerShell\wallpapers\local`（文件名用壁纸标题）并加进 `wallpaper.local`，随后在本地壁纸列表里可设为壁纸 / 参与轮播；成功/失败与额度提示显示在弹层信息行
 - [x] 服务端新增 `inc/wall-import.php`：独立的导入计数表 `wp_xianer_import_quota`（身份口径与下载额度一致：登录按用户、未登录按 IP 加盐哈希），上限沿用「设置 → 常规」的每天免费 / 会员下载次数（默认 3 / 30，可用 `xianer_import_quota_limit` 过滤器单独调整）；列表接口 `quota` 增加 `import_left / import_limit / import_msg`，额度用完时接口返回 `ok=false` 与提示文案、不扣次数
 - [x] 弹层信息行同时显示 `4K 剩余 N 次 · 导入剩余 N 次`，导入成功变绿显示「已导入到本地壁纸库」；额度为 0 时客户端直接提示不再请求；旧服务端没有 `import_left` 时自动退化为直接下载原图（不拦、不计次）
+
+## M16 — 桌面美化改为切换卡片 + 拖动到 Dock 固定
+
+- [x] 桌面美化右列整体去掉（固定项列表、移除按钮、「+ 添加应用…」、壁纸设置都不再放在这里）；左列改为四张切换卡片：Dock / 灵动岛 / 桌面组件 / 系统设置，点击卡片在右列显示对应的设置（Dock：托盘区镜像 + 透明度 + 位置；灵动岛：透明度 + 位置；桌面组件：暂无设置占位；系统设置：开机自启）
+- [x] 三个显示开关保留在对应卡片右侧：Dock 卡片右侧「显示 Dock」「隐藏任务栏」，灵动岛卡片右侧「显示灵动岛」（小胶囊内联开关，热区优先于整张卡片，点开关不会切卡片）
+- [x] 固定项改为拖到 Dock 上固定：`DockWindow` 接受文件拖放（`DragAcceptFiles` + `WM_DROPFILES`），松手后回调 `App::AddPinnedPaths`；纯逻辑抽到 `AppendPinnedPaths`（只收真实存在的文件、按目标路径不区分大小写去重、上限 64，显示名由 `DockDisplayNameFromTarget` 推出），写入 `dock.items` 并刷新 Dock/面板 + 托盘提示；移除固定项仍走 Dock 右键「从 Dock 移除」；`settings_tests` 覆盖去重/目录与不存在路径忽略/上限截断
+- [x] 修复面板被测试脚本临时置顶后未还原导致的「界面固定在最前」：测试后恢复非置顶，线上代码路径不再调用 `SetWindowPos(HWND_TOPMOST)`（面板所有定位仍用 `HWND_TOP`）

@@ -67,8 +67,17 @@ struct Settings {
 // 内置默认 Dock 项：只在 settings.json 的 dock.items 为空时使用。
 std::vector<DockItem> DefaultDockItems();
 
+// Dock 固定项数量上限（拖放固定与设置读取共用）
+constexpr size_t kDockItemsMax = 64;
+
 // 从 target 推出显示名："C:\Windows\System32\notepad.exe" → "notepad"；shell:/ms- 目标原样返回。
 std::wstring DockDisplayNameFromTarget(const std::wstring& target);
+
+// 「拖到 Dock 固定」的纯逻辑：把 paths 中真实存在的文件（目录/不存在的路径忽略）追加进 items，
+// 按目标路径不区分大小写去重，总数封顶 kDockItemsMax。返回新增条数；
+// lastName 收到最后一个新增项的显示名（无新增时清空），hitLimit 标记是否因达到上限而截断。
+int AppendPinnedPaths(std::vector<DockItem>& items, const std::vector<std::wstring>& paths,
+                      std::wstring* lastName = nullptr, bool* hitLimit = nullptr);
 
 // 设置存储：%LOCALAPPDATA%\XianerShell\settings.json（UTF-8、无 BOM）。
 // - Load 只读：文件缺失 → 默认值；内容损坏/超限 → 原文件改名为 settings.json.bak 后回退默认值

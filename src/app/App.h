@@ -77,7 +77,8 @@ private:
     void SetIslandMonitor(const std::wstring& device);
     void SetDockTrayVisible(bool visible);
     void SetDockItems(std::vector<DockItem> items);
-    void AddDockApp();
+    // 把文件/快捷方式拖到 Dock 上固定：去重、上限 64，写入 dock.items 并刷新 Dock / 面板
+    void AddPinnedPaths(const std::vector<std::wstring>& paths);
     void Shutdown();
 
     HINSTANCE hinst_ = nullptr;

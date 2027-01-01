@@ -171,6 +171,7 @@ int App::Run(int showCmd) {
                 if (mirror_) mirror_->TrayContextMenu(id);
             });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
+            dock_->SetDropHandler([this](std::vector<std::wstring> paths) { AddPinnedPaths(paths); });
             dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
             dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);
@@ -280,7 +281,6 @@ void App::InitPanel() {
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
     actions.setDockSurface = [this](const SurfaceSettings& style) { SetDockSurface(style); };
     actions.setIslandSurface = [this](const SurfaceSettings& style) { SetIslandSurface(style); };
-    actions.addDockApp = [this]() { AddDockApp(); };
     actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };
     actions.pickLocalWallpaper = [this]() { ImportLocalWallpapers(); };
     actions.applyLocalWallpaper = [this](const std::wstring& path) { ApplyLocalWallpaper(path); };
@@ -498,20 +498,22 @@ void App::SetDockItems(std::vector<DockItem> items) {
     if (panel_) panel_->Refresh();
 }
 
-void App::AddDockApp() {
-    const auto picked = PickAppFile(hwnd_);
-    if (!picked) return;
+void App::AddPinnedPaths(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    // 设置里为空时 Dock 用的是内置默认项：先落成显式列表再加
     std::vector<DockItem> items = settingsData_.dockItems.empty() ? DefaultDockItems() : settingsData_.dockItems;
-    if (items.size() >= 64) {
-        if (tray_) tray_->Notify(L"羡儿桌面", L"Dock 固定项已达上限（64 个）");
-        return;
-    }
-    DockItem item;
-    item.target = *picked;
-    item.name = DockDisplayNameFromTarget(*picked);
-    items.push_back(std::move(item));
-    log::Line(L"Dock: add pinned item '%ls'", picked->c_str());
+    std::wstring lastName;
+    bool hitLimit = false;
+    const int added = AppendPinnedPaths(items, paths, &lastName, &hitLimit);
+    if (hitLimit && tray_) tray_->Notify(L"Xianer", L"Dock 固定项已达上限（64 个）");
+    if (added == 0) return;
+    log::Line(L"Dock: dragged pin %d item(s), last '%ls'", added, lastName.c_str());
     SetDockItems(std::move(items));
+    if (tray_) {
+        const std::wstring msg = added == 1 ? (L"已固定到 Dock：" + lastName)
+                                            : (L"已固定 " + std::to_wstring(added) + L" 项到 Dock");
+        tray_->Notify(L"Xianer", msg.c_str());
+    }
 }
 
 void App::ApplyOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title) {

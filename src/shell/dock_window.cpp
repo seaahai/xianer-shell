@@ -159,6 +159,8 @@ bool DockWindow::Create() {
         log::Line(L"Dock: CreateWindowEx failed: %lu", GetLastError());
         return false;
     }
+    // 接收从资源管理器/桌面拖来的应用或快捷方式：松手即固定到 Dock
+    DragAcceptFiles(hwnd_, TRUE);
 
     renderer_ = std::make_unique<Renderer>();
     if (!renderer_->Init(hwnd_)) {
@@ -977,6 +979,10 @@ void DockWindow::SetContextMenuHandler(std::function<void(const DockContextTarge
     contextMenu_ = std::move(handler);
 }
 
+void DockWindow::SetDropHandler(std::function<void(std::vector<std::wstring>)> handler) {
+    dropHandler_ = std::move(handler);
+}
+
 void DockWindow::OnTaskbarCreated() {
     if (!hwnd_ || !visible_) return;
     if (appBarRegistered_) {
@@ -1022,6 +1028,25 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             break;
+        case WM_DROPFILES: {
+            // 拖到 Dock 上松手：取出所有路径交给 App 固定（去重、上限、落盘都在 App 里）
+            HDROP drop = reinterpret_cast<HDROP>(wp);
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
+            std::vector<std::wstring> paths;
+            paths.reserve(count);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (len == 0) continue;
+                std::wstring path(len + 1, L'\0');
+                const UINT got = DragQueryFileW(drop, i, path.data(), len + 1);
+                if (got == 0) continue;
+                path.resize(got);
+                paths.push_back(std::move(path));
+            }
+            DragFinish(drop);
+            if (!paths.empty() && dropHandler_) dropHandler_(std::move(paths));
+            return 0;
+        }
         case WM_MOUSEMOVE: {
             if (!trackingMouse_) {
                 TRACKMOUSEEVENT tme{};

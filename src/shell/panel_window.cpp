@@ -39,7 +39,6 @@ constexpr float kMinUiW = 880.0f;
 constexpr float kMinUiH = 580.0f;
 constexpr float kWinMargin = 120.0f;
 constexpr float kTopBar = 72.0f;          // 顶部胶囊导航叠放高度
-constexpr int kMaxVisibleDockItems = 5;
 constexpr size_t kMaxThumbEntries = 18;
 constexpr int kThumbEdge = 512;           // 缩略图长边上限（卡片显示宽度约 176 逻辑 px，足够锐利）
 constexpr int kCarouselPer = 12;          // 首页轮播请求的 per（服务端 featured=1 会按后台配置返回全部，不限 12 张；未配置时默认 12 张）
@@ -584,10 +583,6 @@ int PanelWindow::HitTest(float lx, float ly, Hot& out) const {
         }
     }
     return -1;
-}
-
-std::vector<DockItem> PanelWindow::ResolvedItems() const {
-    return model_->dockItems.empty() ? DefaultDockItems() : model_->dockItems;
 }
 
 PanelWindow::GridMetrics PanelWindow::ComputeGrid() const {
@@ -1443,11 +1438,94 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
     const float L2 = mid + 16.0f;
     const float R2 = uiW_ - 24.0f;
 
-    // 左列：账号 + Dock + 灵动岛 + 系统
+    // 左列：账号 + 切换卡片（Dock / 灵动岛 / 桌面组件 / 系统设置）；
+    // 三个显示开关（显示 Dock / 隐藏任务栏 / 显示灵动岛）放在对应卡片的右边
     RenderAccountBar(dc, L, R1, 84.0f);
 
-    // 每个桌面元素（Dock / 灵动岛）单独一组外观设置：透明度三档 + 位置调整（横/纵，步进 8 逻辑 px，
-    // 点数值归零）。布局固定列宽，与上方开关行对齐。
+    const wchar_t* const kCardTitles[4] = {L"Dock", L"灵动岛", L"桌面组件", L"系统设置"};
+    const wchar_t* const kCardHints[4] = {L"", L"", L"暂无设置", L"开机自启"};
+    // 卡片右侧的内联开关：先登记热区（先于整张卡片，点开关不会切卡片）并画在卡片底色之上
+    struct InlineToggle {
+        float left = 0.0f;
+        float right = 0.0f;
+        const wchar_t* text = L"";
+        bool on = false;
+        int action = ActNone;
+        int hot = -1;
+    };
+    InlineToggle rowToggles[2];
+    int rowToggleCount = 0;
+    auto addInlineToggle = [&](float rightEdge, float labelW, const wchar_t* text, bool on, int action) -> float {
+        const float labelLeft = rightEdge - 36.0f - 6.0f - labelW;
+        InlineToggle& t = rowToggles[rowToggleCount++];
+        t.left = labelLeft;
+        t.right = rightEdge;
+        t.text = text;
+        t.on = on;
+        t.action = action;
+        return labelLeft;
+    };
+    float y = 156.0f;
+    for (int i = 0; i < 4; ++i) {
+        const D2D1_RECT_F card = D2D1::RectF(L, y, R1, y + 46.0f);
+        rowToggleCount = 0;
+        if (i == 0) {
+            const float l2 = addInlineToggle(card.right - 14.0f, 64.0f, L"隐藏任务栏", model_->dockHideTaskbar,
+                                             ActToggleHideTaskbar);
+            addInlineToggle(l2 - 12.0f, 64.0f, L"显示 Dock", model_->dockVisible, ActToggleDock);
+        } else if (i == 1) {
+            addInlineToggle(card.right - 14.0f, 66.0f, L"显示灵动岛", model_->islandVisible, ActToggleIsland);
+        }
+        for (int k = 0; k < rowToggleCount; ++k) {
+            const D2D1_RECT_F hit =
+                D2D1::RectF(rowToggles[k].left - 4.0f, card.top + 4.0f, rowToggles[k].right, card.bottom - 4.0f);
+            rowToggles[k].hot = AddHot(hit, rowToggles[k].action, 0, true);
+        }
+        const int h = AddHot(card, ActBeautifyTab, i, true);
+        const bool sel = beautifyTab_ == i;
+        FillRound(dc, card, 14.0f, sel ? White(0.10f) : (h == hovered_ ? White(0.06f) : White(0.032f)));
+        if (sel) StrokeRound(dc, card, 14.0f, White(0.14f), 1.0f);
+        Label(dc, kCardTitles[i], D2D1::RectF(card.left + 16.0f, card.top, card.left + 108.0f, card.bottom), 14.0f,
+              sel ? 600 : 400, sel ? White(0.98f) : (h == hovered_ ? White(0.86f) : White(0.68f)),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        if (kCardHints[i][0]) {
+            Label(dc, kCardHints[i], D2D1::RectF(card.left + 108.0f, card.top, card.right - 14.0f, card.bottom), 11.5f,
+                  400, White(0.36f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
+        const float cy = (card.top + card.bottom) * 0.5f;
+        for (int k = 0; k < rowToggleCount; ++k) {
+            const InlineToggle& t = rowToggles[k];
+            const D2D1_RECT_F track = D2D1::RectF(t.right - 36.0f, cy - 10.0f, t.right, cy + 10.0f);
+            FillRound(dc, track, 10.0f, t.on ? ColGold() : White(0.18f));
+            ComPtr<ID2D1SolidColorBrush> knob;
+            if (SUCCEEDED(dc->CreateSolidColorBrush(White(t.on ? 1.0f : 0.85f), knob.Put()))) {
+                const float kx = t.on ? track.right - 10.0f : track.left + 10.0f;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cy), 6.5f, 6.5f), knob.Get());
+            }
+            Label(dc, t.text, D2D1::RectF(t.left, card.top, t.right - 42.0f, card.bottom), 12.0f, 500,
+                  t.hot == hovered_ ? White(0.95f) : ColInk(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
+        y += 54.0f;
+    }
+
+    // 右列：当前卡片对应的设置
+    RenderBeautifyDetail(dc, L2, R2);
+
+    // footer
+    Label(dc, L"Xianer · xianer.vip 桌面端 · 设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json",
+          D2D1::RectF(24.0f, uiH_ - 36.0f, uiW_ - 24.0f, uiH_ - 12.0f), 11.0f, 400, White(0.35f),
+          DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
+void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x1) {
+    const float L2 = x0;
+    const float R2 = x1;
+    const int tab = std::clamp(beautifyTab_, 0, 3);
+    const wchar_t* const kTitles[4] = {L"Dock", L"灵动岛", L"桌面组件", L"系统设置"};
+    Label(dc, kTitles[tab], D2D1::RectF(L2 + 4.0f, 156.0f, R2, 156.0f + 18.0f), 12.0f, 600, ColMuted(),
+          DWRITE_TEXT_ALIGNMENT_LEADING);
+
+    // 每个桌面元素（Dock / 灵动岛）的外观设置：透明度三档 + 位置调整（横/纵，步进 8 逻辑 px，点数值归零）
     const wchar_t* const kOpacityLabels[3] = {L"不透明", L"半透明", L"完全透明"};
     auto renderOpacityRow = [&](float rowX, float rowY, float rowW, int item, const SurfaceSettings& st) {
         Label(dc, L"透明度", D2D1::RectF(rowX + 16.0f, rowY, rowX + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
@@ -1496,127 +1574,29 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
         (void)rowW;
     };
 
-    float y = 156.0f;
-    Label(dc, L"DOCK", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    y += 22.0f;
-    RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"显示 Dock", model_->dockVisible, ActToggleDock);
-    y += 52.0f;
-    RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"隐藏系统任务栏（Dock 代替）", model_->dockHideTaskbar,
-                 ActToggleHideTaskbar);
-    y += 52.0f;
-    RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"托盘区镜像", model_->dockTray, ActToggleDockTray);
-    y += 54.0f;
-    renderOpacityRow(L, y, R1 - L, kSurfaceItemDock, model_->dockSurface);
-    y += 36.0f;
-    renderOffsetRow(L, y, R1 - L, kSurfaceItemDock, model_->dockSurface);
-    y += 46.0f;
-
-    Label(dc, L"灵动岛", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    y += 22.0f;
-    RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"显示灵动岛", model_->islandVisible, ActToggleIsland);
-    y += 54.0f;
-    renderOpacityRow(L, y, R1 - L, kSurfaceItemIsland, model_->islandSurface);
-    y += 36.0f;
-    renderOffsetRow(L, y, R1 - L, kSurfaceItemIsland, model_->islandSurface);
-    y += 46.0f;
-
-    Label(dc, L"系统", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    y += 22.0f;
-    RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"开机自启",
-                 IsAutoStartEnabled(CurrentExePath()), ActToggleAutoStart);
-
-    // 右列：固定项 + 壁纸
-    const bool usingDefaults = model_->dockItems.empty();
-    const std::vector<DockItem> items = ResolvedItems();
-    Label(dc, L"固定项", D2D1::RectF(L2 + 4.0f, 156.0f, R2 - 160.0f, 174.0f), 12.0f, 600, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    if (usingDefaults) {
-        Label(dc, L"当前为内置默认项", D2D1::RectF(R2 - 200.0f, 156.0f, R2, 174.0f), 11.0f, 400, ColMuted(),
-              DWRITE_TEXT_ALIGNMENT_TRAILING);
+    float y = 182.0f;
+    if (tab == 0) {  // Dock
+        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"托盘区镜像", model_->dockTray, ActToggleDockTray);
+        y += 56.0f;
+        renderOpacityRow(L2, y, R2 - L2, kSurfaceItemDock, model_->dockSurface);
+        y += 36.0f;
+        renderOffsetRow(L2, y, R2 - L2, kSurfaceItemDock, model_->dockSurface);
+        y += 48.0f;
+        // 固定应用已改为拖到 Dock 上固定（右键 Dock 项可移除）
+        Label(dc, L"固定应用：把应用或快捷方式拖到 Dock 上即可固定；在 Dock 项上右键可移除。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 44.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    } else if (tab == 1) {  // 灵动岛
+        renderOpacityRow(L2, y, R2 - L2, kSurfaceItemIsland, model_->islandSurface);
+        y += 36.0f;
+        renderOffsetRow(L2, y, R2 - L2, kSurfaceItemIsland, model_->islandSurface);
+    } else if (tab == 2) {  // 桌面组件
+        Label(dc, L"暂无桌面组件设置", D2D1::RectF(L2 + 4.0f, y + 6.0f, R2 - 4.0f, y + 34.0f), 12.5f, 400,
+              White(0.45f), DWRITE_TEXT_ALIGNMENT_LEADING);
+    } else {  // 系统设置
+        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"开机自启",
+                     IsAutoStartEnabled(CurrentExePath()), ActToggleAutoStart);
     }
-    float ry = 180.0f;
-    const int visibleCount = std::min<int>(static_cast<int>(items.size()), kMaxVisibleDockItems);
-    for (int i = 0; i < visibleCount; ++i) {
-        const D2D1_RECT_F row = D2D1::RectF(L2, ry, R2, ry + 36.0f);
-        if (i % 2 == 0) FillRound(dc, row, 8.0f, White(0.03f));
-        Label(dc, items[static_cast<size_t>(i)].name, D2D1::RectF(L2 + 14.0f, ry, L2 + 220.0f, ry + 36.0f), 13.0f,
-              500, ColInk(), DWRITE_TEXT_ALIGNMENT_LEADING);
-        Label(dc, items[static_cast<size_t>(i)].target, D2D1::RectF(L2 + 230.0f, ry, R2 - 86.0f, ry + 36.0f), 11.0f,
-              400, ColMuted(), DWRITE_TEXT_ALIGNMENT_LEADING);
-        const D2D1_RECT_F btn = D2D1::RectF(R2 - 78.0f, ry + 3.0f, R2 - 14.0f, ry + 33.0f);
-        const int h = AddHot(btn, ActRemoveItem, i, true);
-        FillRound(dc, btn, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
-        Label(dc, L"移除", btn, 12.0f, 500, Rgba(0.95f, 0.78f, 0.78f, 1.0f), DWRITE_TEXT_ALIGNMENT_CENTER);
-        ry += 40.0f;
-    }
-    if (static_cast<int>(items.size()) > visibleCount) {
-        wchar_t buf[96]{};
-        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"另有 %d 项未显示，可在 settings.json 中调整",
-                     static_cast<int>(items.size()) - visibleCount);
-        Label(dc, buf, D2D1::RectF(L2 + 14.0f, ry, R2, ry + 18.0f), 11.0f, 400, ColMuted(),
-              DWRITE_TEXT_ALIGNMENT_LEADING);
-        ry += 22.0f;
-    }
-    {
-        const D2D1_RECT_F btn = D2D1::RectF(L2 + 14.0f, ry + 2.0f, L2 + 164.0f, ry + 36.0f);
-        const int h = AddHot(btn, ActAddItem, 0, true);
-        FillRound(dc, btn, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
-        Label(dc, L"+ 添加应用…", btn, 12.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        ry += 48.0f;
-    }
-
-    // 壁纸设置
-    Label(dc, L"壁纸", D2D1::RectF(L2 + 4.0f, ry + 4.0f, R2, ry + 22.0f), 12.0f, 600, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    ry += 26.0f;
-    {
-        const WallpaperSettings& wp = model_->wallpaper;
-        std::wstring cur = L"未设置";
-        if (wp.source == L"local" && !wp.path.empty()) {
-            cur = L"本地 · " + FileNameOf(wp.path);
-        } else if (wp.source == L"online" && !wp.path.empty()) {
-            cur = L"在线 · " + FileNameOf(wp.path);
-        }
-        if (cur != L"未设置") cur += std::wstring(L" · ") + WallpaperFitLabel(WallpaperFitFromString(wp.fit));
-        Label(dc, cur, D2D1::RectF(L2 + 14.0f, ry, R2, ry + 20.0f), 12.0f, 400, ColMuted(),
-              DWRITE_TEXT_ALIGNMENT_LEADING);
-        ry += 26.0f;
-    }
-    {
-        const D2D1_RECT_F b1 = D2D1::RectF(L2 + 14.0f, ry, L2 + 214.0f, ry + 38.0f);
-        const int h1 = AddHot(b1, ActPickLocal, 0, true);
-        FillRound(dc, b1, 18.0f, h1 == hovered_ ? ColGoldBright() : ColGold());
-        Label(dc, L"导入本地壁纸…", b1, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
-        const D2D1_RECT_F b2 = D2D1::RectF(L2 + 230.0f, ry, L2 + 410.0f, ry + 38.0f);
-        const int h2 = AddHot(b2, ActOpenOnline, 0, true);
-        FillRound(dc, b2, 18.0f, h2 == hovered_ ? White(0.13f) : White(0.07f));
-        Label(dc, L"浏览在线壁纸 →", b2, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
-        ry += 52.0f;
-    }
-    {
-        Label(dc, L"填充方式", D2D1::RectF(L2 + 14.0f, ry, L2 + 106.0f, ry + 34.0f), 13.0f, 500, ColInk(),
-              DWRITE_TEXT_ALIGNMENT_LEADING);
-        const WallpaperFit current = WallpaperFitFromString(model_->wallpaper.fit);
-        float x = L2 + 120.0f;
-        for (int i = 0; i < WallpaperFitCount(); ++i) {
-            const D2D1_RECT_F seg = D2D1::RectF(x, ry, x + 76.0f, ry + 34.0f);
-            const int h = AddHot(seg, ActSetFit, i, true);
-            const WallpaperFit fit = WallpaperFitAt(i);
-            const bool sel = fit == current;
-            FillRound(dc, seg, 17.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
-            Label(dc, WallpaperFitLabel(fit), seg, 12.0f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
-                  DWRITE_TEXT_ALIGNMENT_CENTER);
-            x += 84.0f;
-        }
-    }
-
-    // footer
-    Label(dc, L"Xianer · xianer.vip 桌面端 · 设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json",
-          D2D1::RectF(24.0f, uiH_ - 36.0f, uiW_ - 24.0f, uiH_ - 12.0f), 11.0f, 400, White(0.35f),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
 void PanelWindow::RenderAccountBar(ID2D1DeviceContext* dc, float x0, float x1, float y) {
@@ -1826,8 +1806,9 @@ void PanelWindow::Execute(int action, int param) {
                 actions_.setWallpaperFit(WallpaperFitAt(param));
             }
             break;
-        case ActOpenOnline:
-            ShowView(View::Online);
+        case ActBeautifyTab:
+            beautifyTab_ = std::clamp(param, 0, 3);
+            Render();
             break;
         case ActToggleDock:
             if (actions_.setDockVisible) actions_.setDockVisible(!model_->dockVisible);
@@ -1890,17 +1871,6 @@ void PanelWindow::Execute(int action, int param) {
             Render();
             break;
         }
-        case ActRemoveItem: {
-            std::vector<DockItem> items = ResolvedItems();
-            if (param >= 0 && param < static_cast<int>(items.size())) {
-                items.erase(items.begin() + param);
-                if (actions_.setDockItems) actions_.setDockItems(std::move(items));
-            }
-            break;
-        }
-        case ActAddItem:
-            if (actions_.addDockApp) actions_.addDockApp();
-            break;
         case ActLogout:
             SubmitLogout();
             break;

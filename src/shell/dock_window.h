@@ -82,6 +82,8 @@ public:
     void SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler);
     // 右键某一项时的回调（App 负责弹出菜单并执行动作）。
     void SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler);
+    // 把文件/快捷方式拖到 Dock 上松手：回调收到拖入的文件路径（App 负责固定项落盘）。
+    void SetDropHandler(std::function<void(std::vector<std::wstring>)> handler);
     // explorer 重启（TaskbarCreated）后重新注册 AppBar 并重新占位。
     void OnTaskbarCreated();
     // 指定 Dock 所在显示器（设备名，空串 = 主显示器）；跨显示器时 AppBar 与 DPI 一起迁移。
@@ -176,6 +178,7 @@ private:
     std::function<void(const std::wstring&)> trayActivate_;
     std::function<void(const std::wstring&)> trayContextMenu_;
     std::function<void(const DockContextTarget&)> contextMenu_;
+    std::function<void(std::vector<std::wstring>)> dropHandler_;
     std::function<void()> startHandler_;
     std::function<void()> showDesktopHandler_;
     TextRenderer text_;          // 托盘字形（Segoe Fluent Icons / MDL2 Assets）

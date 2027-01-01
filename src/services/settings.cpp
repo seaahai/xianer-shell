@@ -16,7 +16,7 @@ namespace {
 constexpr int kSchemaVersion = 1;
 constexpr wchar_t kFileName[] = L"settings.json";
 constexpr size_t kMaxSettingsBytes = 256 * 1024;
-constexpr size_t kMaxDockItems = 64;
+constexpr size_t kMaxDockItems = kDockItemsMax;
 constexpr size_t kMaxStringChars = 4096;
 
 bool IsKnownWallpaperSource(const std::wstring& s) {
@@ -75,6 +75,34 @@ std::wstring DockDisplayNameFromTarget(const std::wstring& target) {
     if (dot != std::wstring::npos && dot > 0 && base.size() - dot <= 10) base.resize(dot);
     if (base.empty()) base = target;
     return Bounded(std::move(base));
+}
+
+int AppendPinnedPaths(std::vector<DockItem>& items, const std::vector<std::wstring>& paths,
+                      std::wstring* lastName, bool* hitLimit) {
+    if (lastName) lastName->clear();
+    if (hitLimit) *hitLimit = false;
+    int added = 0;
+    for (const auto& raw : paths) {
+        if (raw.empty()) continue;
+        // 只接受真实存在的文件（exe / 快捷方式 / 脚本等），目录与不存在的路径忽略
+        const DWORD attr = GetFileAttributesW(raw.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        const bool dup = std::any_of(items.begin(), items.end(),
+                                     [&raw](const DockItem& it) { return _wcsicmp(it.target.c_str(), raw.c_str()) == 0; });
+        if (dup) continue;
+        if (items.size() >= kDockItemsMax) {
+            if (hitLimit) *hitLimit = true;
+            break;
+        }
+        DockItem item;
+        item.target = raw;
+        item.name = DockDisplayNameFromTarget(raw);
+        if (item.name.empty()) item.name = raw;
+        items.push_back(std::move(item));
+        if (lastName) *lastName = items.back().name;
+        ++added;
+    }
+    return added;
 }
 
 std::vector<DockItem> DefaultDockItems() {
