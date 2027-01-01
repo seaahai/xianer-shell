@@ -38,6 +38,7 @@ private:
     struct Card {
         HWND hwnd = nullptr;
         std::wstring title;
+        HICON icon = nullptr;  // 窗口小图标（底部标题行用）
         RECT cell{};   // 卡片矩形（客户区像素）
         RECT thumb{};  // 缩略图目标矩形（客户区像素）
         HTHUMBNAIL thumbHandle = nullptr;
@@ -65,7 +66,6 @@ private:
     int hovered_ = -1;
     bool visible_ = false;
     bool tracking_ = false;
-    HFONT fontHeader_ = nullptr;
     HFONT fontTitle_ = nullptr;
     float fontScale_ = 0.0f;
     std::function<void(HWND)> activate_;

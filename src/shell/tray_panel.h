@@ -119,7 +119,6 @@ private:
     RECT brightRow_{};
     RECT brightTrack_{};
     bool showBright_ = false;
-    RECT hiddenTitle_{};
     std::vector<RECT> iconRects_;
     bool showHidden_ = false;
 
@@ -127,6 +126,7 @@ private:
     HFONT fontSmall_ = nullptr;
     HFONT fontTitle_ = nullptr;
     HFONT fontGlyph_ = nullptr;
+    HFONT fontCell_ = nullptr;
     float fontScale_ = 0.0f;
     std::unordered_map<std::wstring, HICON> icons_;
     std::function<void(const std::wstring&)> activate_;

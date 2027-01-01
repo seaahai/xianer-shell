@@ -173,3 +173,10 @@
 - [x] 点击 Wi-Fi / 蓝牙 / 静音磁贴与拖动滑杆通过 `SetToggleHandler` / `SetSliderHandler` / `SetHiddenIconHandler` 接到 `App`：`QuickControls::SetWifiEnabled / SetBluetoothEnabled / SetMuted / SetVolume / SetBrightness` 与 `TaskbarMirror::ActivateHiddenTray`；面板打开时先 `QuickControls::RequestRefresh()` 取最新状态
 - [x] `CMakeLists.txt`：`XIANER_CORE_SOURCES` 加入 `quick_controls.cpp`，XianerShell 链接 `dxva2` / `wlanapi` / `msimg32`，并从 Windows SDK 自动拼出 cppwinrt 头目录（`Windows Kits/10/Include/<SDK>/cppwinrt`）；`.github/workflows` 的 CI 构建沿用同一 CMake 配置
 - [x] `settings_tests` 新增 `TestHiddenIconsEqual`（名字/尺寸/顺序/数量变化，像素变化不触发重新发布）并通过；本地实测：启动后 `HiddenTray: captured 10 icon(s) from 351x171 flyout`、面板打开 `TrayPanel: show 1 row(s), 10 hidden icon(s)` 并保持可见、蓝牙开关 `Quick: bluetooth off -> ok` / `on -> ok` 且面板不收起、音量滑杆 100→57→100、亮度滑杆实际改变显示器亮度（DDC 读回 60）并恢复 100、点隐藏图标 `HiddenTray: activate 'WorkBuddy' [1] (name) -> ok` 切到对应窗口（无名图标按下标激活「蓝海加速」）、点面板外/Esc 收起并把焦点还给原窗口、开始菜单按钮打开系统开始菜单、九宫格开关启动台、悬停延迟预览与多卡片点击切换仍正常
+
+## M23 — Dock 矢量按钮尺寸统一、控制中心纯图标网格、预览卡片单行标题
+
+- [x] Dock 九宫格（启动台）与四宫格（开始菜单）矢量图形改为占满与其他应用图标相同的 `kIconFill`（0.78×磁贴）内接区域：九宫格 `unit = span / 3.6`，四宫格 `unit = span / 2.16`，与图标列视觉等高
+- [x] 控制中心底部不再显示任何文字：「隐藏的图标」标题删除，隐藏的托盘图标与剩余托盘按钮（表情、输入法…）合并进同一组 6 列纯图标网格（每格 40 逻辑 px、悬停高亮、右键仍弹真实托盘菜单）；托盘按钮改为在格内居中绘制 24px 应用图标或 21px 字号字形，无名字文本，面板高度随之缩小
+- [x] 预览面板去掉顶部应用名/窗口数标题栏：每张卡片底部只保留一行「窗口小图标（`WM_GETICON` → 窗口类 → 进程 exe 图标，16 逻辑 px）+ 省略号窗口标题」，`kHeaderH` 移除、面板相应变矮
+- [x] 本地实测：Dock 九宫格/四宫格与文件夹等图标等高；控制中心 `TrayPanel: show 2 row(s), 10 hidden icon(s) at 2160,1479 480x456`，截图确认两排纯图标（6 + 6：10 个隐藏图标 + 表情/输入法），点输入法格 `TrayPanel: activate '任务栏输入指示 中文模式'` 成功；预览 `Preview: show '文件资源管理器' 3 window(s) at 1131,1680 960x255`，截图确认每卡底部仅图标+标题；`XianerSettingsTests` 全部通过

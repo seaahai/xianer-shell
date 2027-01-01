@@ -1,6 +1,7 @@
 #include "shell/dock_preview.h"
 
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -24,7 +25,7 @@ constexpr float kTitleH = 26.0f;
 constexpr float kCardH = kThumbPad + kThumbH + 4.0f + kTitleH + kThumbPad;
 constexpr float kGap = 10.0f;
 constexpr float kPad = 10.0f;
-constexpr float kHeaderH = 24.0f;
+constexpr float kIconSize = 16.0f;
 constexpr int kMaxCols = 4;
 
 constexpr UINT_PTR kPollTimer = 1;
@@ -42,15 +43,42 @@ std::wstring WindowTextOf(HWND hwnd) {
     return s;
 }
 
+// 取窗口的小图标（先问窗口自身，再问窗口类，最后取进程 exe 的图标）；返回的 HICON 归调用方销毁。
+HICON WindowIcon(HWND hwnd) {
+    DWORD_PTR res = 0;
+    if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 150, &res) && res) {
+        if (HICON copy = CopyIcon(reinterpret_cast<HICON>(res))) return copy;
+    }
+    if (HICON cls = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM))) {
+        if (HICON copy = CopyIcon(cls)) return copy;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid) {
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (proc) {
+            wchar_t path[MAX_PATH * 2]{};
+            DWORD len = MAX_PATH * 2;
+            if (QueryFullProcessImageNameW(proc, 0, path, &len) && len) {
+                SHFILEINFOW sfi{};
+                if (SHGetFileInfoW(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+                    CloseHandle(proc);
+                    return sfi.hIcon;
+                }
+            }
+            CloseHandle(proc);
+        }
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 DockPreviewWindow::DockPreviewWindow(HINSTANCE hinst) : hinst_(hinst) {}
 
 DockPreviewWindow::~DockPreviewWindow() {
     ClearCards();
-    if (fontHeader_) DeleteObject(fontHeader_);
     if (fontTitle_) DeleteObject(fontTitle_);
-    fontHeader_ = nullptr;
     fontTitle_ = nullptr;
     if (hwnd_) {
         DestroyWindow(hwnd_);
@@ -83,20 +111,17 @@ bool DockPreviewWindow::EnsureWindow() {
 }
 
 bool DockPreviewWindow::EnsureFonts(float scale) {
-    if (fontHeader_ && fontTitle_ && fontScale_ == scale) return true;
-    if (fontHeader_) DeleteObject(fontHeader_);
+    if (fontTitle_ && fontScale_ == scale) return true;
     if (fontTitle_) DeleteObject(fontTitle_);
-    fontHeader_ = nullptr;
     fontTitle_ = nullptr;
     auto make = [scale](float logicalPx, int weight) -> HFONT {
         return CreateFontW(-static_cast<int>(lround(logicalPx * scale)), 0, 0, 0, weight, FALSE, FALSE, FALSE,
                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     };
-    fontHeader_ = make(13.5f, FW_SEMIBOLD);
     fontTitle_ = make(12.0f, FW_NORMAL);
     fontScale_ = scale;
-    return fontHeader_ != nullptr && fontTitle_ != nullptr;
+    return fontTitle_ != nullptr;
 }
 
 void DockPreviewWindow::ClearCards() {
@@ -104,6 +129,10 @@ void DockPreviewWindow::ClearCards() {
         if (c.thumbHandle) {
             DwmUnregisterThumbnail(c.thumbHandle);
             c.thumbHandle = nullptr;
+        }
+        if (c.icon) {
+            DestroyIcon(c.icon);
+            c.icon = nullptr;
         }
     }
     cards_.clear();
@@ -124,7 +153,7 @@ void DockPreviewWindow::ShowFor(const std::wstring& appName, const std::vector<H
     const int cols = std::min(n, kMaxCols);
     const int rows = (n + cols - 1) / cols;
     const int w = Px(kPad * 2.0f + cols * kCardW + (cols - 1) * kGap);
-    const int h = Px(kPad * 2.0f + kHeaderH + rows * kCardH + (rows - 1) * kGap);
+    const int h = Px(kPad * 2.0f + rows * kCardH + (rows - 1) * kGap);
 
     cards_.reserve(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
@@ -132,10 +161,11 @@ void DockPreviewWindow::ShowFor(const std::wstring& appName, const std::vector<H
         c.hwnd = wins[static_cast<size_t>(i)];
         c.title = WindowTextOf(c.hwnd);
         if (c.title.empty()) c.title = appName;
+        c.icon = WindowIcon(c.hwnd);
         const int col = i % kMaxCols;
         const int row = i / kMaxCols;
         const int cx = Px(kPad + static_cast<float>(col) * (kCardW + kGap));
-        const int cy = Px(kPad + kHeaderH + static_cast<float>(row) * (kCardH + kGap));
+        const int cy = Px(kPad + static_cast<float>(row) * (kCardH + kGap));
         c.cell = RECT{cx, cy, cx + Px(kCardW), cy + Px(kCardH)};
         c.thumb = RECT{cx + Px(kThumbPad), cy + Px(kThumbPad), cx + Px(kThumbPad + kThumbW),
                        cy + Px(kThumbPad + kThumbH)};
@@ -240,16 +270,6 @@ void DockPreviewWindow::Paint(HDC hdc, const RECT& rc) {
     DeleteObject(border);
 
     SetBkMode(mem, TRANSPARENT);
-    if (fontHeader_) SelectObject(mem, fontHeader_);
-    SetTextColor(mem, RGB(246, 247, 251));
-    std::wstring header = appName_;
-    if (cards_.size() > 1) {
-        wchar_t tail[48]{};
-        swprintf_s(tail, L"  ·  %zu 个窗口", cards_.size());
-        header += tail;
-    }
-    RECT hr{Px(kPad), Px(kPad), w - Px(kPad), Px(kPad + kHeaderH)};
-    DrawTextW(mem, header.c_str(), -1, &hr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     for (size_t i = 0; i < cards_.size(); ++i) {
         const Card& c = cards_[i];
@@ -277,10 +297,34 @@ void DockPreviewWindow::Paint(HDC hdc, const RECT& rc) {
         FrameRect(mem, &fr, tb);
         DeleteObject(tb);
 
+        // 底部一行：应用图标 + 窗口标题（不再显示顶部标题栏）
+        const int sz = Px(kIconSize);
+        const int rowTop = c.thumb.bottom + Px(4.0f);
+        const int rowBottom = c.cell.bottom - Px(4.0f);
+        int textLeft = c.cell.left + Px(kThumbPad);
+        if (c.icon) {
+            const int ix = c.cell.left + Px(kThumbPad);
+            const int iy = (rowTop + rowBottom - sz) / 2;
+            // 图标画在与行底色一致的临时位图上再拷贝，避免 alpha 图标的黑边
+            HDC tmp = CreateCompatibleDC(mem);
+            HBITMAP iconBmp = tmp ? CreateCompatibleBitmap(mem, sz, sz) : nullptr;
+            if (tmp && iconBmp) {
+                HGDIOBJ ob = SelectObject(tmp, iconBmp);
+                HBRUSH bb = CreateSolidBrush(hot ? RGB(44, 48, 61) : RGB(22, 24, 31));
+                RECT z{0, 0, sz, sz};
+                FillRect(tmp, &z, bb);
+                DeleteObject(bb);
+                DrawIconEx(tmp, 0, 0, c.icon, sz, sz, 0, nullptr, DI_NORMAL);
+                BitBlt(mem, ix, iy, sz, sz, tmp, 0, 0, SRCCOPY);
+                SelectObject(tmp, ob);
+            }
+            if (iconBmp) DeleteObject(iconBmp);
+            if (tmp) DeleteDC(tmp);
+            textLeft = ix + sz + Px(6.0f);
+        }
         if (fontTitle_) SelectObject(mem, fontTitle_);
         SetTextColor(mem, RGB(226, 229, 238));
-        RECT tr{c.cell.left + Px(kThumbPad), c.thumb.bottom + Px(4.0f), c.cell.right - Px(kThumbPad),
-                c.cell.bottom - Px(4.0f)};
+        RECT tr{textLeft, rowTop, c.cell.right - Px(kThumbPad), rowBottom};
         DrawTextW(mem, c.title.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
 

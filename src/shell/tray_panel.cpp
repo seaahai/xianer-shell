@@ -136,7 +136,8 @@ TrayPanelWindow::~TrayPanelWindow() {
     if (fontSmall_) DeleteObject(fontSmall_);
     if (fontTitle_) DeleteObject(fontTitle_);
     if (fontGlyph_) DeleteObject(fontGlyph_);
-    fontRow_ = fontSmall_ = fontTitle_ = fontGlyph_ = nullptr;
+    if (fontCell_) DeleteObject(fontCell_);
+    fontRow_ = fontSmall_ = fontTitle_ = fontGlyph_ = fontCell_ = nullptr;
     if (hinst_) UnregisterClassW(kClass, hinst_);
 }
 
@@ -164,21 +165,24 @@ bool TrayPanelWindow::EnsureWindow() {
 }
 
 bool TrayPanelWindow::EnsureFonts(float scale) {
-    if (fontRow_ && fontSmall_ && fontTitle_ && fontGlyph_ && fontScale_ == scale) return true;
+    if (fontRow_ && fontSmall_ && fontTitle_ && fontGlyph_ && fontCell_ && fontScale_ == scale) return true;
     if (fontRow_) DeleteObject(fontRow_);
     if (fontSmall_) DeleteObject(fontSmall_);
     if (fontTitle_) DeleteObject(fontTitle_);
     if (fontGlyph_) DeleteObject(fontGlyph_);
+    if (fontCell_) DeleteObject(fontCell_);
     fontRow_ = MakeFont(static_cast<int>(lround(13.0f * scale)), FW_NORMAL, L"Microsoft YaHei UI");
     fontSmall_ = MakeFont(static_cast<int>(lround(11.5f * scale)), FW_NORMAL, L"Microsoft YaHei UI");
     fontTitle_ = MakeFont(static_cast<int>(lround(13.5f * scale)), FW_SEMIBOLD, L"Microsoft YaHei UI");
     const wchar_t* glyphFace = L"Segoe Fluent Icons";
     if (!HasFontFamily(glyphFace)) {
-        glyphFace = HasFontFamily(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : L"Segoe UI Symbol";
+        glyphFace = HasFontFamily(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : L"Segoe Fluent Icons";
+        if (!HasFontFamily(glyphFace)) glyphFace = L"Segoe UI Symbol";
     }
     fontGlyph_ = MakeFont(static_cast<int>(lround(18.0f * scale)), FW_NORMAL, glyphFace);
+    fontCell_ = MakeFont(static_cast<int>(lround(21.0f * scale)), FW_NORMAL, glyphFace);
     fontScale_ = scale;
-    return fontRow_ && fontSmall_ && fontTitle_ && fontGlyph_;
+    return fontRow_ && fontSmall_ && fontTitle_ && fontGlyph_ && fontCell_;
 }
 
 void TrayPanelWindow::SetItems(std::vector<TrayPanelItem> items) {
@@ -301,37 +305,29 @@ void TrayPanelWindow::ApplyLayout() {
         brightRow_ = brightTrack_ = RECT{};
     }
 
+    // 隐藏托盘图标与剩余托盘按钮统一排成同一组图标网格（6 列；不显示任何文字标签）
     iconRects_.clear();
-    if (showHidden_) {
-        hiddenTitle_ = RECT{padX, ypx(fy), w - padX, ypx(fy + kSectionTitleH)};
-        fy += kSectionTitleH;
-        const int n = static_cast<int>(hiddenIcons_.size());
-        const int cols = std::min(kGridCols, n);
+    rowRects_.clear();
+    const int hiddenCount = showHidden_ ? static_cast<int>(hiddenIcons_.size()) : 0;
+    const int itemCount = static_cast<int>(items_.size());
+    const int totalCells = hiddenCount + itemCount;
+    if (totalCells > 0) {
         const int gridX = padX + Px(8.0f);
         const int cell = Px(kGridCell);
         const int gap = Px(kGridGap);
-        const float cellStep = kGridCell + kGridGap;
-        const int rows = (n + kGridCols - 1) / kGridCols;
-        for (int i = 0; i < n; ++i) {
-            const int col = i % kGridCols;
-            const int row = i / kGridCols;
+        const int baseTop = ypx(fy);
+        auto cellRect = [&](int slot) {
+            const int col = slot % kGridCols;
+            const int row = slot / kGridCols;
             const int left = gridX + col * (cell + gap);
-            const int topPx = ypx(fy) + row * (cell + gap);
-            iconRects_.push_back(RECT{left, topPx, left + cell, topPx + cell});
-        }
-        (void)cols;
-        const float gridH = rows > 0 ? rows * kGridCell + (rows - 1) * kGridGap : 0.0f;
-        fy += gridH + kSectionGap;
-        (void)cellStep;
-    } else {
-        hiddenTitle_ = RECT{};
-    }
-
-    rowRects_.clear();
-    for (size_t i = 0; i < items_.size(); ++i) {
-        if (i > 0) fy += kRowGap;
-        rowRects_.push_back(RECT{padX, ypx(fy), w - padX, ypx(fy + kRowH)});
-        fy += kRowH;
+            const int top = baseTop + row * (cell + gap);
+            return RECT{left, top, left + cell, top + cell};
+        };
+        int slot = 0;
+        for (int i = 0; i < hiddenCount; ++i, ++slot) iconRects_.push_back(cellRect(slot));
+        for (int i = 0; i < itemCount; ++i, ++slot) rowRects_.push_back(cellRect(slot));
+        const int rows = (totalCells + kGridCols - 1) / kGridCols;
+        fy += rows * kGridCell + (rows - 1) * kGridGap;
     }
     fy += kPadY;
 
@@ -638,12 +634,6 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
     }
 
     if (showHidden_) {
-        HGDIOBJ old = SelectObject(mem, fontSmall_);
-        SetTextColor(mem, kColTextDim);
-        RECT t = hiddenTitle_;
-        t.left += Px(8.0f);
-        DrawTextW(mem, L"隐藏的图标", -1, &t, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-        SelectObject(mem, old);
         for (size_t i = 0; i < iconRects_.size() && i < hiddenBmps_.size(); ++i) {
             const RECT& cell = iconRects_[i];
             const bool hot = hk == Hit::Icon && hoveredIndex_ == static_cast<int>(i);
@@ -673,29 +663,29 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
         }
     }
 
+    // 托盘按钮（表情、输入法等）：与隐藏图标同款网格格子，只画图标不画名字
     for (size_t i = 0; i < items_.size() && i < rowRects_.size(); ++i) {
         const TrayPanelItem& it = items_[i];
-        const RECT& row = rowRects_[i];
+        const RECT& cell = rowRects_[i];
         const bool hot = hk == Hit::Row && hoveredIndex_ == static_cast<int>(i);
         if (hot) {
-            FillRound(mem, row, Px(8.0f), kColHotBg);
-            StrokeRound(mem, row, Px(8.0f), kColHotBorder, 1);
+            FillRound(mem, cell, Px(6.0f), kColHotBg);
+            StrokeRound(mem, cell, Px(6.0f), kColHotBorder, 1);
         }
-        const int box = Px(kIconBox);
-        const int ix = row.left + Px(10.0f);
-        const int iy = row.top + (RectHeight(row) - box) / 2;
-        const RECT boxRect{ix, iy, ix + box, iy + box};
+        const int box = Px(24.0f);
+        const int ix = cell.left + (RectWidth(cell) - box) / 2;
+        const int iy = cell.top + (RectHeight(cell) - box) / 2;
         bool drewIcon = false;
         if (it.glyph.empty()) {
             if (HICON hi = IconFor(it.iconSource)) {
                 HDC tmp = CreateCompatibleDC(mem);
-                HBITMAP tb = CreateCompatibleBitmap(mem, box, box);
+                HBITMAP tb = tmp ? CreateCompatibleBitmap(mem, box, box) : nullptr;
                 if (tmp && tb) {
                     HGDIOBJ old = SelectObject(tmp, tb);
-                    HBRUSH black = CreateSolidBrush(kColBg);
+                    HBRUSH back = CreateSolidBrush(hot ? kColHotBg : kColBg);
                     RECT z{0, 0, box, box};
-                    FillRect(tmp, &z, black);
-                    DeleteObject(black);
+                    FillRect(tmp, &z, back);
+                    DeleteObject(back);
                     DrawIconEx(tmp, 0, 0, hi, box, box, 0, nullptr, DI_NORMAL);
                     BitBlt(mem, ix, iy, box, box, tmp, 0, 0, SRCCOPY);
                     SelectObject(tmp, old);
@@ -708,18 +698,13 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
         if (!drewIcon) {
             const bool isGlyph = !it.glyph.empty();
             std::wstring text = isGlyph ? it.glyph : (it.name.empty() ? L"?" : it.name.substr(0, 1));
-            HFONT f = isGlyph ? fontGlyph_ : fontRow_;
+            HFONT f = isGlyph ? fontCell_ : fontRow_;
             HGDIOBJ old = f ? SelectObject(mem, f) : nullptr;
             SetTextColor(mem, isGlyph ? RGB(238, 240, 246) : RGB(210, 214, 224));
-            DrawTextW(mem, text.c_str(), -1, const_cast<RECT*>(&boxRect),
-                      DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            RECT cr = cell;
+            DrawTextW(mem, text.c_str(), -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
             if (old) SelectObject(mem, old);
         }
-        HGDIOBJ old = SelectObject(mem, fontRow_);
-        SetTextColor(mem, kColText);
-        RECT tr{row.left + Px(42.0f), row.top, row.right - Px(12.0f), row.bottom};
-        DrawTextW(mem, it.name.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-        SelectObject(mem, old);
     }
 
     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);

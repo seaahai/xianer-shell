@@ -578,7 +578,9 @@ bool DockWindow::RenderItemTile(size_t index) {
     // 图标没有底块背景（只保留悬停放大）；最左「启动台」按钮是 3×3 九宫格（矢量绘制，不需要图标提取）
     if (it.start) {
         const float H = static_cast<float>(it.surface.height());
-        const float unit = std::min(C, H) * 0.118f;
+        // 九宫格整体占据与其他应用图标一样大的区域（kIconFill），视觉尺寸一致
+        const float span = std::min(C, H) * kIconFill;
+        const float unit = span / 3.6f;
         const float gapR = unit * 0.30f;
         const float total = unit * 3.0f + gapR * 2.0f;
         const float ox = (C - total) * 0.5f;
@@ -601,7 +603,9 @@ bool DockWindow::RenderItemTile(size_t index) {
     // 「开始菜单」按钮：Windows 四格蓝色 logo（矢量绘制）
     if (it.startMenu) {
         const float H = static_cast<float>(it.surface.height());
-        const float unit = std::min(C, H) * 0.155f;
+        // 四宫格 Windows logo 同样占满与应用图标相同的区域内接框
+        const float span = std::min(C, H) * kIconFill;
+        const float unit = span / 2.16f;
         const float gap = unit * 0.16f;
         const float total = unit * 2.0f + gap;
         const float ox = (C - total) * 0.5f;
