@@ -22,7 +22,9 @@ A JSON settings store (`%LOCALAPPDATA%\XianerShell\settings.json`; atomic replac
 
 **Release**: `.github/workflows/release.yml` runs on every `v*` tag: it verifies the tag matches `project(XianerShell VERSION …)`, configures, builds and tests with the same steps as CI, packages the zip and attaches the zip plus a SHA-256 checksum to a generated GitHub Release. `scripts/benchmark.ps1` reproduces the reference-hardware numbers in `docs/PERFORMANCE.md`.
 
-Measured: `XianerShell.exe` ≈ 870 KB (891,392 bytes), zip ≈ 414 KB (424,232 bytes). Working set ≈ 82 MB with the dock (5 pinned + taskbar + tray tiles), shared GPU core, settings and the island visible (≈ 66 MB private, 33 threads); tray button mirroring adds ≈ 1 MB; the launchpad adds ≈ 13 MB while open (all 95 icons prefetched + 3 surfaces, ≈ 10 MB private) and hands it back on close (working set ≈ 3–6 MB trimmed); the island hidden trims to ≈ 2–5 MB. Idle CPU ≈ 0.3% of one core with the dock mirroring and the island sliver (one 8 s fallback scan of ~30–50 ms; the island itself adds no measurable timer work), ≈ 0.5% while the expanded island is showing live stats (one redraw per second), ≈ 0.1% with the island hidden, and one process-CPU tick (≈ 0.15%) over 10 s with the launchpad open (static, no timer); ~1% of one core only while the hover animation is moving or the launchpad page slides.
+**Dock replaces the taskbar** (`services/taskbar_hide`, `dock.hide_taskbar`, off by default): the Dock gains a **Start button** (leftmost tile, vector 2×2 squares — click toggles the launchpad) and a **show-desktop strip** at its right edge (thin line, hover brightens — click toggles Show Desktop via the Shell verb, no input injection). With 「隐藏系统任务栏（Dock 代替）」 (tray menu or the panel's DOCK row toggle) the real taskbar windows (`Shell_TrayWnd`/`Shell_SecondaryTrayWnd`) are hidden with `ShowWindow(SW_HIDE)` and restored when the setting turns off, the Dock hides, or the shell exits — so the Dock can fully stand in for the taskbar while the system one stays reachable. Explorer restarts and display changes re-apply the state; startup recovers a taskbar left hidden by a crashed run. While the taskbar is hidden its tray icons are gone with it, so the Dock's context menu carries 「退出 Xianer Shell」 as a safety exit.
+
+Measured: `XianerShell.exe` ≈ 879 KB (900,096 bytes), zip ≈ 418 KB (428,249 bytes). Working set ≈ 82 MB with the dock (5 pinned + taskbar + tray tiles), shared GPU core, settings and the island visible (≈ 66 MB private, 33 threads); tray button mirroring adds ≈ 1 MB; the launchpad adds ≈ 13 MB while open (all 95 icons prefetched + 3 surfaces, ≈ 10 MB private) and hands it back on close (working set ≈ 3–6 MB trimmed); the island hidden trims to ≈ 2–5 MB. Idle CPU ≈ 0.3% of one core with the dock mirroring and the island sliver (one 8 s fallback scan of ~30–50 ms; the island itself adds no measurable timer work), ≈ 0.5% while the expanded island is showing live stats (one redraw per second), ≈ 0.1% with the island hidden, and one process-CPU tick (≈ 0.15%) over 10 s with the launchpad open (static, no timer); ~1% of one core only while the hover animation is moving or the launchpad page slides.
 
 ## Performance targets
 
@@ -105,8 +107,8 @@ src/core       D3D11/D2D/DirectComposition renderer, DirectWrite text cache, JSO
                bitmap atlases (packer + GPU pages), UTF-8 helpers
 src/shell      Dock, dynamic island, settings panel, wallpaper browser, launchpad
 src/services   settings store, wallpaper worker, HTTP, online wallpaper API, account (device-code),
-               taskbar + system tray mirror, start-menu index, shared asset cache (icons/thumbs
-               memory LRU + disk), auto-start,
+               taskbar + system tray mirror, taskbar hide (dock replaces taskbar), start-menu index,
+               shared asset cache (icons/thumbs memory LRU + disk), auto-start,
                media session (SMTC), audio spectrum (WASAPI loopback), system monitor
                (CPU / RAM / network / disk via PDH)
 res            manifest, icon, resource script

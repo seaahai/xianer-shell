@@ -30,6 +30,7 @@ namespace xs {
 // 设置面板对外动作：面板只读模型，所有修改通过回调交给 App；App 改完后调用 Refresh()。
 struct PanelActions {
     std::function<void(bool visible)> setDockVisible;
+    std::function<void(bool hide)> setHideTaskbar;
     std::function<void(std::vector<DockItem> items)> setDockItems;
     std::function<void()> addDockApp;
     std::function<void(WallpaperFit fit)> setWallpaperFit;
@@ -61,6 +62,7 @@ private:
         ActNone = 0,
         ActClose,
         ActToggleDock,
+        ActToggleHideTaskbar,
         ActRemoveItem,
         ActAddItem,
         ActPickLocal,

@@ -12,6 +12,7 @@
 #include "platform/log.h"
 #include "services/account.h"
 #include "services/autostart.h"
+#include "services/taskbar_hide.h"
 #include "services/taskbar_mirror.h"
 #include "shell/island_window.h"
 #include "shell/launchpad_window.h"
@@ -32,6 +33,7 @@ constexpr UINT kCmdOpenLaunchpad = 1012;
 constexpr UINT kCmdAutoStart = 1013;
 constexpr UINT kCmdToggleIsland = 1014;
 constexpr UINT kCmdToggleDockTray = 1015;
+constexpr UINT kCmdToggleHideTaskbar = 1016;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
 constexpr UINT kCmdDockActivate = 1030;
@@ -108,6 +110,8 @@ int App::Run(int showCmd) {
                 if (mirror_) mirror_->TrayContextMenu(id);
             });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
+            dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
+            dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
         } else {
@@ -124,6 +128,9 @@ int App::Run(int showCmd) {
         }
         InitPanel();
         ApplyStartupWallpaper();
+        // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外任务栏，再按设置与 Dock 状态应用
+        taskbarHide_.RecoverIfNeeded();
+        UpdateTaskbarHide();
 
         MSG msg{};
         while (true) {
@@ -200,6 +207,7 @@ void App::FlushSettings() {
 void App::InitPanel() {
     PanelActions actions;
     actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
+    actions.setHideTaskbar = [this](bool hide) { SetHideTaskbar(hide); };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
     actions.addDockApp = [this]() { AddDockApp(); };
     actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };
@@ -217,6 +225,23 @@ void App::InitPanel() {
 
 void App::ShowLaunchpad() {
     if (launchpad_) launchpad_->Show();
+}
+
+void App::ToggleLaunchpad() {
+    if (!launchpad_) return;
+    if (launchpad_->visible()) {
+        launchpad_->Hide();
+    } else {
+        launchpad_->Show();
+    }
+}
+
+void App::ToggleShowDesktop() {
+    // 与任务栏右下角 peek 等价：Shell 的 Show Desktop 动词（explorer 处理，非阻塞，不注入输入）
+    const HINSTANCE r = ShellExecuteW(nullptr, L"open", L"shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}", nullptr,
+                                      nullptr, SW_SHOWNORMAL);
+    const bool ok = reinterpret_cast<INT_PTR>(r) > 32;
+    log::Line(L"Dock: toggle desktop -> %ls", ok ? L"ok" : L"failed");
 }
 
 void App::ShowSettings() {
@@ -263,6 +288,7 @@ void App::ShowDockContextMenu(const DockContextTarget& target) {
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"设置…");
+    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer Shell");
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -320,8 +346,23 @@ void App::SetDockVisible(bool visible) {
             mirror_->Stop();
         }
     }
+    // Dock 不可见时不能替代任务栏：把系统任务栏还回来，避免用户没有任务栏可用
+    UpdateTaskbarHide();
     MarkSettingsDirty();
     if (panel_) panel_->Refresh();
+}
+
+void App::SetHideTaskbar(bool hide) {
+    settingsData_.dockHideTaskbar = hide;
+    MarkSettingsDirty();
+    UpdateTaskbarHide();
+    log::Line(L"Taskbar: hide setting -> %ls", hide ? L"on" : L"off");
+}
+
+void App::UpdateTaskbarHide() {
+    // 生效条件 = 设置开启 && Dock 可见（Dock 没显示时没有替代品，必须还任务栏）
+    const bool want = settingsData_.dockHideTaskbar && dock_ && dock_->visible();
+    taskbarHide_.SetHidden(want);
 }
 
 void App::SetIslandVisible(bool visible) {
@@ -463,6 +504,8 @@ void App::ShowTrayMenu() {
     if (dock_) {
         AppendMenuW(menu, MF_STRING, kCmdToggleDock, dock_->visible() ? L"隐藏 Dock" : L"显示 Dock");
         AppendMenuW(menu, MF_STRING | (settingsData_.dockTray ? MF_CHECKED : 0), kCmdToggleDockTray, L"托盘区镜像");
+        AppendMenuW(menu, MF_STRING | (settingsData_.dockHideTaskbar ? MF_CHECKED : 0), kCmdToggleHideTaskbar,
+                    L"隐藏系统任务栏（Dock 代替）");
         if (island_) {
             AppendMenuW(menu, MF_STRING, kCmdToggleIsland,
                         settingsData_.islandVisible ? L"隐藏灵动岛" : L"显示灵动岛");
@@ -505,6 +548,8 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
+    // 先把系统任务栏还回来再拆其它资源（无论设置如何：外壳退出后任务栏必须可用）
+    taskbarHide_.SetHidden(false);
     panel_.reset();
     launchpad_.reset();
     island_.reset();
@@ -541,12 +586,23 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == taskbarCreatedMsg_ && taskbarCreatedMsg_ != 0) {
-        // explorer 重启后托盘图标会消失，重新挂上；镜像线程丢弃缓存重建；AppBar 重新注册
+        // explorer 重启后托盘图标会消失，重新挂上；镜像线程丢弃缓存重建；AppBar 重新注册；
+        // 被藏起来的系统任务栏也跟着回来了，重新应用隐藏状态
         if (tray_) tray_->Remove();
         EnsureTray();
         if (mirror_) mirror_->RequestRebuild();
         if (dock_) dock_->OnTaskbarCreated();
+        taskbarHide_.OnTaskbarRecreated();
+        UpdateTaskbarHide();
         return 0;
+    }
+    if (msg == WM_DISPLAYCHANGE) {
+        // 分辨率/显示器变化会把任务栏窗口摆回新屏幕：重新应用一次隐藏
+        if (taskbarHide_.hidden()) {
+            taskbarHide_.SetHidden(false);
+            taskbarHide_.SetHidden(true);
+        }
+        // 继续走 DefWindowProc，不吞掉消息
     }
     if (msg == kMsgWallpaperDone) {
         OnWallpaperDone();
@@ -600,6 +656,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd == kCmdToggleDockTray) {
                 SetDockTrayVisible(!settingsData_.dockTray);
+                return 0;
+            }
+            if (cmd == kCmdToggleHideTaskbar) {
+                SetHideTaskbar(!settingsData_.dockHideTaskbar);
                 return 0;
             }
             if (cmd == kCmdAutoStart) {

@@ -19,6 +19,7 @@
 #include "services/media_session.h"
 #include "services/online_library.h"
 #include "services/settings.h"
+#include "services/taskbar_hide.h"
 #include "services/spectrum.h"
 #include "services/sysmonitor.h"
 #include "services/taskbar_mirror.h"
@@ -744,6 +745,48 @@ void TestSettingsDockTray() {
     Settings bad2;
     CHECK(SettingsStore::FromJson("{\"dock\":{\"tray\":1}}", bad2, &err));
     CHECK(bad2.dockTray);
+}
+
+void TestSettingsHideTaskbar() {
+    using xs::TaskbarOffscreenShift;
+    using xs::TaskbarStateAutoHidden;
+
+    Settings s;
+    CHECK(!s.dockHideTaskbar);
+    s.dockHideTaskbar = true;
+    const std::string json = SettingsStore::ToJson(s);
+    CHECK(json.find("\"hide_taskbar\": true") != std::string::npos);
+    Settings back;
+    std::string err;
+    CHECK(SettingsStore::FromJson(json, back, &err));
+    CHECK(back.dockHideTaskbar);
+    // 旧文件没有 dock.hide_taskbar 时默认关闭
+    Settings old;
+    CHECK(SettingsStore::FromJson("{\"version\":1,\"dock\":{\"visible\":true,\"items\":[]}}", old, &err));
+    CHECK(!old.dockHideTaskbar);
+    // 类型不符时保留默认
+    Settings bad;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"hide_taskbar\":\"yes\"}}", bad, &err));
+    CHECK(!bad.dockHideTaskbar);
+
+    // 纯函数：任务栏在屏幕下半部 → 向下移出；上半部 → 向上移出；留 4px 余量
+    RECT tb{0, 2060, 3840, 2160};
+    RECT mon{0, 0, 3840, 2160};
+    LONG dx = 0;
+    LONG dy = 0;
+    CHECK(TaskbarOffscreenShift(tb, mon, &dx, &dy));
+    CHECK(dx == 0 && dy == 104);  // 2160 - 2060 = 100 高度 + 4 余量
+    tb = {0, 0, 3840, 100};
+    CHECK(TaskbarOffscreenShift(tb, mon, &dx, &dy));
+    CHECK(dx == 0 && dy == -104);
+    // 非法输入
+    CHECK(!TaskbarOffscreenShift({0, 0, 0, 0}, mon, &dx, &dy));
+    CHECK(!TaskbarOffscreenShift(tb, mon, nullptr, &dy));
+    // ABM_GETSTATE 的 ABS_AUTOHIDE 位
+    CHECK(TaskbarStateAutoHidden(0x1));
+    CHECK(TaskbarStateAutoHidden(0x3));
+    CHECK(!TaskbarStateAutoHidden(0x0));
+    CHECK(!TaskbarStateAutoHidden(0x2));
 }
 
 void TestAutoStartHelpers() {
@@ -1584,6 +1627,7 @@ int main() {
     TestTaskbarMirrorHelpers();
     TestTrayMirrorHelpers();
     TestSettingsDockTray();
+    TestSettingsHideTaskbar();
     TestAutoStartHelpers();
     TestMediaTruncate();
     TestSpectrum();

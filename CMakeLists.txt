@@ -56,6 +56,7 @@ set(XIANER_CORE_SOURCES
   src/services/settings.cpp
   src/services/spectrum.cpp
   src/services/sysmonitor.cpp
+  src/services/taskbar_hide.cpp
   src/services/taskbar_mirror.cpp
   src/services/wallpaper.cpp
 )

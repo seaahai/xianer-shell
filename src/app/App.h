@@ -9,6 +9,7 @@
 #include "platform/monitor.h"
 #include "platform/tray.h"
 #include "services/settings.h"
+#include "services/taskbar_hide.h"
 #include "services/wallpaper.h"
 #include "shell/dock_window.h"
 
@@ -56,6 +57,10 @@ private:
     void RemovePinnedItem(const DockContextTarget& target);
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
+    void SetHideTaskbar(bool hide);
+    void UpdateTaskbarHide();
+    void ToggleShowDesktop();
+    void ToggleLaunchpad();
     void SetDockMonitor(const std::wstring& device);
     void SetIslandMonitor(const std::wstring& device);
     void SetDockTrayVisible(bool visible);
@@ -82,6 +87,7 @@ private:
     WallpaperWorker wallpaperWorker_;
     std::wstring applyingSource_;
     WallpaperFit applyingFit_ = WallpaperFit::Fill;
+    TaskbarHide taskbarHide_;  // “Dock 代替任务栏”：自动隐藏并把系统任务栏移出屏幕
 };
 
 int RunApp(HINSTANCE hinst, int showCmd);

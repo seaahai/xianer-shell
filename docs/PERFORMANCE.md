@@ -358,3 +358,35 @@ Notes:
 - **Cache migration**: the icon cache moved from `cache\launchpad\icons\<key>.bin` to `cache\icons\<sizePx>\<key>.bin` (magic `XAST`, `XLIC` files are ignored) so the launchpad's `Prune` can only delete 72 px icons and never touches the Dock's 79/105 px icons. Old thumbnail files have the old format and are treated as misses once.
 - **Verification**: `XianerSettingsTests` adds `TestAtlasPacker` (shelf wrapping, page rollover, full-page LRU eviction with epoch bump, remove/clear epochs, multi-page touch, 120-op randomized stress), `TestAssetCache` (stamps, key normalisation, encode/decode round-trip, rejection of bad magic/version/kind/huge dimensions/oversized keys/truncated or trailing bytes, per-size disk isolation, stamp invalidation, corrupt-file miss, prune), `TestDownscalePixels` (area-average 2×2→1×1, 4×2→2×1, passthrough, invalid input) and `TestAssetMemoryCache` (hit/miss stats, stamp/kind/size separation, entry and byte LRU, oversize rejection, disk back-fill, stamp-0 no-disk rule).
 - **End-to-end checks**: `launchpad_anim_e2e.py` (95 extracted → 95 files in `cache\icons\72`, same-process 95 memory hits, new process 95 disk hits, prune of 1 stale file, slide frames pixel-identical), `panel_e2e.py` (12 thumbnails written, same ids served from memory with no duplicate downloads), `live_panel_e2e.py` (24 thumbnails cached across two pages), `display_e2e.py` (Dock icons at 105×105/79×79 after DPI changes render from the resized atlas), plus `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `tray_e2e.py`, `island_e2e.py`, `launchpad_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py` — all pass.
+
+## M6 — Dock replaces the taskbar (start button, show desktop, hide taskbar)
+
+Measured on the reference machine (3840×2160 @ 150%, Windows 11 build 26300), local Release build:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 900,096 bytes (879 KB) — +8.7 KB over the atlas build (taskbar_hide + start/peek tiles) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 428,249 bytes (418 KB) | ≤ 3 MB |
+| Dock model | +2 fixed items (start tile 56 logical px + show-desktop strip 10 logical px); width +90 logical px vs M5 | — |
+| Resident cost of `services/taskbar_hide` | none while idle — two bools + one saved-rect list; `ShowWindow`/`SetWindowPos` are quick messages, no thread, no timer | — |
+| Hide/restore the taskbar | `ShowWindow(SW_HIDE)` on `Shell_TrayWnd` (+ secondary taskbars), restore `SW_SHOW`; sub-millisecond UI-thread calls | — |
+| Idle CPU / redraws | unchanged — hiding the taskbar triggers one work-area relayout, then static | 0 when static |
+
+Notes:
+
+- **Why SW_HIDE (measured, not guessed)**: with `ABM_SETSTATE(ABS_AUTOHIDE)` explorer immediately reasserts the window at its standard 2 px autohide sliver (top = monitor bottom − 2); bare `SetWindowPos` moves are reverted within ~100 ms; `ShowWindow(SW_HIDE)` persists indefinitely until we `SW_SHOW` (verified over multiple seconds with pixel probes and style reads). Off-screen moves are also rejected for the hidden window (rect unchanged), so the service is simply hide/show on the recorded window handles.
+- **Effective state is `setting && dock.visible`**: hiding the Dock (tray toggle/panel) always restores the taskbar so the user is never left without any taskbar; showing the Dock re-hides it. Exit restores unconditionally, and `RecoverIfNeeded()` at startup shows/fixes a taskbar left hidden by a crashed previous run. `TaskbarCreated` (explorer restart) re-applies the desired state.
+- **Show Desktop** uses the Shell verb `shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}` (same as the taskbar peek button, toggles minimize/restore). The direct `IShellDispatch4::ToggleDesktop()` COM route failed with `REGDB_E_CLASSNOTREG` (0x80040154) in a one-shot STA thread on this machine; `ShellExecuteW` on the verb GUID is non-blocking and works.
+- **Side effect of a hidden taskbar**: tray/UIA scans find no taskbar buttons, so the Dock's tray section empties and the mirror falls back to the windows snapshot until the taskbar returns. The pinned-tile context menu now carries 退出 Xianer Shell so the shell stays reachable.
+- **Click reliability**: `WM_LBUTTONUP` hit-tests by coordinate instead of relying on the hover state, so a click that lands without a prior synthetic `WM_MOUSEMOVE` (injected input, some tablet/touch paths) is handled identically.
+
+What `taskbar_e2e.py` verifies on the real binary (31 assertions, all pass):
+
+- Taskbar starts visible with autohide off; command 1016 logs `Taskbar: hidden (1/1 window(s))`, clears `WS_VISIBLE` on `Shell_TrayWnd` (pixel probe: bottom 36 px strip loses the whole taskbar, 138,240 px changed), persists `dock.hide_taskbar = true`, leaves the user's autohide state untouched.
+- Start tile click logs `Dock: start button` and opens the launchpad; Esc closes it.
+- Show-desktop strip click logs `Dock: show desktop` + `toggle desktop -> ok`; a running notepad is minimized, clicking again restores it.
+- Hiding the Dock (command 1002) restores the taskbar immediately (`Taskbar: restored`, window visible again); showing the Dock re-hides it.
+- Setting off (1016 again) restores and persists `false`; exit (1001) restores even when hidden.
+- `finally` block force-restores the taskbar via raw `ABM_SETSTATE` + `SetWindowPos`, so a failed run can never leave the machine without a taskbar.
+
+Regressions run after this change (all pass): `XianerSettingsTests` (new `TestSettingsHideTaskbar`: JSON round-trip, missing/wrong-type defaults, `TaskbarOffscreenShift` bottom/top/invalid, `TaskbarStateAutoHidden`; existing `TestSettingsDockTray`), `taskbar_e2e.py`, `settings_e2e.py` (dock widths now include start/peek: 699/495 px), `dockmenu_e2e.py` (pinned-tile click shifted past the start tile), `mirror_e2e.py` (created-item count 7, dedup arithmetic +2), `tray_e2e.py` (tray-tile centers shifted left of the show-desktop strip), `panel_e2e.py`, `live_panel_e2e.py`, `display_e2e.py`, `island_e2e.py`, `launchpad_e2e.py`, `launchpad_anim_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py`. Screenshots kept: `taskbar_hidden.png`, `taskbar_start_launchpad.png`.

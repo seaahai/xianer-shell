@@ -47,3 +47,10 @@
 - [x] Auto-start (HKCU `Run` value `XianerShell`, toggle in the tray menu)
 - [x] Multi-monitor and per-monitor DPI: Dock/island monitor selection in the tray menu (`dock.monitor` / `island.monitor`, empty = follow primary, unknown device falls back to primary); AppBar reservation, layout and icon extraction follow the Dock's monitor and DPI; panel/launchpad open on the cursor's monitor, centred in its work area, with fit-to-work scaling; `WM_DPICHANGED` / `WM_DISPLAYCHANGE` handled in every window
 - [x] Performance record on reference hardware and release workflow: `scripts/benchmark.ps1` measures the Release build (package sizes, idle CPU, working set, private bytes, threads, handles) and the result is recorded in `docs/PERFORMANCE.md`; `scripts/package.ps1` builds the installer-less zip; `.github/workflows/release.yml` builds, tests, packages and publishes a GitHub Release with the zip and its SHA-256 on every `v*` tag
+
+## M6 — Dock replaces the taskbar
+
+- [x] Start button on the Dock (vector 2×2 squares, leftmost tile): click toggles the launchpad
+- [x] Show-desktop strip at the right edge of the Dock (like the taskbar's peek area): click toggles Show Desktop through the Shell verb (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`, no input injection, no COM blocks on the UI thread)
+- [x] Hide the real taskbar (`dock.hide_taskbar`, default off): tray menu 「隐藏系统任务栏（Dock 代替）」 and a panel toggle on the DOCK header row; `services/taskbar_hide` hides `Shell_TrayWnd`/`Shell_SecondaryTrayWnd` with `ShowWindow(SW_HIDE)` (autohide/移位被 explorer 立即还原，实测只有 SW_HIDE 持久) and restores on disable, on exit, and whenever the Dock is hidden (生效条件 = 设置开启 && Dock 可见); re-applied after explorer restart (TaskbarCreated) and display changes; startup recovery for a previous crashed run
+- [x] Dock context menu gains 「退出 Xianer Shell」 so the shell stays reachable while the taskbar (and its tray icons) is hidden

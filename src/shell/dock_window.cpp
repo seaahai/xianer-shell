@@ -23,6 +23,7 @@ constexpr float kGap = 12.0f;            // 图标块间距
 constexpr float kPadX = 24.0f;           // 胶囊左右内边距
 constexpr float kSepWidth = 25.0f;       // 固定区与镜像区之间：12 + 1px 分隔线 + 12
 constexpr float kSepLine = 1.0f;         // 分隔线宽度（逻辑像素）
+constexpr float kShowDesktopW = 10.0f;   // 「显示桌面」窄条宽度（逻辑像素，等同系统任务栏 peek 区）
 constexpr float kBarHeight = 84.0f;      // 胶囊高度
 constexpr float kHeadroom = 36.0f;       // 胶囊上方的预留空间（放大时向上伸出）
 constexpr float kBottomMargin = 24.0f;   // 窗口底边距工作区底部
@@ -236,6 +237,9 @@ void DockWindow::RebuildModel() {
         it.id.clear();
         it.glyph.clear();
         it.separatorBefore = false;
+        it.start = false;
+        it.showDesktop = false;
+        it.w = kTile;
         pinned.push_back(std::move(it));
     }
     if (pinned.empty()) {
@@ -249,6 +253,9 @@ void DockWindow::RebuildModel() {
         it.id.clear();
         it.glyph.clear();
         it.separatorBefore = false;
+        it.start = false;
+        it.showDesktop = false;
+        it.w = kTile;
         pinned.push_back(std::move(it));
     }
 
@@ -273,6 +280,9 @@ void DockWindow::RebuildModel() {
         it.glyph.clear();
         it.running = true;
         it.tray = false;
+        it.start = false;
+        it.showDesktop = false;
+        it.w = kTile;
         it.separatorBefore = false;
         running.push_back(std::move(it));
     }
@@ -290,22 +300,41 @@ void DockWindow::RebuildModel() {
         it.glyph = spec.glyph;
         it.running = false;
         it.tray = true;
+        it.start = false;
+        it.showDesktop = false;
+        it.w = kTile;
         it.separatorBefore = false;
         tray.push_back(std::move(it));
     }
     if (!tray.empty()) tray.front().separatorBefore = true;
 
-    items_.reserve(pinned.size() + running.size() + tray.size());
+    // 「开始」磁贴（替代任务栏的开始按钮）：固定放最左，点击切换启动台
+    Item start;
+    start.name = L"开始";
+    start.start = true;
+    start.separatorBefore = false;
+    start.w = kTile;
+
+    // 「显示桌面」窄条（替代任务栏右下角 peek）：固定放最右
+    Item peek;
+    peek.name = L"显示桌面";
+    peek.showDesktop = true;
+    peek.separatorBefore = false;
+    peek.w = kShowDesktopW;
+
+    items_.reserve(pinned.size() + running.size() + tray.size() + 2);
+    items_.push_back(std::move(start));
     for (auto& it : pinned) items_.push_back(std::move(it));
     for (auto& it : running) items_.push_back(std::move(it));
     for (auto& it : tray) items_.push_back(std::move(it));
+    items_.push_back(std::move(peek));
 
-    // 依次排位：固定区 +（分隔线 + 镜像区）
+    // 依次排位：开始 + 固定区 +（分隔线 + 镜像区）+ 托盘区 + 显示桌面
     float cursor = kPadX;
     for (auto& it : items_) {
         if (it.separatorBefore) cursor += kSepWidth;
         it.x = cursor;
-        cursor += kTile + kGap;
+        cursor += it.w + kGap;
     }
     contentWidth_ = items_.empty() ? (kPadX * 2.0f + kTile) : (cursor - kGap + kPadX);
 }
@@ -367,11 +396,14 @@ void DockWindow::Layout() {
     const UINT tilePx = static_cast<UINT>(std::lround(kTile * s * kRenderScale));
     for (size_t i = 0; i < items_.size(); ++i) {
         Item& it = items_[i];
+        // 「显示桌面」窄条不需要 1.3 倍的光栅化余量（不做悬停放大），宽度按逻辑宽 × DPI
+        const UINT itemW = it.showDesktop ? static_cast<UINT>(std::lround(it.w * s))
+                                          : static_cast<UINT>(std::lround(it.w * s * kRenderScale));
         // 已存在的表面（尺寸没变）直接保留，只给新项或 DPI 变化时重建
-        if (it.surface.valid() && it.surface.width() == tilePx) continue;
+        if (it.surface.valid() && it.surface.width() == itemW) continue;
         it.surface.Destroy();
-        if (!it.surface.Create(*renderer_, tilePx, tilePx)) {
-            log::Line(L"Dock: item %zu surface create failed (%ux%u)", i, tilePx, tilePx);
+        if (!it.surface.Create(*renderer_, itemW, tilePx)) {
+            log::Line(L"Dock: item %zu surface create failed (%ux%u)", i, itemW, tilePx);
             continue;
         }
         RenderItemTile(i);
@@ -493,6 +525,18 @@ bool DockWindow::RenderItemTile(size_t index) {
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f), brush.Put()))) return false;
 
+    // 「显示桌面」窄条：一根竖线（悬停加亮），没有磁贴底块
+    if (it.showDesktop) {
+        const bool hot = static_cast<int>(index) == hovered_;
+        const float H = static_cast<float>(it.surface.height());
+        const float lineH = hot ? H * 0.62f : H * 0.44f;
+        const float cx = C * 0.5f;
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.75f : 0.38f));
+        dc->DrawLine(D2D1::Point2F(cx, (H - lineH) * 0.5f), D2D1::Point2F(cx, (H + lineH) * 0.5f), brush.Get(),
+                     std::max(1.5f, DpiScale()));
+        return it.surface.EndDraw();
+    }
+
     // 半透明圆角底块
     const float inset = C * 0.02f;
     const float radius = C * 0.27f;
@@ -502,6 +546,28 @@ bool DockWindow::RenderItemTile(size_t index) {
     dc->FillRoundedRectangle(&tile, brush.Get());
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f));
     dc->DrawRoundedRectangle(&tile, brush.Get(), std::max(1.0f, C * 0.012f));
+
+    // 「开始」磁贴：2×2 圆角方块（矢量绘制，不需要图标提取）
+    if (it.start) {
+        const float H = static_cast<float>(it.surface.height());
+        const float unit = std::min(C, H) * 0.14f;
+        const float gapR = unit * 0.34f;
+        const float total = unit * 2.0f + gapR;
+        const float ox = (C - total) * 0.5f;
+        const float oy = (H - total) * 0.5f;
+        brush->SetColor(D2D1::ColorF(0.42f, 0.62f, 1.0f, 0.95f));
+        for (int gy = 0; gy < 2; ++gy) {
+            for (int gx = 0; gx < 2; ++gx) {
+                const float r = unit * 0.28f;
+                D2D1_ROUNDED_RECT q = D2D1::RoundedRect(
+                    D2D1::RectF(ox + gx * (unit + gapR), oy + gy * (unit + gapR),
+                                ox + gx * (unit + gapR) + unit, oy + gy * (unit + gapR) + unit),
+                    r, r);
+                dc->FillRoundedRectangle(&q, brush.Get());
+            }
+        }
+        return it.surface.EndDraw();
+    }
 
     const float box = C * kIconFill;
     const float off = (C - box) * 0.5f;
@@ -537,9 +603,10 @@ void DockWindow::ApplyTransforms() {
         Item& it = items_[i];
         if (!it.surface.valid()) continue;
         const float C = static_cast<float>(it.surface.width());
-        const float D = tileW * it.scale;
+        // 显示桌面窄条不参与悬停放大（scale 恒为 1）
+        const float D = it.showDesktop ? (it.w * s) : (it.w * s * it.scale);
         const float k = D / C;
-        const float centerX = (it.x + kTile * 0.5f) * s;
+        const float centerX = (it.x + it.w * 0.5f) * s;
         const D2D1_MATRIX_3X2_F m = {k, 0.0f, 0.0f, k, centerX - D * 0.5f, anchorY - D};
         it.surface.visual()->SetTransform(m);
     }
@@ -553,11 +620,14 @@ int DockWindow::HitTest(int clientX, int clientY) const {
     const float lx = static_cast<float>(clientX) / s;
     const float ly = static_cast<float>(clientY) / s;
     if (ly >= kHeadroom - 8.0f && ly <= LogicalHeight() + 2.0f) {
-        const float reach = kTile * 0.5f + kGap;
-        float best = reach;
+        // 逐项矩形命中（含 kGap 的一半作为间隙容差）；「开始」与窄条也一并覆盖
+        float best = 1e9f;
         for (size_t i = 0; i < items_.size(); ++i) {
-            const float cx = items_[i].x + kTile * 0.5f;
-            const float d = std::fabs(lx - cx);
+            const Item& it = items_[i];
+            const float lo = it.x - kGap * 0.5f;
+            const float hi = it.x + it.w + kGap * 0.5f;
+            if (lx < lo || lx > hi) continue;
+            const float d = std::fabs(lx - (it.x + it.w * 0.5f));
             if (d < best) {
                 best = d;
                 idx = static_cast<int>(i);
@@ -570,6 +640,7 @@ int DockWindow::HitTest(int clientX, int clientY) const {
 void DockWindow::UpdateHover(int clientX, int clientY) { SetHover(HitTest(clientX, clientY)); }
 
 void DockWindow::SetHover(int index) {
+    const int oldHovered = hovered_;
     if (index == hovered_) return;
     hovered_ = index;
 
@@ -577,7 +648,7 @@ void DockWindow::SetHover(int index) {
         float t = 1.0f;
         if (hovered_ >= 0) {
             const int d = std::abs(i - hovered_);
-            if (d == 0) {
+            if (d == 0 && !items_[static_cast<size_t>(i)].showDesktop) {
                 t = kWaveCenter;
             } else if (d == 1) {
                 t = kWaveNeighbor;
@@ -586,6 +657,12 @@ void DockWindow::SetHover(int index) {
             }
         }
         items_[static_cast<size_t>(i)].target = t;
+    }
+    // 显示桌面窄条不放大，但悬停要加亮：状态变化时重绘这两块窄条表面（输入驱动，静止零重绘）
+    for (int i : {oldHovered, hovered_}) {
+        if (i >= 0 && i < static_cast<int>(items_.size()) && items_[static_cast<size_t>(i)].showDesktop) {
+            RenderItemTile(static_cast<size_t>(i));
+        }
     }
     StartAnimation();
 }
@@ -633,6 +710,16 @@ void DockWindow::StepAnimation() {
 void DockWindow::LaunchItem(size_t index) {
     if (index >= items_.size()) return;
     const Item& it = items_[index];
+    if (it.start) {
+        log::Line(L"Dock: start button");
+        if (startHandler_) startHandler_();
+        return;
+    }
+    if (it.showDesktop) {
+        log::Line(L"Dock: show desktop");
+        if (showDesktopHandler_) showDesktopHandler_();
+        return;
+    }
     if (it.tray) {
         log::Line(L"Dock: activate tray '%ls' (%ls)", it.name.c_str(), it.id.c_str());
         if (trayActivate_) trayActivate_(it.id);
@@ -851,6 +938,10 @@ void DockWindow::SetTrayActivateHandler(std::function<void(const std::wstring&)>
     trayActivate_ = std::move(handler);
 }
 
+void DockWindow::SetStartHandler(std::function<void()> handler) { startHandler_ = std::move(handler); }
+
+void DockWindow::SetShowDesktopHandler(std::function<void()> handler) { showDesktopHandler_ = std::move(handler); }
+
 void DockWindow::SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler) {
     trayContextMenu_ = std::move(handler);
 }
@@ -920,15 +1011,23 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             trackingMouse_ = false;
             UpdateHover(-1, -1);
             return 0;
-        case WM_LBUTTONUP:
-            if (hovered_ >= 0 && hovered_ < static_cast<int>(items_.size())) {
-                LaunchItem(static_cast<size_t>(hovered_));
+        case WM_LBUTTONUP: {
+            // 直接按坐标命中（不依赖此前的 WM_MOUSEMOVE）：真实鼠标点击前必然移动过指针，
+            // 但程序化注入/触控等路径可能直接落点，这里以命中为准。
+            const int idx = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (idx >= 0 && idx < static_cast<int>(items_.size())) {
+                LaunchItem(static_cast<size_t>(idx));
             }
             return 0;
+        }
         case WM_RBUTTONUP: {
             const int idx = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (idx >= 0 && idx < static_cast<int>(items_.size())) {
                 const Item& it = items_[static_cast<size_t>(idx)];
+                if (it.start || it.showDesktop) {
+                    // 开始/显示桌面没有右键菜单
+                    return 0;
+                }
                 if (it.tray) {
                     // 托盘项的右键：在真实托盘按钮位置弹系统菜单（等同右键任务栏托盘图标）
                     if (trayContextMenu_) trayContextMenu_(it.id);

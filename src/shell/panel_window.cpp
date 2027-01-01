@@ -402,6 +402,22 @@ void PanelWindow::RenderSettings(ID2D1DeviceContext* dc) {
 
     float y = 72.0f;
     Label(dc, L"DOCK", D2D1::RectF(28.0f, y, 300.0f, y + 18.0f), 12.0f, 600, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+
+    // 「隐藏系统任务栏」（Dock 代替任务栏）：开关放在 DOCK 分组标题行右侧，不占独立行
+    {
+        Label(dc, L"隐藏系统任务栏", D2D1::RectF(520.0f, y - 2.0f, 690.0f, y + 20.0f), 12.0f, 400, muted,
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const bool on = model_->dockHideTaskbar;
+        const D2D1_RECT_F track = D2D1::RectF(700.0f, y - 4.0f, 752.0f, y + 18.0f);
+        const D2D1_RECT_F hot = D2D1::RectF(510.0f, y - 6.0f, 756.0f, y + 22.0f);
+        const int h = AddHot(hot, ActToggleHideTaskbar, 0, true);
+        FillRound(dc, track, 11.0f, on ? accent : White(0.18f));
+        ComPtr<ID2D1SolidColorBrush> knob;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(White(on ? 1.0f : 0.85f), knob.Put()))) {
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(on ? 739.0f : 713.0f, y + 7.0f), 7.5f, 7.5f), knob.Get());
+        }
+        (void)h;
+    }
     y += 22.0f;
 
     // 显示 Dock
@@ -719,6 +735,9 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActToggleDock:
             if (actions_.setDockVisible) actions_.setDockVisible(!model_->dockVisible);
+            break;
+        case ActToggleHideTaskbar:
+            if (actions_.setHideTaskbar) actions_.setHideTaskbar(!model_->dockHideTaskbar);
             break;
         case ActRemoveItem: {
             std::vector<DockItem> items = ResolvedItems();

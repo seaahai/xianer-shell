@@ -102,6 +102,7 @@ std::string SettingsStore::ToJson(const Settings& s) {
     JsonValue dock = JsonValue::MakeObject();
     dock["visible"] = JsonValue(s.dockVisible);
     dock["tray"] = JsonValue(s.dockTray);
+    dock["hide_taskbar"] = JsonValue(s.dockHideTaskbar);
     dock["monitor"] = JsonValue(Utf8FromWide(s.dockMonitor));
     JsonValue items = JsonValue::MakeArray();
     for (const auto& it : s.dockItems) {
@@ -152,6 +153,9 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
         }
         if (const JsonValue* tray = dock->Find("tray"); tray && tray->is_bool()) {
             s.dockTray = tray->as_bool();
+        }
+        if (const JsonValue* hide = dock->Find("hide_taskbar"); hide && hide->is_bool()) {
+            s.dockHideTaskbar = hide->as_bool();
         }
         if (const JsonValue* mon = dock->Find("monitor"); mon && mon->is_string()) {
             std::wstring w = WideFromUtf8(mon->as_string());
