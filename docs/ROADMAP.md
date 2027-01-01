@@ -289,3 +289,9 @@
 - [x] 开始菜单 / 启动台 / 右侧上拉框互斥：Dock 开始菜单按钮先 `launchpad_->Hide()`、`trayPanel_->Hide()` 再 `mirror_->OpenStartMenu(bar)`；`ShowLaunchpad` 先 `trayPanel_->Hide()`、`mirror_->CloseStartMenu()`；`ToggleTrayPanel`（仅未打开时）先 `launchpad_->Hide()`、`mirror_->CloseStartMenu()`；`TaskbarMirror::CloseStartMenu()` 投递 `kMsgStartMenuClose`，镜像线程 `CloseStartMenuIfOpen()` 用 UIA StartButton Toggle 关掉开始菜单并日志 `Start: close requested by overlay switch -> closed|not open`
 - [x] 互斥实测（三个方向六个组合）：启动台 ↔ 上拉框（`Launchpad: hidden` / `TrayPanel: show`，反向 `TrayPanel: hidden` / `Launchpad: open`）；启动台 → 开始菜单（`Launchpad: hidden` + `Start: toggle via Win key`）；开始菜单 → 启动台（`Start: close requested by overlay switch -> closed`）；开始菜单 → 上拉框（`Start: close requested by overlay switch -> closed` + `TrayPanel: show`）；上拉框 → 开始菜单（`TrayPanel: hidden` + `Start: toggle via Win key`）
 - [x] 打包：`Xianer.exe` 1,265,152 B，`dist/Xianer-0.1.0-win64.zip` 618,173 B
+
+## M37 — 桌面图标换成白色四叶风扇黑色圆角方块
+
+- [x] `res/app.png`（1024² RGBA）与 `res/app.ico`（256/128/64/48/32/24/16）由用户提供的 `icon_1024.png`（白风扇黑底）生成：内容缩到 912×912 居中贴 (56,56)，4× 超采样圆角矩形蒙版（圆角半径 190，与旧图标同几何），圆角外完全透明；资源 id `101` 随之重建进 `Xianer.exe`（提取 exe 图标截图 `m37_exe_icon.png` 确认为新图标）
+- [x] 说明：桌面快捷方式沿用 exe 内嵌图标，Windows 图标缓存刷新/重新固定快捷方式后更新
+- [x] 打包：`Xianer.exe` 1,247,744 B，`dist/Xianer-0.1.0-win64.zip` 600,607 B
