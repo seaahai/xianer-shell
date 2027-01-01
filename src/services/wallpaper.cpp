@@ -80,6 +80,16 @@ std::wstring WallpaperCacheDir() {
     return dir;
 }
 
+std::wstring LocalWallpaperDir() {
+    const std::wstring base = paths::AppDataDir();
+    if (base.empty()) return {};
+    const std::wstring root = base + L"\\wallpapers";
+    const std::wstring dir = root + L"\\local";
+    CreateDirectoryW(root.c_str(), nullptr);
+    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return {};
+    return dir;
+}
+
 WallpaperWorker::~WallpaperWorker() { Stop(); }
 
 void WallpaperWorker::Start(HWND notify, UINT notifyMsg) {

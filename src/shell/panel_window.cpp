@@ -44,8 +44,8 @@ constexpr size_t kMaxThumbEntries = 18;
 constexpr int kThumbEdge = 512;           // 缩略图长边上限（卡片显示宽度约 176 逻辑 px，足够锐利）
 constexpr int kCarouselPer = 12;          // 首页轮播请求的 per（服务端 featured=1 会按后台配置返回全部，不限 12 张；未配置时默认 12 张）
 constexpr int kHeroEdge = 1600;           // 轮播大图长边上限
-constexpr int kPreviewEdge = 2048;        // 本地壁纸预览长边上限
-constexpr int kMaxBigEntries = 4;         // 轮播/预览大图图集 LRU 上限
+constexpr int kMaxBigEntries = 4;         // 轮播/详情大图图集 LRU 上限
+constexpr size_t kMaxLocalThumbs = 96;    // 本地壁纸库缩略图图集 LRU 上限
 constexpr int kOffsetStep = 8;            // 桌面美化：每次点击位置调整的逻辑像素步长
 constexpr int kOffsetLimit = 800;         // 位置偏移上限（逻辑像素，窗口自己再 clamp 到显示器内）
 constexpr int kSurfaceItemDock = 0;
@@ -283,8 +283,8 @@ void PanelWindow::ReleaseRenderer() {
     thumbPending_.clear();
     bigs_.clear();
     heroPending_.clear();
-    previewPending_.clear();
-    previewKey_.clear();
+    localThumbs_.clear();
+    localPending_.clear();
     heroIndex_ = 0;
     atlas_.Release();
     bigAtlas_.Release();
@@ -452,7 +452,8 @@ void PanelWindow::ShowView(View view) {
         const int cap = DesiredPageCapacity();
         if (page_.items.empty() || pageLoading_ || cap != pageCapacity_ || dataMode_ != wantMode) LoadPage(1);
     } else if (view_ == View::Local) {
-        LoadLocalPreview();
+        statusText_.clear();
+        statusError_ = false;
     }
     UpdateHeroTimer();
     Render();
@@ -1114,94 +1115,253 @@ void PanelWindow::RenderHero(ID2D1DeviceContext* dc) {
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderLocal(ID2D1DeviceContext* dc) {
-    // 大预览
-    const D2D1_RECT_F prev = D2D1::RectF(24.0f, 92.0f, uiW_ - 24.0f, uiH_ - 244.0f);
-    FillRound(dc, prev, kRadius, ColSoft());
-    const std::wstring& wpPath = model_->wallpaper.path;
-    if (previewLoadedPath_ != wpPath) {
-        LoadLocalPreview();
-        previewLoadedPath_ = wpPath;
-    }
-    bool drew = false;
-    if (!previewKey_.empty()) {
-        const auto it = bigs_.find(previewKey_);
-        if (it != bigs_.end() && bigAtlas_.Alive(it->second.sprite)) {
-            it->second.lastUse = ++useClock_;
-            bigAtlas_.Touch(previewKey_);
-            if (!heroClip_ || heroClipW_ != prev.right - prev.left || heroClipH_ != prev.bottom - prev.top) {
-                heroClip_.Reset();
-                if (ID2D1Factory1* factory = renderer_->d2dFactory()) {
-                    factory->CreateRoundedRectangleGeometry(
-                        D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, prev.right - prev.left, prev.bottom - prev.top),
-                                          kRadius, kRadius),
-                        heroClip_.Put());
-                    heroClipW_ = prev.right - prev.left;
-                    heroClipH_ = prev.bottom - prev.top;
-                }
-            }
-            if (heroClip_) {
-                const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
-                    D2D1::InfiniteRect(), heroClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    D2D1::Matrix3x2F::Translation(prev.left, prev.top));
-                dc->PushLayer(layer, nullptr);
-                DrawSpriteCover(dc, it->second.sprite, prev);
-                dc->PopLayer();
-            } else {
-                DrawSpriteCover(dc, it->second.sprite, prev);
-            }
-            drew = true;
-        }
-    }
-    if (!drew) {
-        Label(dc, wpPath.empty() ? L"尚未设置壁纸 · 点击下方「选择本地图片」或去在线壁纸挑一张"
-                                 : L"正在加载预览…",
-              prev, 14.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
-    }
-
-    // 当前壁纸信息
+    // 本地壁纸 = 导入制：图片复制进壁纸库后在下面的网格里列出，点卡片设为壁纸、右上角 × 移除；
+    // 顶部两行分别是「导入壁纸 / 填充方式」与「壁纸轮播开关 + 间隔」。
     const WallpaperSettings& wp = model_->wallpaper;
-    std::wstring cur = L"未设置";
-    if (wp.source == L"local" && !wp.path.empty()) {
-        cur = L"本地 · " + FileNameOf(wp.path);
-    } else if (wp.source == L"online" && !wp.path.empty()) {
-        cur = L"在线 · " + FileNameOf(wp.path);
-    }
-    if (cur != L"未设置") cur += std::wstring(L" · ") + WallpaperFitLabel(WallpaperFitFromString(wp.fit));
-    Label(dc, L"当前壁纸", D2D1::RectF(28.0f, uiH_ - 232.0f, 128.0f, uiH_ - 200.0f), 14.0f, 500, ColInk(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
-    Label(dc, cur, D2D1::RectF(140.0f, uiH_ - 230.0f, uiW_ - 28.0f, uiH_ - 202.0f), 12.0f, 400, ColMuted(),
-          DWRITE_TEXT_ALIGNMENT_LEADING);
+    const std::vector<std::wstring>& list = wp.localList;
+    const float gx = 24.0f;
 
-    // 选择本地图片 + 填充方式
+    // ---- 第 1 行（y 84..118）：导入壁纸 / 浏览在线壁纸 / 填充方式（右对齐） ----
     {
-        const D2D1_RECT_F b1 = D2D1::RectF(24.0f, uiH_ - 192.0f, 232.0f, uiH_ - 152.0f);
-        const int h1 = AddHot(b1, ActPickLocal, 0, true);
-        FillRound(dc, b1, 18.0f, h1 == hovered_ ? ColGoldBright() : ColGold());
-        Label(dc, L"选择本地图片…", b1, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        const float y = 84.0f;
+        const float h = 34.0f;
+        const D2D1_RECT_F imp = D2D1::RectF(gx, y, gx + 116.0f, y + h);
+        const int hImp = AddHot(imp, ActPickLocal, 0, true);
+        FillRound(dc, imp, 17.0f, hImp == hovered_ ? ColGoldBright() : ColGold());
+        Label(dc, L"导入壁纸", imp, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        const D2D1_RECT_F b2 = D2D1::RectF(248.0f, uiH_ - 192.0f, 428.0f, uiH_ - 152.0f);
-        const int h2 = AddHot(b2, ActOpenOnline, 0, true);
-        FillRound(dc, b2, 18.0f, h2 == hovered_ ? White(0.13f) : White(0.07f));
-        Label(dc, L"浏览在线壁纸 →", b2, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        const D2D1_RECT_F online = D2D1::RectF(gx + 128.0f, y, gx + 266.0f, y + h);
+        const int hOnline = AddHot(online, ActOpenOnline, 0, true);
+        FillRound(dc, online, 17.0f, hOnline == hovered_ ? White(0.13f) : White(0.07f));
+        Label(dc, L"浏览在线壁纸 →", online, 12.5f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        Label(dc, L"填充方式", D2D1::RectF(456.0f, uiH_ - 192.0f, 548.0f, uiH_ - 152.0f), 13.0f, 500, ColInk(),
+        const float chipW = 62.0f;
+        const float chipGap = 6.0f;
+        const int fitCount = WallpaperFitCount();
+        const float chipsW = fitCount * chipW + (fitCount - 1) * chipGap;
+        const float chipsX = uiW_ - gx - chipsW;
+        Label(dc, L"填充方式", D2D1::RectF(chipsX - 72.0f, y, chipsX - 10.0f, y + h), 12.5f, 500, ColMuted(),
               DWRITE_TEXT_ALIGNMENT_LEADING);
-        const WallpaperFit current = WallpaperFitFromString(wp.fit);
-        float x = 560.0f;
-        for (int i = 0; i < WallpaperFitCount(); ++i) {
-            const D2D1_RECT_F seg = D2D1::RectF(x, uiH_ - 192.0f, x + 84.0f, uiH_ - 152.0f);
-            const int h = AddHot(seg, ActSetFit, i, true);
+        const WallpaperFit currentFit = WallpaperFitFromString(wp.fit);
+        for (int i = 0; i < fitCount; ++i) {
+            const float bx = chipsX + static_cast<float>(i) * (chipW + chipGap);
+            const D2D1_RECT_F seg = D2D1::RectF(bx, y, bx + chipW, y + h);
+            const int hFit = AddHot(seg, ActSetFit, i, true);
             const WallpaperFit fit = WallpaperFitAt(i);
-            const bool sel = fit == current;
-            FillRound(dc, seg, 18.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
+            const bool sel = fit == currentFit;
+            FillRound(dc, seg, 17.0f, sel ? White(0.14f) : (hFit == hovered_ ? White(0.10f) : White(0.06f)));
             Label(dc, WallpaperFitLabel(fit), seg, 12.0f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
                   DWRITE_TEXT_ALIGNMENT_CENTER);
-            x += 92.0f;
         }
     }
 
-    Label(dc, L"壁纸文件不会被修改，设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json",
-          D2D1::RectF(28.0f, uiH_ - 40.0f, uiW_ - 28.0f, uiH_ - 16.0f), 11.0f, 400, White(0.35f),
+    // ---- 第 2 行（y 128..158）：壁纸轮播开关 + 间隔 + 说明 ----
+    {
+        const float y = 128.0f;
+        const float h = 30.0f;
+        const D2D1_RECT_F toggle = D2D1::RectF(gx, y, gx + 152.0f, y + h);
+        const int hTog = AddHot(toggle, ActToggleRotate, 0, true);
+        Label(dc, L"壁纸轮播", D2D1::RectF(gx, y, gx + 68.0f, y + h), 13.0f, 600, ColInk(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const float cy = y + h * 0.5f;
+        const D2D1_RECT_F track = D2D1::RectF(gx + 78.0f, cy - 11.0f, gx + 116.0f, cy + 11.0f);
+        FillRound(dc, track, 11.0f,
+                  wp.rotate ? (hTog == hovered_ ? ColGoldBright() : ColGold())
+                            : (hTog == hovered_ ? White(0.26f) : White(0.18f)));
+        ComPtr<ID2D1SolidColorBrush> knob;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(White(wp.rotate ? 1.0f : 0.88f), knob.Put()))) {
+            const float kx = wp.rotate ? track.right - 11.0f : track.left + 11.0f;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cy), 8.0f, 8.0f), knob.Get());
+        }
+
+        static const int kPresets[] = {5, 15, 30, 60};
+        static const wchar_t* const kPresetLabels[] = {L"5 分钟", L"15 分钟", L"30 分钟", L"1 小时"};
+        const float chipW = 66.0f;
+        const float chipGap = 6.0f;
+        float cx = gx + 190.0f;
+        Label(dc, L"间隔", D2D1::RectF(cx - 46.0f, y, cx - 8.0f, y + h), 12.0f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        for (int i = 0; i < 4; ++i) {
+            const D2D1_RECT_F seg = D2D1::RectF(cx, y + 1.0f, cx + chipW, y + h - 1.0f);
+            const int hChip = AddHot(seg, ActSetRotateMinutes, kPresets[i], true);
+            const bool sel = wp.rotate && wp.rotateMinutes == kPresets[i];
+            FillRound(dc, seg, 14.0f, sel ? White(0.14f) : (hChip == hovered_ ? White(0.10f) : White(0.05f)));
+            Label(dc, kPresetLabels[i], seg, 12.0f, sel ? 600 : 400,
+                  sel ? White(0.95f) : (wp.rotate ? ColInk() : White(0.55f)), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += chipW + chipGap;
+        }
+
+        std::wstring hint;
+        bool hintErr = false;
+        if (wp.rotate && list.size() < 2) {
+            hint = L"至少导入 2 张壁纸后才会自动切换";
+            hintErr = true;
+        } else if (wp.rotate) {
+            wchar_t buf[96]{};
+            _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"每 %d 分钟自动切换到下一张（共 %zu 张）", wp.rotateMinutes,
+                         list.size());
+            hint = buf;
+        } else {
+            hint = L"开启后按间隔自动切换本地壁纸";
+        }
+        const float hintLeft = cx + 8.0f;
+        if (uiW_ - gx - hintLeft > 120.0f) {
+            Label(dc, hint, D2D1::RectF(hintLeft, y, uiW_ - gx, y + h), 12.0f, 400,
+                  hintErr ? ColErr() : ColMuted(), DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+
+    // ---- 壁纸库网格（4 列 16:10 封面，分页） ----
+    const float gridTop = 172.0f;
+    const float gridBottom = uiH_ - 64.0f;
+    const int cols = 4;
+    const float gapX = 24.0f;
+    const float gapY = 20.0f;
+    const float cw = (uiW_ - gx * 2.0f - gapX * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+    const float ch = cw * 10.0f / 16.0f;
+    const int rows = std::clamp(static_cast<int>((gridBottom - gridTop + gapY) / (ch + gapY)), 1, 6);
+    const int perPage = cols * rows;
+    const int total = static_cast<int>(list.size());
+    const int pageCount = std::max(1, (total + perPage - 1) / perPage);
+    localPage_ = std::clamp(localPage_, 0, pageCount - 1);
+    const int startIdx = localPage_ * perPage;
+    const int count = std::min(perPage, total - startIdx);
+
+    if (total == 0) {
+        Label(dc, L"还没有导入壁纸", D2D1::RectF(gx, gridTop + 56.0f, uiW_ - gx, gridTop + 92.0f), 16.0f, 600,
+              ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        Label(dc, L"点击左上角「导入壁纸」选择图片（可多选），导入后会出现在这里，点一下即可设为壁纸",
+              D2D1::RectF(gx, gridTop + 100.0f, uiW_ - gx, gridTop + 132.0f), 12.5f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_CENTER);
+    } else {
+        if (!cardClip_ || cardClipW_ != cw || cardClipH_ != ch) {
+            cardClip_.Reset();
+            if (ID2D1Factory1* factory = renderer_->d2dFactory()) {
+                factory->CreateRoundedRectangleGeometry(
+                    D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, cw, ch), kRadius, kRadius), cardClip_.Put());
+                cardClipW_ = cw;
+                cardClipH_ = ch;
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            const int idx = startIdx + i;
+            const std::wstring& path = list[static_cast<size_t>(idx)];
+            const int col = i % cols;
+            const int row = i / cols;
+            const float x = gx + static_cast<float>(col) * (cw + gapX);
+            const float y = gridTop + static_cast<float>(row) * (ch + gapY);
+            const D2D1_RECT_F card = D2D1::RectF(x, y, x + cw, y + ch);
+            const bool current = wp.source == L"local" && _wcsicmp(wp.path.c_str(), path.c_str()) == 0;
+
+            // × 移除先入命中表：它在卡片右上角，命中优先于「设为壁纸」
+            const D2D1_RECT_F del =
+                D2D1::RectF(card.right - 36.0f, card.top + 8.0f, card.right - 8.0f, card.top + 36.0f);
+            const int hDel = AddHot(del, ActRemoveLocal, idx, true);
+            const int hCard = AddHot(card, ActApplyLocal, idx, true);
+
+            FillRound(dc, card, kRadius, ColCard());
+            if (EnsureLocalSprite(path)) {
+                const auto it = localThumbs_.find(L"localthumb:" + LowerAscii(path));
+                if (it != localThumbs_.end() && atlas_.Alive(it->second.sprite)) {
+                    const AtlasSprite& sp = it->second.sprite;
+                    const float bw = static_cast<float>(sp.w);
+                    const float bh = static_cast<float>(sp.h);
+                    float srcW = bw;
+                    float srcH = bw * ch / cw;
+                    if (srcH > bh) {
+                        srcH = bh;
+                        srcW = bh * cw / ch;
+                    }
+                    const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
+                                                        (bh + srcH) * 0.5f);
+                    if (cardClip_) {
+                        const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
+                            D2D1::InfiniteRect(), cardClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            D2D1::Matrix3x2F::Translation(x, y));
+                        dc->PushLayer(layer, nullptr);
+                        atlas_.Draw(dc, sp, card, 1.0f, &src);
+                        dc->PopLayer();
+                    } else {
+                        atlas_.Draw(dc, sp, card, 1.0f, &src);
+                    }
+                }
+            } else {
+                Label(dc, localFailed_.count(LowerAscii(path)) ? L"无法预览" : L"加载中…", card, 11.0f, 400, ColMuted(),
+                      DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+
+            if (current) {
+                StrokeRound(dc, card, kRadius, ColGoldBright(), 2.0f);
+                const D2D1_RECT_F badge =
+                    D2D1::RectF(card.left + 8.0f, card.top + 8.0f, card.left + 52.0f, card.top + 30.0f);
+                FillRound(dc, badge, 11.0f, Rgba(0.0f, 0.0f, 0.0f, 0.55f));
+                Label(dc, L"当前", badge, 11.0f, 600, White(0.95f), DWRITE_TEXT_ALIGNMENT_CENTER);
+            } else if (hCard == hovered_) {
+                StrokeRound(dc, card, kRadius, ColGoldBright(), 1.5f);
+            }
+
+            // 悬停在卡片上时露出右上角移除按钮（悬停在按钮上变红）
+            if (hCard == hovered_ || hDel == hovered_) {
+                const float dcx = (del.left + del.right) * 0.5f;
+                const float dcy = (del.top + del.bottom) * 0.5f;
+                ComPtr<ID2D1SolidColorBrush> circle;
+                if (SUCCEEDED(dc->CreateSolidColorBrush(
+                        hDel == hovered_ ? Rgba(0.86f, 0.30f, 0.30f, 0.95f) : Rgba(0.0f, 0.0f, 0.0f, 0.62f),
+                        circle.Put()))) {
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dcx, dcy), 11.0f, 11.0f), circle.Get());
+                }
+                ComPtr<ID2D1SolidColorBrush> xb;
+                if (SUCCEEDED(dc->CreateSolidColorBrush(White(0.96f), xb.Put()))) {
+                    dc->DrawLine(D2D1::Point2F(dcx - 4.0f, dcy - 4.0f), D2D1::Point2F(dcx + 4.0f, dcy + 4.0f),
+                                 xb.Get(), 1.6f);
+                    dc->DrawLine(D2D1::Point2F(dcx + 4.0f, dcy - 4.0f), D2D1::Point2F(dcx - 4.0f, dcy + 4.0f),
+                                 xb.Get(), 1.6f);
+                }
+            }
+        }
+    }
+
+    // ---- 底部：状态行（左）+ 分页（右） ----
+    float rightLimit = uiW_ - gx;
+    if (pageCount > 1) {
+        const float y = uiH_ - 46.0f;
+        const float btnW = 76.0f;
+        const D2D1_RECT_F next = D2D1::RectF(rightLimit - btnW, y, rightLimit, y + 28.0f);
+        const bool canNext = localPage_ + 1 < pageCount;
+        const int hNext = AddHot(next, ActLocalPageNext, 0, canNext);
+        FillRound(dc, next, 14.0f, (hNext == hovered_ && canNext) ? White(0.13f) : White(0.06f));
+        Label(dc, L"下一页", next, 12.0f, 400, canNext ? ColInk() : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        wchar_t pbuf[48]{};
+        _snwprintf_s(pbuf, _countof(pbuf), _TRUNCATE, L"第 %d / %d 页", localPage_ + 1, pageCount);
+        const D2D1_RECT_F pageText =
+            D2D1::RectF(next.left - 8.0f - 96.0f, y, next.left - 8.0f, y + 28.0f);
+        Label(dc, pbuf, pageText, 12.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const D2D1_RECT_F prev =
+            D2D1::RectF(pageText.left - 8.0f - btnW, y, pageText.left - 8.0f, y + 28.0f);
+        const bool canPrev = localPage_ > 0;
+        const int hPrev = AddHot(prev, ActLocalPagePrev, 0, canPrev);
+        FillRound(dc, prev, 14.0f, (hPrev == hovered_ && canPrev) ? White(0.13f) : White(0.06f));
+        Label(dc, L"上一页", prev, 12.0f, 400, canPrev ? ColInk() : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        rightLimit = prev.left - 16.0f;
+    }
+
+    std::wstring st = statusText_;
+    bool err = statusError_;
+    if (st.empty()) {
+        if (total == 0) {
+            st = L"导入的图片副本保存在 %LOCALAPPDATA%\\XianerShell\\wallpapers\\local";
+        } else {
+            wchar_t buf[128]{};
+            _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"已导入 %d 张 · 点击卡片设为壁纸，右上角 × 移除", total);
+            st = buf;
+        }
+        err = false;
+    }
+    const D2D1_COLOR_F color =
+        statusText_.empty() ? ColMuted() : (err ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f));
+    Label(dc, st, D2D1::RectF(gx, uiH_ - 46.0f, rightLimit, uiH_ - 18.0f), 12.0f, 400, color,
           DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
@@ -1378,7 +1538,7 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
         const D2D1_RECT_F b1 = D2D1::RectF(L2 + 14.0f, ry, L2 + 214.0f, ry + 38.0f);
         const int h1 = AddHot(b1, ActPickLocal, 0, true);
         FillRound(dc, b1, 18.0f, h1 == hovered_ ? ColGoldBright() : ColGold());
-        Label(dc, L"选择本地图片…", b1, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
+        Label(dc, L"导入本地壁纸…", b1, 13.0f, 600, White(0.98f), DWRITE_TEXT_ALIGNMENT_CENTER);
         const D2D1_RECT_F b2 = D2D1::RectF(L2 + 230.0f, ry, L2 + 410.0f, ry + 38.0f);
         const int h2 = AddHot(b2, ActOpenOnline, 0, true);
         FillRound(dc, b2, 18.0f, h2 == hovered_ ? White(0.13f) : White(0.07f));
@@ -1564,6 +1724,48 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActPickLocal:
             if (actions_.pickLocalWallpaper) actions_.pickLocalWallpaper();
+            break;
+        case ActApplyLocal: {
+            const auto& list = model_->wallpaper.localList;
+            if (param >= 0 && param < static_cast<int>(list.size()) && actions_.applyLocalWallpaper) {
+                statusText_.clear();  // 反馈由「当前」角标与托盘通知给出
+                statusError_ = false;
+                actions_.applyLocalWallpaper(list[static_cast<size_t>(param)]);
+            }
+            break;
+        }
+        case ActRemoveLocal: {
+            const auto& list = model_->wallpaper.localList;
+            if (param >= 0 && param < static_cast<int>(list.size()) && actions_.removeLocalWallpaper) {
+                statusText_.clear();
+                statusError_ = false;
+                actions_.removeLocalWallpaper(list[static_cast<size_t>(param)]);
+            }
+            break;
+        }
+        case ActToggleRotate:
+            if (actions_.setLocalRotate) {
+                statusText_.clear();
+                statusError_ = false;
+                actions_.setLocalRotate(!model_->wallpaper.rotate, model_->wallpaper.rotateMinutes);
+            }
+            break;
+        case ActSetRotateMinutes:
+            if (actions_.setLocalRotate) {
+                statusText_.clear();
+                statusError_ = false;
+                actions_.setLocalRotate(true, param);
+            }
+            break;
+        case ActLocalPagePrev:
+            if (localPage_ > 0) {
+                --localPage_;
+                Render();
+            }
+            break;
+        case ActLocalPageNext:
+            ++localPage_;
+            Render();
             break;
         case ActSetFit:
             if (param >= 0 && param < WallpaperFitCount() && actions_.setWallpaperFit) {
@@ -2133,8 +2335,8 @@ void PanelWindow::WorkerMain() {
             case JobKind::FetchHero:
                 r = FetchHeroJob(job);
                 break;
-            case JobKind::FetchFile:
-                r = FetchFileJob(job);
+            case JobKind::FetchLocalThumb:
+                r = FetchLocalThumbJob(job);
                 break;
             case JobKind::StartLogin: {
                 r.kind = job.kind;
@@ -2332,7 +2534,7 @@ PanelWindow::WorkerResult PanelWindow::FetchHeroJob(const WorkerJob& job) const 
     return r;
 }
 
-PanelWindow::WorkerResult PanelWindow::FetchFileJob(const WorkerJob& job) const {
+PanelWindow::WorkerResult PanelWindow::FetchLocalThumbJob(const WorkerJob& job) const {
     WorkerResult r;
     r.kind = job.kind;
     r.gen = job.gen;
@@ -2351,7 +2553,7 @@ PanelWindow::WorkerResult PanelWindow::FetchFileJob(const WorkerJob& job) const 
     raw.width = static_cast<int>(decoded.width);
     raw.height = static_cast<int>(decoded.height);
     raw.bgra = std::move(decoded.bgra);
-    IconPixels px = DownscalePixels(raw, kPreviewEdge);
+    IconPixels px = DownscalePixels(raw, kThumbEdge);
     if (px.empty()) {
         r.error = L"图片解码失败";
         return r;
@@ -2438,28 +2640,46 @@ bool PanelWindow::EnsureCardSprite(size_t index) {
     return false;
 }
 
-void PanelWindow::LoadLocalPreview() {
-    if (!model_ || !renderer_) return;
-    const std::wstring& p = model_->wallpaper.path;
-    if (p.empty() || !FileNonEmpty(p)) {
-        previewKey_.clear();
-        return;
+bool PanelWindow::InsertLocalThumb(const std::wstring& key, const IconPixels& px) {
+    if (!renderer_ || px.empty()) return false;
+    AtlasSprite sprite;
+    std::vector<std::wstring> evicted;
+    if (!atlas_.Insert(*renderer_, key, px, &sprite, &evicted)) return false;
+    for (const std::wstring& k : evicted) {
+        if (k.rfind(L"localthumb:", 0) == 0) localThumbs_.erase(k);
     }
-    const std::wstring key = L"preview:" + LowerAscii(p);
-    previewKey_ = key;
-    const auto it = bigs_.find(key);
-    if (it != bigs_.end() && bigAtlas_.Alive(it->second.sprite)) {
+    localThumbs_[key] = ThumbEntry{sprite, ++useClock_};
+    while (localThumbs_.size() > kMaxLocalThumbs) {
+        auto oldest = localThumbs_.begin();
+        for (auto it = localThumbs_.begin(); it != localThumbs_.end(); ++it) {
+            if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        }
+        atlas_.Remove(oldest->first);
+        localThumbs_.erase(oldest);
+    }
+    return true;
+}
+
+bool PanelWindow::EnsureLocalSprite(const std::wstring& path) {
+    if (!renderer_ || path.empty()) return false;
+    const std::wstring lower = LowerAscii(path);
+    const std::wstring key = L"localthumb:" + lower;
+    const auto it = localThumbs_.find(key);
+    if (it != localThumbs_.end() && atlas_.Alive(it->second.sprite)) {
         it->second.lastUse = ++useClock_;
-        bigAtlas_.Touch(key);
-        return;
+        atlas_.Touch(key);
+        return true;
     }
-    if (previewPending_.insert(LowerAscii(p)).second) {
+    if (it != localThumbs_.end()) localThumbs_.erase(it);
+    if (localFailed_.count(lower)) return false;
+    if (localPending_.insert(lower).second) {
         WorkerJob job;
-        job.kind = JobKind::FetchFile;
+        job.kind = JobKind::FetchLocalThumb;
         job.gen = pageGen_;
-        job.path = p;
+        job.path = path;
         PushJob(std::move(job));
     }
+    return false;
 }
 
 void PanelWindow::OnWorkerResults() {
@@ -2573,11 +2793,14 @@ void PanelWindow::OnWorkerResults() {
                 if (detailOpen_ && r.id == detailId_) needRender = true;
                 break;
             }
-            case JobKind::FetchFile: {
-                previewPending_.erase(LowerAscii(r.path));
-                if (!r.image.empty() && !r.path.empty()) {
-                    const std::wstring key = L"preview:" + LowerAscii(r.path);
-                    if (InsertBig(key, r.image) && key == previewKey_) needRender = true;
+            case JobKind::FetchLocalThumb: {
+                const std::wstring lower = LowerAscii(r.path);
+                localPending_.erase(lower);
+                if (!r.image.empty() && InsertLocalThumb(L"localthumb:" + lower, r.image)) {
+                    needRender = true;
+                } else {
+                    if (!r.error.empty()) localFailed_.insert(lower);
+                    needRender = true;  // 失败也重绘一次，占位从「加载中」换成「无法预览」
                 }
                 break;
             }

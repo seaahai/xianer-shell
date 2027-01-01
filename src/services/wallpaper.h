@@ -23,6 +23,8 @@ WallpaperFit WallpaperFitAt(int index);
 bool IsSupportedWallpaperFile(const std::wstring& path);
 // 在线壁纸缓存目录：%LOCALAPPDATA%\XianerShell\cache\wallpapers（确保存在，失败返回空串）
 std::wstring WallpaperCacheDir();
+// 本地壁纸库目录：%LOCALAPPDATA%\XianerShell\wallpapers\local（导入的图片副本，确保存在，失败返回空串）
+std::wstring LocalWallpaperDir();
 
 struct WallpaperApplyResult {
     bool ok = false;

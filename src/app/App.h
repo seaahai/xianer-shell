@@ -43,11 +43,18 @@ private:
     void MarkSettingsDirty();
     void FlushSettings();
     void ApplyStartupWallpaper();
-    void PickLocalWallpaper();
     void SetWallpaperFit(WallpaperFit fit);
     void ApplyWallpaperRequest(const std::wstring& path, const std::wstring& source, WallpaperFit fit);
     void OnWallpaperDone();
     void ApplyOnlineWallpaper(const std::wstring& cachePath, const std::wstring& title);
+
+    // 本地壁纸库：导入（复制到 AppData\wallpapers\local；托盘菜单与面板「导入壁纸」共用）、列表内设置 / 移除、定时轮播
+    void ImportLocalWallpapers();
+    void ApplyLocalWallpaper(const std::wstring& path);
+    void RemoveLocalWallpaper(const std::wstring& path);
+    void SetLocalRotate(bool enabled, int minutes);
+    void UpdateRotateTimer();
+    void RotateLocalWallpaper();
 
     // 面板动作（面板只读模型，所有修改回到这里）
     void ShowSettings();
@@ -77,6 +84,7 @@ private:
     std::unique_ptr<SettingsStore> settings_;
     Settings settingsData_;
     UINT_PTR saveTimer_ = 0;
+    UINT_PTR rotateTimer_ = 0;  // 本地壁纸轮播定时器
     std::unique_ptr<DockWindow> dock_;
     std::unique_ptr<PanelWindow> panel_;
     std::unique_ptr<LaunchpadWindow> launchpad_;
@@ -89,6 +97,7 @@ private:
     WallpaperWorker wallpaperWorker_;
     std::wstring applyingSource_;
     WallpaperFit applyingFit_ = WallpaperFit::Fill;
+    std::wstring pendingRemoveFile_;  // 移除「当前壁纸」时等切换成功后要删掉的旧副本
     TaskbarHide taskbarHide_;  // “Dock 代替任务栏”：自动隐藏并把系统任务栏移出屏幕
 };
 

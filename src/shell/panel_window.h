@@ -38,7 +38,10 @@ struct PanelActions {
     std::function<void(std::vector<DockItem> items)> setDockItems;
     std::function<void()> addDockApp;
     std::function<void(WallpaperFit fit)> setWallpaperFit;
-    std::function<void()> pickLocalWallpaper;
+    std::function<void()> pickLocalWallpaper;  // 导入图片到本地壁纸库（可多选）
+    std::function<void(const std::wstring& path)> applyLocalWallpaper;
+    std::function<void(const std::wstring& path)> removeLocalWallpaper;
+    std::function<void(bool enabled, int minutes)> setLocalRotate;
     std::function<void(const std::wstring& cachePath, const std::wstring& title)> applyOnlineWallpaper;
     std::function<void()> accountChanged;  // 账号信息（settings.account）变化后由 App 落盘
 };
@@ -88,7 +91,13 @@ private:
         ActHeroPrev,
         ActHeroNext,
         ActHeroDot,
-        ActPickLocal,
+        ActPickLocal,       // 本地壁纸：导入图片
+        ActApplyLocal,      // 本地壁纸卡片：设为壁纸（param = localList 下标）
+        ActRemoveLocal,     // 本地壁纸卡片右上角 ×：从壁纸库移除（param = localList 下标）
+        ActToggleRotate,    // 本地壁纸轮播开关
+        ActSetRotateMinutes,// 本地壁纸轮播间隔（param = 分钟）
+        ActLocalPagePrev,   // 本地壁纸列表上一页
+        ActLocalPageNext,   // 本地壁纸列表下一页
         ActSetFit,
         ActOpenOnline,    // 桌面美化里的「浏览在线壁纸」
         ActToggleDock,
@@ -104,7 +113,7 @@ private:
         ActLogout,
     };
 
-    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchFile, StartLogin, PollLogin, FetchMe, RevokeLogin };
+    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchLocalThumb, StartLogin, PollLogin, FetchMe, RevokeLogin };
 
     struct Hot {
         D2D1_RECT_F rect{};
@@ -119,7 +128,7 @@ private:
         int index = 0;
         long long id = 0;
         std::wstring url;
-        std::wstring path;  // FetchFile：本地图片路径
+        std::wstring path;  // FetchLocalThumb：本地壁纸文件路径
         std::wstring title;
         std::wstring deviceCode;
         std::wstring token;
@@ -132,7 +141,7 @@ private:
         long long id = 0;
         std::wstring title;
         std::wstring error;
-        std::wstring path;  // DownloadFull/FetchHero：缓存文件；FetchFile：来源路径
+        std::wstring path;  // DownloadFull/FetchHero：缓存文件；FetchLocalThumb：本地壁纸文件路径
         LibraryPage page;
         IconPixels image;
         int loginGen = 0;
@@ -239,16 +248,17 @@ private:
     WorkerResult DownloadJob(const WorkerJob& job) const;
     // 轮播大图：下载原图（与 DownloadJob 同一缓存文件）并解码为 ≤1600 边的像素
     WorkerResult FetchHeroJob(const WorkerJob& job) const;
-    // 本地文件解码为预览像素（≤2048 边）
-    WorkerResult FetchFileJob(const WorkerJob& job) const;
+    // 本地壁纸库卡片缩略图：读文件解码为 ≤kThumbEdge 像素（工作线程执行）
+    WorkerResult FetchLocalThumbJob(const WorkerJob& job) const;
     // 把缩略图像素插入图集并记入缩略图 LRU（超出条数时移除最久未用的一项）
     bool InsertThumb(long long id, const IconPixels& px);
     // 确保第 index 张卡片的缩略图精灵可绘制：失效时先试内存缓存，未命中则重新排队让工作线程取
     bool EnsureCardSprite(size_t index);
-    // 大图（轮播原图/本地预览）入图集 + LRU（上限 4 条）
+    // 大图（轮播原图/详情大图）入图集 + LRU（上限 4 条）
     bool InsertBig(const std::wstring& key, const IconPixels& px);
-    // 本地壁纸预览：确保当前壁纸文件已排队解码
-    void LoadLocalPreview();
+    // 本地壁纸库：卡片缩略图（键 "localthumb:<小写路径>"，按路径 LRU）——确保精灵可绘制，失效时重新排队解码
+    bool EnsureLocalSprite(const std::wstring& path);
+    bool InsertLocalThumb(const std::wstring& key, const IconPixels& px);
 
     // 账号（设备码登录）
     enum class LoginStage { Idle, Requesting, Waiting };
@@ -312,9 +322,11 @@ private:
     std::unordered_set<long long> heroPending_;   // 已排队等轮播原图的壁纸 id
     std::unordered_map<long long, std::wstring> heroPaths_;  // 壁纸 id → 已下载的原图缓存路径
     int heroIndex_ = 0;                            // 当前轮播位（指向 page_.items 下标）
-    std::unordered_set<std::wstring> previewPending_;  // 已排队等解码的本地预览路径
-    std::wstring previewKey_;                      // 当前预览精灵的图集键
-    std::wstring previewLoadedPath_;               // 上次触发预览解码的壁纸路径
+    // 本地壁纸库列表
+    std::unordered_map<std::wstring, ThumbEntry> localThumbs_;  // 键 "localthumb:" + 小写路径
+    std::unordered_set<std::wstring> localPending_;             // 已排队等缩略图的本地文件（小写路径）
+    std::unordered_set<std::wstring> localFailed_;              // 解码失败的文件（不再反复重试）
+    int localPage_ = 0;                                         // 本地壁纸列表当前页
     ComPtr<ID2D1RoundedRectangleGeometry> cardClip_;
     float cardClipW_ = 0.0f;
     float cardClipH_ = 0.0f;

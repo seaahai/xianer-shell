@@ -14,9 +14,17 @@ struct DockItem {
 
 struct WallpaperSettings {
     std::wstring source = L"none";  // none | local | online
-    std::wstring path;              // local：图片路径；online：已校验的本地缓存文件
+    std::wstring path;              // local：图片路径（导入后是壁纸库副本）；online：已校验的本地缓存文件
     std::wstring fit = L"fill";     // fill | fit | stretch | center | tile
+    std::vector<std::wstring> localList;  // 本地壁纸库：导入时复制到 %LOCALAPPDATA%\XianerShell\wallpapers\local 的副本
+    bool rotate = false;            // 本地壁纸轮播开关
+    int rotateMinutes = 30;         // 轮播间隔（分钟）
 };
+
+// 本地壁纸库与轮播的边界
+constexpr size_t kLocalWallpaperMax = 200;
+constexpr int kWallpaperRotateMinMinutes = 1;
+constexpr int kWallpaperRotateMaxMinutes = 1440;
 
 // 账号信息的本地缓存（令牌本身只存在 Windows 凭据管理器里，不写进设置文件）。
 struct AccountSettings {

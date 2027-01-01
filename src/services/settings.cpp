@@ -146,6 +146,13 @@ std::string SettingsStore::ToJson(const Settings& s) {
     wallpaper["source"] = JsonValue(Utf8FromWide(s.wallpaper.source));
     wallpaper["path"] = JsonValue(Utf8FromWide(s.wallpaper.path));
     wallpaper["fit"] = JsonValue(Utf8FromWide(s.wallpaper.fit));
+    JsonValue local = JsonValue::MakeArray();
+    for (const auto& p : s.wallpaper.localList) {
+        local.items().push_back(JsonValue(Utf8FromWide(p)));
+    }
+    wallpaper["local"] = std::move(local);
+    wallpaper["rotate"] = JsonValue(s.wallpaper.rotate);
+    wallpaper["rotate_minutes"] = JsonValue(static_cast<double>(s.wallpaper.rotateMinutes));
     root["wallpaper"] = std::move(wallpaper);
 
     JsonValue island = JsonValue::MakeObject();
@@ -239,6 +246,25 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
         if (const JsonValue* v = wp->Find("fit"); v && v->is_string()) {
             std::wstring w = Bounded(WideFromUtf8(v->as_string()));
             if (IsKnownWallpaperFit(w)) s.wallpaper.fit = std::move(w);
+        }
+        if (const JsonValue* v = wp->Find("local"); v && v->is_array()) {
+            for (const JsonValue& entry : v->items()) {
+                if (s.wallpaper.localList.size() >= kLocalWallpaperMax) break;
+                if (!entry.is_string()) continue;
+                std::wstring p = Bounded(WideFromUtf8(entry.as_string()));
+                if (p.empty()) continue;
+                s.wallpaper.localList.push_back(std::move(p));
+            }
+        }
+        if (const JsonValue* v = wp->Find("rotate"); v && v->is_bool()) {
+            s.wallpaper.rotate = v->as_bool();
+        }
+        if (const JsonValue* v = wp->Find("rotate_minutes"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= static_cast<double>(kWallpaperRotateMinMinutes) &&
+                d <= static_cast<double>(kWallpaperRotateMaxMinutes)) {
+                s.wallpaper.rotateMinutes = static_cast<int>(d);
+            }
         }
     }
 

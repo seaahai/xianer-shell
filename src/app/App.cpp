@@ -55,6 +55,25 @@ struct TestDpiRequest {
 };
 constexpr UINT_PTR kSaveTimerId = 1;
 constexpr UINT kSaveDelayMs = 300;
+constexpr UINT_PTR kRotateTimerId = 2;  // 本地壁纸轮播
+constexpr size_t kMaxImportNameTries = 99;
+
+std::wstring BaseNameOf(const std::wstring& path) {
+    const size_t pos = path.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
+bool PathEquals(const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) == 0; }
+
+// path 是否位于 dir 目录之下（忽略大小写，要求目录边界一致）
+bool IsUnderDir(const std::wstring& path, const std::wstring& dir) {
+    if (dir.empty() || path.size() <= dir.size()) return false;
+    if (CompareStringOrdinal(path.c_str(), static_cast<int>(dir.size()), dir.c_str(), static_cast<int>(dir.size()),
+                             TRUE) != CSTR_EQUAL) {
+        return false;
+    }
+    return path[dir.size()] == L'\\' || path[dir.size()] == L'/';
+}
 
 constexpr WallpaperFit kFitOrder[] = {WallpaperFit::Fill, WallpaperFit::Fit, WallpaperFit::Stretch,
                                       WallpaperFit::Center, WallpaperFit::Tile};
@@ -152,6 +171,7 @@ int App::Run(int showCmd) {
         }
         InitPanel();
         ApplyStartupWallpaper();
+        UpdateRotateTimer();
         // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外任务栏，再按设置与 Dock 状态应用
         taskbarHide_.RecoverIfNeeded();
         UpdateTaskbarHide();
@@ -243,7 +263,10 @@ void App::InitPanel() {
     actions.setIslandSurface = [this](const SurfaceSettings& style) { SetIslandSurface(style); };
     actions.addDockApp = [this]() { AddDockApp(); };
     actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };
-    actions.pickLocalWallpaper = [this]() { PickLocalWallpaper(); };
+    actions.pickLocalWallpaper = [this]() { ImportLocalWallpapers(); };
+    actions.applyLocalWallpaper = [this](const std::wstring& path) { ApplyLocalWallpaper(path); };
+    actions.removeLocalWallpaper = [this](const std::wstring& path) { RemoveLocalWallpaper(path); };
+    actions.setLocalRotate = [this](bool on, int minutes) { SetLocalRotate(on, minutes); };
     actions.applyOnlineWallpaper = [this](const std::wstring& path, const std::wstring& title) {
         ApplyOnlineWallpaper(path, title);
     };
@@ -508,15 +531,176 @@ void App::OnWallpaperDone() {
     settingsData_.wallpaper.path = result->path;
     settingsData_.wallpaper.fit = WallpaperFitToString(applyingFit_);
     MarkSettingsDirty();
+    // 从列表里移除当前壁纸时先切到别的，切换成功后旧副本就可以删了
+    if (!pendingRemoveFile_.empty()) {
+        if (!PathEquals(pendingRemoveFile_, result->path)) DeleteFileW(pendingRemoveFile_.c_str());
+        pendingRemoveFile_.clear();
+    }
     if (panel_) panel_->Refresh();
     if (tray_) tray_->Notify(L"羡儿桌面", L"壁纸已更新");
 }
 
-void App::PickLocalWallpaper() {
-    const auto path = PickImageFile(hwnd_);
-    if (!path) return;
-    log::Line(L"Wallpaper: picked '%ls'", path->c_str());
-    ApplyWallpaperRequest(*path, L"local", WallpaperFitFromString(settingsData_.wallpaper.fit));
+// 本地壁纸 = 导入制：选中的图片复制一份进壁纸库（%LOCALAPPDATA%\XianerShell\wallpapers\local），
+// 之后在面板「本地壁纸」列表里点击切换、右上角 × 移除，由「壁纸轮播」定时自动换下一张。
+void App::ImportLocalWallpapers() {
+    const std::vector<std::wstring> picked = PickImageFiles(hwnd_);
+    if (picked.empty()) return;
+
+    const std::wstring dir = LocalWallpaperDir();
+    if (dir.empty()) {
+        log::Line(L"Wallpaper: local library dir unavailable");
+        if (tray_) tray_->Notify(L"Xianer", L"无法创建本地壁纸目录");
+        return;
+    }
+
+    // 目标文件名：保留原名；同名同大小视为已有副本（复用），同名不同图则依次尝试 "name (2).ext"…
+    auto importOne = [&dir](const std::wstring& src) -> std::wstring {
+        WIN32_FILE_ATTRIBUTE_DATA srcInfo{};
+        if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &srcInfo)) return {};
+        const auto sizeOf = [](const WIN32_FILE_ATTRIBUTE_DATA& d) {
+            return (static_cast<ULONGLONG>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        };
+        const std::wstring name = BaseNameOf(src);
+        const size_t dot = name.find_last_of(L'.');
+        const std::wstring stem = dot == std::wstring::npos ? name : name.substr(0, dot);
+        const std::wstring ext = dot == std::wstring::npos ? std::wstring() : name.substr(dot);
+        for (size_t k = 1; k <= kMaxImportNameTries; ++k) {
+            const std::wstring candidate =
+                dir + L"\\" + stem + (k == 1 ? std::wstring() : L" (" + std::to_wstring(k) + L")") + ext;
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if (GetFileAttributesExW(candidate.c_str(), GetFileExInfoStandard, &info)) {
+                if (sizeOf(info) == sizeOf(srcInfo)) return candidate;
+                continue;
+            }
+            return CopyFileW(src.c_str(), candidate.c_str(), TRUE) ? candidate : std::wstring{};
+        }
+        return {};
+    };
+
+    auto& list = settingsData_.wallpaper.localList;
+    std::vector<std::wstring> added;
+    int skipped = 0;
+    for (const std::wstring& src : picked) {
+        if (list.size() >= kLocalWallpaperMax || !IsSupportedWallpaperFile(src)) {
+            ++skipped;
+            continue;
+        }
+        const std::wstring dst = importOne(src);
+        if (dst.empty()) {
+            ++skipped;
+            continue;
+        }
+        const bool known = std::any_of(list.begin(), list.end(),
+                                       [&](const std::wstring& p) { return PathEquals(p, dst); });
+        if (!known) {
+            list.push_back(dst);
+            added.push_back(dst);
+        }
+    }
+
+    if (added.empty()) {
+        if (tray_) tray_->Notify(L"Xianer", skipped > 0 ? L"没有导入新壁纸" : L"这些壁纸已经在列表里了");
+        if (panel_) panel_->Refresh();
+        return;
+    }
+    MarkSettingsDirty();
+    UpdateRotateTimer();
+    if (panel_) panel_->Refresh();
+    log::Line(L"Wallpaper: imported %zu local wallpaper(s), %d skipped, list now %zu", added.size(), skipped,
+              list.size());
+    // 之前没有设置过壁纸：把刚导入的第一张直接设为壁纸
+    if (settingsData_.wallpaper.source == L"none" || settingsData_.wallpaper.path.empty()) {
+        ApplyLocalWallpaper(added.front());
+    }
+    if (tray_) {
+        wchar_t msg[96]{};
+        _snwprintf_s(msg, _countof(msg), _TRUNCATE, L"已导入 %zu 张本地壁纸", added.size());
+        tray_->Notify(L"Xianer", msg);
+    }
+}
+
+void App::ApplyLocalWallpaper(const std::wstring& path) {
+    if (path.empty() || !IsSupportedWallpaperFile(path) ||
+        GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (tray_) tray_->Notify(L"Xianer", L"这张本地壁纸的文件已经不存在");
+        if (panel_) panel_->Refresh();
+        return;
+    }
+    log::Line(L"Wallpaper: apply local '%ls'", path.c_str());
+    ApplyWallpaperRequest(path, L"local", WallpaperFitFromString(settingsData_.wallpaper.fit));
+}
+
+void App::RemoveLocalWallpaper(const std::wstring& path) {
+    WallpaperSettings& wp = settingsData_.wallpaper;
+    const auto it = std::find_if(wp.localList.begin(), wp.localList.end(),
+                                 [&](const std::wstring& p) { return PathEquals(p, path); });
+    if (it == wp.localList.end()) return;
+    const std::wstring removed = *it;
+    wp.localList.erase(it);
+
+    const bool isCurrent = (wp.source == L"local" && PathEquals(wp.path, removed));
+    const std::wstring dir = LocalWallpaperDir();
+    const bool ownedCopy = IsUnderDir(removed, dir);
+    if (isCurrent && !wp.localList.empty()) {
+        // 换到列表里下一张；切换成功后旧副本再删
+        ApplyWallpaperRequest(wp.localList.front(), L"local", WallpaperFitFromString(wp.fit));
+        if (ownedCopy) pendingRemoveFile_ = removed;
+    } else if (!isCurrent) {
+        if (ownedCopy) DeleteFileW(removed.c_str());
+    }
+    // isCurrent 且列表已空：保持当前桌面壁纸不动，文件也保留
+    MarkSettingsDirty();
+    UpdateRotateTimer();
+    if (panel_) panel_->Refresh();
+    log::Line(L"Wallpaper: removed local wallpaper '%ls' (%zu left)%ls", removed.c_str(), wp.localList.size(),
+              isCurrent ? L" [was current]" : L"");
+}
+
+void App::SetLocalRotate(bool enabled, int minutes) {
+    const int m = std::clamp(minutes, kWallpaperRotateMinMinutes, kWallpaperRotateMaxMinutes);
+    settingsData_.wallpaper.rotate = enabled;
+    settingsData_.wallpaper.rotateMinutes = m;
+    MarkSettingsDirty();
+    UpdateRotateTimer();
+    if (panel_) panel_->Refresh();
+    log::Line(L"Wallpaper: rotate %ls, every %d min, %zu local wallpaper(s)", enabled ? L"on" : L"off", m,
+              settingsData_.wallpaper.localList.size());
+}
+
+void App::UpdateRotateTimer() {
+    if (hwnd_) KillTimer(hwnd_, kRotateTimerId);
+    rotateTimer_ = 0;
+    if (!hwnd_) return;
+    const WallpaperSettings& wp = settingsData_.wallpaper;
+    if (!wp.rotate || wp.localList.size() < 2) return;
+    const UINT ms = static_cast<UINT>(
+                        std::clamp(wp.rotateMinutes, kWallpaperRotateMinMinutes, kWallpaperRotateMaxMinutes)) *
+                    60000u;
+    rotateTimer_ = SetTimer(hwnd_, kRotateTimerId, ms, nullptr);
+    if (rotateTimer_ == 0) log::Line(L"Wallpaper: rotate timer failed: %lu", GetLastError());
+}
+
+void App::RotateLocalWallpaper() {
+    const WallpaperSettings& wp = settingsData_.wallpaper;
+    const auto& list = wp.localList;
+    if (!wp.rotate || list.size() < 2) return;
+    size_t cur = list.size();
+    if (wp.source == L"local") {
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (PathEquals(list[i], wp.path)) {
+                cur = i;
+                break;
+            }
+        }
+    }
+    // 从当前壁纸的下一张开始，跳过文件已被删掉的
+    for (size_t step = 1; step <= list.size(); ++step) {
+        const size_t idx = (cur == list.size()) ? (step - 1) : (cur + step) % list.size();
+        if (GetFileAttributesW(list[idx].c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        log::Line(L"Wallpaper: rotate -> '%ls' (%zu/%zu)", list[idx].c_str(), idx + 1, list.size());
+        ApplyWallpaperRequest(list[idx], L"local", WallpaperFitFromString(wp.fit));
+        return;
+    }
 }
 
 void App::SetWallpaperFit(WallpaperFit fit) {
@@ -536,7 +720,7 @@ void App::ShowTrayMenu() {
     AppendMenuW(menu, MF_STRING, kCmdOpenLaunchpad, L"打开启动台");
     AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开设置…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kCmdPickWallpaper, L"选择本地壁纸…");
+    AppendMenuW(menu, MF_STRING, kCmdPickWallpaper, L"导入本地壁纸…");
     HMENU fitMenu = CreatePopupMenu();
     const WallpaperFit currentFit = WallpaperFitFromString(settingsData_.wallpaper.fit);
     for (int i = 0; i < static_cast<int>(std::size(kFitOrder)); ++i) {
@@ -721,7 +905,7 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (cmd == kCmdPickWallpaper) {
-                PickLocalWallpaper();
+                ImportLocalWallpapers();
                 return 0;
             }
             if (cmd >= kCmdFitFirst && cmd < kCmdFitFirst + std::size(kFitOrder)) {
@@ -751,6 +935,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kSaveTimerId) {
                 FlushSettings();
+                return 0;
+            }
+            if (wp == kRotateTimerId) {
+                RotateLocalWallpaper();
                 return 0;
             }
             break;

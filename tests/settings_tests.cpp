@@ -200,6 +200,9 @@ void TestSettingsDefaults() {
     CHECK(s.wallpaper.source == L"none");
     CHECK(s.wallpaper.path.empty());
     CHECK(s.wallpaper.fit == L"fill");
+    CHECK(s.wallpaper.localList.empty());
+    CHECK(s.wallpaper.rotate == false);
+    CHECK(s.wallpaper.rotateMinutes == 30);
     CHECK(xs::DefaultDockItems().size() == 5);
 
     const std::string json = SettingsStore::ToJson(s);
@@ -215,11 +218,15 @@ void TestSettingsDefaults() {
     CHECK(wp && wp->Find("source") && wp->Find("source")->as_string() == "none");
     CHECK(wp && wp->Find("path") && wp->Find("path")->as_string().empty());
     CHECK(wp && wp->Find("fit") && wp->Find("fit")->as_string() == "fill");
+    CHECK(wp && wp->Find("local") && wp->Find("local")->is_array() && wp->Find("local")->items().empty());
+    CHECK(wp && wp->Find("rotate") && wp->Find("rotate")->is_bool() && !wp->Find("rotate")->as_bool());
+    CHECK(wp && wp->Find("rotate_minutes") && wp->Find("rotate_minutes")->as_number() == 30.0);
 
     Settings back;
     CHECK(SettingsStore::FromJson(json, back, nullptr));
     CHECK(back.dockVisible == s.dockVisible && back.dockItems.empty());
     CHECK(back.wallpaper.source == L"none" && back.wallpaper.fit == L"fill");
+    CHECK(back.wallpaper.localList.empty() && back.wallpaper.rotate == false && back.wallpaper.rotateMinutes == 30);
 }
 
 void TestSettingsRoundTrip() {
@@ -232,6 +239,9 @@ void TestSettingsRoundTrip() {
     s.wallpaper.source = L"local";
     s.wallpaper.path = L"D:\\壁纸\\山景 4K.jpg";
     s.wallpaper.fit = L"center";
+    s.wallpaper.localList = {L"D:\\壁纸\\山景 4K.jpg", L"D:\\壁纸\\夜景 (2).png"};
+    s.wallpaper.rotate = true;
+    s.wallpaper.rotateMinutes = 15;
 
     const std::string json = SettingsStore::ToJson(s);
     Settings back;
@@ -248,6 +258,13 @@ void TestSettingsRoundTrip() {
     CHECK(back.wallpaper.source == L"local");
     CHECK(back.wallpaper.path == s.wallpaper.path);
     CHECK(back.wallpaper.fit == L"center");
+    CHECK(back.wallpaper.localList.size() == 2);
+    if (back.wallpaper.localList.size() == 2) {
+        CHECK(back.wallpaper.localList[0] == s.wallpaper.localList[0]);
+        CHECK(back.wallpaper.localList[1] == s.wallpaper.localList[1]);
+    }
+    CHECK(back.wallpaper.rotate == true);
+    CHECK(back.wallpaper.rotateMinutes == 15);
 }
 
 void TestSettingsSanitize() {
@@ -261,7 +278,9 @@ void TestSettingsSanitize() {
         { "name": "", "target": "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" },
         { "name": "计算器", "target": "C:\\Windows\\System32\\calc.exe" }
       ]},
-      "wallpaper": { "source": "ftp", "path": 42, "fit": "zoom" },
+      "wallpaper": { "source": "ftp", "path": 42, "fit": "zoom",
+                     "local": ["D:\\wp\\a.jpg", 7, "", "D:\\wp\\b.png"],
+                     "rotate": "yes", "rotate_minutes": 99999 },
       "unknown": { "keep": true }
     })";
     Settings s;
@@ -279,6 +298,25 @@ void TestSettingsSanitize() {
     CHECK(s.wallpaper.source == L"none");
     CHECK(s.wallpaper.path.empty());
     CHECK(s.wallpaper.fit == L"fill");
+    // 本地壁纸列表：只收非空字符串；轮播开关/间隔类型不对或越界 → 默认
+    CHECK(s.wallpaper.localList.size() == 2);
+    if (s.wallpaper.localList.size() == 2) {
+        CHECK(s.wallpaper.localList[0] == L"D:\\wp\\a.jpg");
+        CHECK(s.wallpaper.localList[1] == L"D:\\wp\\b.png");
+    }
+    CHECK(s.wallpaper.rotate == false);
+    CHECK(s.wallpaper.rotateMinutes == 30);
+
+    // 本地壁纸列表有上限，防止异常文件撑大设置
+    std::string manyLocal = "{\"wallpaper\":{\"local\":[";
+    for (int i = 0; i < 260; ++i) {
+        if (i > 0) manyLocal += ",";
+        manyLocal += "\"C:\\\\wp\\\\" + std::to_string(i) + ".jpg\"";
+    }
+    manyLocal += "]}}";
+    Settings cappedLocal;
+    CHECK(SettingsStore::FromJson(manyLocal, cappedLocal, nullptr));
+    CHECK(cappedLocal.wallpaper.localList.size() == xs::kLocalWallpaperMax);
 
     // 去掉名称中的 .exe/.lnk 后缀
     Settings d;

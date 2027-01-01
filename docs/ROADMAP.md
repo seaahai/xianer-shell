@@ -105,3 +105,10 @@
 - [x] The app is called **Xianer**: `CMakeLists.txt` emits `Xianer.exe`, the tray tip / host window title / exit menu / startup log / beautify footer say Xianer, and the packaging, benchmark and CI scripts plus workflow artifacts/releases use `Xianer.exe` / `Xianer-<version>-win64.zip`
 - [x] New app icon made of a gold **X** (two rounded diagonal bars, gold gradient with soft glow on a dark rounded square) in `res/app.png` (1024²) and `res/app.ico` (256/128/64/48/32/24/16), compiled in as resource `101` and used for the host window, the panel window and the desktop shortcut
 - [x] Desktop shortcut renamed to `Xianer.lnk` (same `--panel` launch); internal ids deliberately stay as they are (CMake target `XianerShell`, data dir `%LOCALAPPDATA%\XianerShell`, window class `XianerShell.*`, mutex / credential target / autostart value names) so existing settings, caches and logins keep working
+
+## M14 — 本地壁纸改成导入式壁纸库 + 壁纸轮播
+
+- [x] 本地壁纸不再直接引用原图片：面板「本地壁纸」的「导入壁纸」与托盘菜单「导入本地壁纸…」都打开多选文件对话框（`PickImageFiles`），`App::ImportLocalWallpapers` 把选中的图片复制进 `%LOCALAPPDATA%\XianerShell\wallpapers\local`（同名同大小复用已有副本，同名不同图加 ` (2)`，上限 200 张，记录在 `wallpaper.local`）；之前没设过壁纸时自动把第一张设为壁纸
+- [x] 本地壁纸视图重做成壁纸库：4 列 16:10 封面网格（缩略图在后台线程解码 ≤512 px，`FetchLocalThumb` + 按路径 LRU 96），点卡片设为壁纸并打上「当前」金色描边与角标，悬停卡片右上角出现 ×（移除非当前壁纸会删掉副本；移除当前壁纸会先切到列表下一张，切换完成后再删旧副本）；顶行是「导入壁纸 / 浏览在线壁纸 → / 填充方式」，空状态与底部状态行都有说明，超过一页时提供上一页/下一页
+- [x] 壁纸轮播：第二行的开关 + 5 分钟 / 15 分钟 / 30 分钟 / 1 小时间隔（存 `wallpaper.rotate` / `wallpaper.rotate_minutes`），由宿主窗口定时器（`App::UpdateRotateTimer` / `RotateLocalWallpaper`）驱动，至少 2 张才启用；每到一个间隔切到列表里的下一张（跳过已不存在的文件，绕回开头），面板没打开时也照常轮播
+- [x] 设置读写补齐 `wallpaper.local`（字符串数组，上限 200）、`wallpaper.rotate`、`wallpaper.rotate_minutes`（1..1440，越界/类型不对回退默认 30），`settings_tests` 覆盖往返、清洗与上限
