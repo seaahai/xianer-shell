@@ -16,6 +16,7 @@
 #include "services/app_index.h"
 #include "services/autostart.h"
 #include "services/asset_cache.h"
+#include "services/desktop_icons.h"
 #include "services/media_session.h"
 #include "services/online_library.h"
 #include "services/settings.h"
@@ -203,6 +204,9 @@ void TestSettingsDefaults() {
     CHECK(s.wallpaper.localList.empty());
     CHECK(s.wallpaper.rotate == false);
     CHECK(s.wallpaper.rotateMinutes == 30);
+    CHECK(s.taskbarTransparent == false);
+    CHECK(s.taskbarHideMode == L"full");
+    CHECK(s.desktopIcons == L"show");
     CHECK(xs::DefaultDockItems().size() == 5);
 
     const std::string json = SettingsStore::ToJson(s);
@@ -320,6 +324,31 @@ void TestSettingsRoundTrip() {
     }
     CHECK(back.wallpaper.rotate == true);
     CHECK(back.wallpaper.rotateMinutes == 15);
+
+    // 任务栏透明化 / 隐藏方式 / 桌面图标隐藏方式
+    s.taskbarTransparent = true;
+    s.taskbarHideMode = L"auto";
+    s.desktopIcons = L"doubleclick";
+    Settings back2;
+    CHECK(SettingsStore::FromJson(SettingsStore::ToJson(s), back2, nullptr));
+    CHECK(back2.taskbarTransparent == true);
+    CHECK(back2.taskbarHideMode == L"auto");
+    CHECK(back2.desktopIcons == L"doubleclick");
+    s.desktopIcons = L"hidden";
+    Settings back3;
+    CHECK(SettingsStore::FromJson(SettingsStore::ToJson(s), back3, nullptr));
+    CHECK(back3.desktopIcons == L"hidden");
+}
+
+void TestDesktopIconsModeNames() {
+    using xs::DesktopIconsMode;
+    CHECK(xs::DesktopIconsModeFromName(L"show") == DesktopIconsMode::Show);
+    CHECK(xs::DesktopIconsModeFromName(L"doubleclick") == DesktopIconsMode::DoubleClick);
+    CHECK(xs::DesktopIconsModeFromName(L"hidden") == DesktopIconsMode::Hidden);
+    CHECK(xs::DesktopIconsModeFromName(L"bogus") == DesktopIconsMode::Show);
+    CHECK(xs::DesktopIconsModeName(DesktopIconsMode::Show) == L"show");
+    CHECK(xs::DesktopIconsModeName(DesktopIconsMode::DoubleClick) == L"doubleclick");
+    CHECK(xs::DesktopIconsModeName(DesktopIconsMode::Hidden) == L"hidden");
 }
 
 void TestSettingsSanitize() {
@@ -1713,6 +1742,7 @@ int main() {
     TestSettingsDefaults();
     TestAppendPinnedPaths();
     TestSettingsRoundTrip();
+    TestDesktopIconsModeNames();
     TestSettingsSanitize();
     TestStoreSaveLoad();
     TestStoreMissing();

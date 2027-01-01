@@ -126,3 +126,10 @@
 - [x] 三个显示开关保留在对应卡片右侧：Dock 卡片右侧「显示 Dock」「隐藏任务栏」，灵动岛卡片右侧「显示灵动岛」（小胶囊内联开关，热区优先于整张卡片，点开关不会切卡片）
 - [x] 固定项改为拖到 Dock 上固定：`DockWindow` 接受文件拖放（`DragAcceptFiles` + `WM_DROPFILES`），松手后回调 `App::AddPinnedPaths`；纯逻辑抽到 `AppendPinnedPaths`（只收真实存在的文件、按目标路径不区分大小写去重、上限 64，显示名由 `DockDisplayNameFromTarget` 推出），写入 `dock.items` 并刷新 Dock/面板 + 托盘提示；移除固定项仍走 Dock 右键「从 Dock 移除」；`settings_tests` 覆盖去重/目录与不存在路径忽略/上限截断
 - [x] 修复面板被测试脚本临时置顶后未还原导致的「界面固定在最前」：测试后恢复非置顶，线上代码路径不再调用 `SetWindowPos(HWND_TOPMOST)`（面板所有定位仍用 `HWND_TOP`）
+
+## M17 — 桌面美化 6 卡片布局 + 任务栏透明化/隐藏方式 + 桌面图标隐藏方式
+
+- [x] 桌面美化左侧栏收窄（252 逻辑 px，账号条横跨整行）、单张切换卡片加高（随窗口高度伸缩，48..76 逻辑 px），切换卡片扩为 6 张：Dock / 灵动岛 / 任务栏 / 桌面图标 / 桌面组件 / 系统设置；内联开关跟随卡片：Dock 右「显示 Dock」、灵动岛右「显示灵动岛」、任务栏右「隐藏任务栏」
+- [x] 任务栏卡片右侧设置：新增「任务栏透明化」开关（`TaskbarHide::SetTransparent` 优先 `SetWindowCompositionAttribute` 的 `ACCENT_ENABLE_BLURBEHIND`，失败退回 `WS_EX_LAYERED` 分层半透明）与「隐藏方式」分段（自动隐藏 / 完全隐藏）：自动隐藏走 `ABM_SETSTATE(ABS_AUTOHIDE)`（恢复 `ABS_ALWAYSONTOP`），完全隐藏走原有 `SW_HIDE/SW_SHOW`；设置落在 `settings.json` 的 `taskbar.transparent` / `taskbar.hide_mode`
+- [x] 桌面图标卡片右侧设置：隐藏方式分段「显示 / 双击隐藏 / 完全隐藏」（`settings.json` 的 `desktop_icons`）；新增 `services/desktop_icons`：隐藏方式为 `SW_HIDE` 桌面 `SysListView32`，双击隐藏用 `WH_MOUSE_LL` 检测桌面空白处双击（跨进程 `LVM_HITTEST` 判断未点在图标上）切换显隐；explorer 重启 / 分辨率变化后重新应用，启动时恢复上次异常退出遗留的隐藏，退出时还原
+- [x] `settings_tests` 覆盖新字段默认值 / 往返 / 名称映射；本地实测：6 卡片切换与内联开关、任务栏透明化开关（合成接口调用 1/1）、自动隐藏把任务栏滑出屏幕并可恢复、完全隐藏 `IsWindowVisible=false` 并可恢复、桌面图标完全隐藏 / 双击隐藏切换与恢复（测试后设置已还原）

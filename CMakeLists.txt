@@ -49,6 +49,7 @@ set(XIANER_CORE_SOURCES
   src/services/account.cpp
   src/services/app_index.cpp
   src/services/autostart.cpp
+  src/services/desktop_icons.cpp
   src/services/http.cpp
   src/services/asset_cache.cpp
   src/services/media_session.cpp

@@ -1432,18 +1432,17 @@ void PanelWindow::RenderToggle(ID2D1DeviceContext* dc, const D2D1_RECT_F& row, c
 }
 
 void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
-    const float mid = uiW_ * 0.5f;
     const float L = 24.0f;
-    const float R1 = mid - 16.0f;
-    const float L2 = mid + 16.0f;
     const float R2 = uiW_ - 24.0f;
 
-    // 左列：账号 + 切换卡片（Dock / 灵动岛 / 桌面组件 / 系统设置）；
-    // 三个显示开关（显示 Dock / 隐藏任务栏 / 显示灵动岛）放在对应卡片的右边
-    RenderAccountBar(dc, L, R1, 84.0f);
+    // 顶部账号条横跨整行；下方左列是收窄的切换卡片，右列是当前卡片对应的设置
+    RenderAccountBar(dc, L, R2, 84.0f);
 
-    const wchar_t* const kCardTitles[4] = {L"Dock", L"灵动岛", L"桌面组件", L"系统设置"};
-    const wchar_t* const kCardHints[4] = {L"", L"", L"暂无设置", L"开机自启"};
+    const float R1 = L + 252.0f;
+    const float L2 = R1 + 18.0f;
+
+    const wchar_t* const kCardTitles[6] = {L"Dock", L"灵动岛", L"任务栏", L"桌面图标", L"桌面组件", L"系统设置"};
+    constexpr int kCardCount = 6;
     // 卡片右侧的内联开关：先登记热区（先于整张卡片，点开关不会切卡片）并画在卡片底色之上
     struct InlineToggle {
         float left = 0.0f;
@@ -1465,16 +1464,21 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
         t.action = action;
         return labelLeft;
     };
-    float y = 156.0f;
-    for (int i = 0; i < 4; ++i) {
-        const D2D1_RECT_F card = D2D1::RectF(L, y, R1, y + 46.0f);
+    const float y0 = 156.0f;
+    const float gap = 10.0f;
+    // 单张卡片高度随窗口高度伸缩（比原来的 46 更高，范围 48..76）
+    const float cardH =
+        std::clamp((uiH_ - 56.0f - y0 - gap * static_cast<float>(kCardCount - 1)) / kCardCount, 48.0f, 76.0f);
+    float y = y0;
+    for (int i = 0; i < kCardCount; ++i) {
+        const D2D1_RECT_F card = D2D1::RectF(L, y, R1, y + cardH);
         rowToggleCount = 0;
         if (i == 0) {
-            const float l2 = addInlineToggle(card.right - 14.0f, 64.0f, L"隐藏任务栏", model_->dockHideTaskbar,
-                                             ActToggleHideTaskbar);
-            addInlineToggle(l2 - 12.0f, 64.0f, L"显示 Dock", model_->dockVisible, ActToggleDock);
+            addInlineToggle(card.right - 14.0f, 60.0f, L"显示 Dock", model_->dockVisible, ActToggleDock);
         } else if (i == 1) {
-            addInlineToggle(card.right - 14.0f, 66.0f, L"显示灵动岛", model_->islandVisible, ActToggleIsland);
+            addInlineToggle(card.right - 14.0f, 70.0f, L"显示灵动岛", model_->islandVisible, ActToggleIsland);
+        } else if (i == 2) {
+            addInlineToggle(card.right - 14.0f, 64.0f, L"隐藏任务栏", model_->dockHideTaskbar, ActToggleHideTaskbar);
         }
         for (int k = 0; k < rowToggleCount; ++k) {
             const D2D1_RECT_F hit =
@@ -1485,13 +1489,9 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
         const bool sel = beautifyTab_ == i;
         FillRound(dc, card, 14.0f, sel ? White(0.10f) : (h == hovered_ ? White(0.06f) : White(0.032f)));
         if (sel) StrokeRound(dc, card, 14.0f, White(0.14f), 1.0f);
-        Label(dc, kCardTitles[i], D2D1::RectF(card.left + 16.0f, card.top, card.left + 108.0f, card.bottom), 14.0f,
+        Label(dc, kCardTitles[i], D2D1::RectF(card.left + 16.0f, card.top, card.left + 96.0f, card.bottom), 14.5f,
               sel ? 600 : 400, sel ? White(0.98f) : (h == hovered_ ? White(0.86f) : White(0.68f)),
               DWRITE_TEXT_ALIGNMENT_LEADING);
-        if (kCardHints[i][0]) {
-            Label(dc, kCardHints[i], D2D1::RectF(card.left + 108.0f, card.top, card.right - 14.0f, card.bottom), 11.5f,
-                  400, White(0.36f), DWRITE_TEXT_ALIGNMENT_TRAILING);
-        }
         const float cy = (card.top + card.bottom) * 0.5f;
         for (int k = 0; k < rowToggleCount; ++k) {
             const InlineToggle& t = rowToggles[k];
@@ -1505,7 +1505,7 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
             Label(dc, t.text, D2D1::RectF(t.left, card.top, t.right - 42.0f, card.bottom), 12.0f, 500,
                   t.hot == hovered_ ? White(0.95f) : ColInk(), DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
-        y += 54.0f;
+        y += cardH + gap;
     }
 
     // 右列：当前卡片对应的设置
@@ -1520,8 +1520,8 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
 void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x1) {
     const float L2 = x0;
     const float R2 = x1;
-    const int tab = std::clamp(beautifyTab_, 0, 3);
-    const wchar_t* const kTitles[4] = {L"Dock", L"灵动岛", L"桌面组件", L"系统设置"};
+    const int tab = std::clamp(beautifyTab_, 0, 5);
+    const wchar_t* const kTitles[6] = {L"Dock", L"灵动岛", L"任务栏", L"桌面图标", L"桌面组件", L"系统设置"};
     Label(dc, kTitles[tab], D2D1::RectF(L2 + 4.0f, 156.0f, R2, 156.0f + 18.0f), 12.0f, 600, ColMuted(),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 
@@ -1573,6 +1573,23 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
         }
         (void)rowW;
     };
+    // 分段选择行（任务栏隐藏方式 / 桌面图标隐藏方式）
+    auto renderSegmentRow = [&](const wchar_t* title, float rowY, const wchar_t* const* opts, int count, int cur,
+                                int action, int paramBase) {
+        Label(dc, title, D2D1::RectF(L2 + 16.0f, rowY, L2 + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const float bx = L2 + 86.0f;
+        const float bw = (R2 - 8.0f - bx - static_cast<float>(count - 1) * 6.0f) / static_cast<float>(count);
+        for (int i = 0; i < count; ++i) {
+            const D2D1_RECT_F chip =
+                D2D1::RectF(bx + i * (bw + 6.0f), rowY + 1.0f, bx + i * (bw + 6.0f) + bw, rowY + 29.0f);
+            const int h = AddHot(chip, action, paramBase + i, true);
+            const bool sel = i == cur;
+            FillRound(dc, chip, 14.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.05f)));
+            Label(dc, opts[i], chip, 12.0f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
+                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    };
 
     float y = 182.0f;
     if (tab == 0) {  // Dock
@@ -1590,7 +1607,31 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
         renderOpacityRow(L2, y, R2 - L2, kSurfaceItemIsland, model_->islandSurface);
         y += 36.0f;
         renderOffsetRow(L2, y, R2 - L2, kSurfaceItemIsland, model_->islandSurface);
-    } else if (tab == 2) {  // 桌面组件
+    } else if (tab == 2) {  // 任务栏
+        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"任务栏透明化", model_->taskbarTransparent,
+                     ActToggleTaskbarTransparent);
+        y += 56.0f;
+        const wchar_t* const kHideModes[2] = {L"自动隐藏", L"完全隐藏"};
+        const int curMode = model_->taskbarHideMode == L"auto" ? 0 : 1;
+        renderSegmentRow(L"隐藏方式", y, kHideModes, 2, curMode, ActSetTaskbarHideMode, 0);
+        y += 44.0f;
+        Label(dc, L"隐藏方式在「隐藏任务栏」开启后生效（任务栏卡片右侧开关）。自动隐藏：鼠标移到屏幕边缘时系统任务栏滑出；完全隐藏：系统任务栏彻底隐藏，由 Dock 代替。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 48.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    } else if (tab == 3) {  // 桌面图标
+        const wchar_t* const kIconModes[3] = {L"显示", L"双击隐藏", L"完全隐藏"};
+        int curIcon = 0;
+        if (model_->desktopIcons == L"doubleclick") {
+            curIcon = 1;
+        } else if (model_->desktopIcons == L"hidden") {
+            curIcon = 2;
+        }
+        renderSegmentRow(L"隐藏方式", y, kIconModes, 3, curIcon, ActSetDesktopIcons, 0);
+        y += 44.0f;
+        Label(dc, L"双击隐藏：在桌面空白处双击即可隐藏或恢复桌面图标；完全隐藏：桌面图标始终不显示（想恢复时切回「显示」）。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 48.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    } else if (tab == 4) {  // 桌面组件
         Label(dc, L"暂无桌面组件设置", D2D1::RectF(L2 + 4.0f, y + 6.0f, R2 - 4.0f, y + 34.0f), 12.5f, 400,
               White(0.45f), DWRITE_TEXT_ALIGNMENT_LEADING);
     } else {  // 系统设置
@@ -1807,7 +1848,7 @@ void PanelWindow::Execute(int action, int param) {
             }
             break;
         case ActBeautifyTab:
-            beautifyTab_ = std::clamp(param, 0, 3);
+            beautifyTab_ = std::clamp(param, 0, 5);
             Render();
             break;
         case ActToggleDock:
@@ -1815,6 +1856,15 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActToggleHideTaskbar:
             if (actions_.setHideTaskbar) actions_.setHideTaskbar(!model_->dockHideTaskbar);
+            break;
+        case ActToggleTaskbarTransparent:
+            if (actions_.setTaskbarTransparent) actions_.setTaskbarTransparent(!model_->taskbarTransparent);
+            break;
+        case ActSetTaskbarHideMode:
+            if (actions_.setTaskbarHideMode) actions_.setTaskbarHideMode(param == 0);
+            break;
+        case ActSetDesktopIcons:
+            if (param >= 0 && param <= 2 && actions_.setDesktopIcons) actions_.setDesktopIcons(param);
             break;
         case ActToggleDockTray:
             if (actions_.setDockTrayVisible) actions_.setDockTrayVisible(!model_->dockTray);

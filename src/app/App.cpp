@@ -192,9 +192,13 @@ int App::Run(int showCmd) {
         InitPanel();
         ApplyStartupWallpaper();
         UpdateRotateTimer();
-        // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外任务栏，再按设置与 Dock 状态应用
+        // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外/隐藏任务栏，再按设置与 Dock 状态应用
         taskbarHide_.RecoverIfNeeded();
         UpdateTaskbarHide();
+        taskbarHide_.SetTransparent(settingsData_.taskbarTransparent);
+        // 桌面图标：先恢复上次异常退出遗留的隐藏状态，再按设置应用
+        desktopIcons_.RecoverIfNeeded();
+        desktopIcons_.SetMode(DesktopIconsModeFromName(settingsData_.desktopIcons));
         if (wantPanel) ShowSettings();  // 桌面快捷方式带 --panel 启动：直接打开主界面
 
         MSG msg{};
@@ -276,6 +280,13 @@ void App::InitPanel() {
     PanelActions actions;
     actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
     actions.setHideTaskbar = [this](bool hide) { SetHideTaskbar(hide); };
+    actions.setTaskbarTransparent = [this](bool on) { SetTaskbarTransparent(on); };
+    actions.setTaskbarHideMode = [this](bool autoHide) {
+        SetTaskbarHideMode(autoHide ? TaskbarHideMode::Auto : TaskbarHideMode::Full);
+    };
+    actions.setDesktopIcons = [this](int mode) {
+        SetDesktopIconsMode(static_cast<DesktopIconsMode>(std::clamp(mode, 0, 2)));
+    };
     actions.setDockTrayVisible = [this](bool visible) { SetDockTrayVisible(visible); };
     actions.setIslandVisible = [this](bool visible) { SetIslandVisible(visible); };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
@@ -434,12 +445,38 @@ void App::SetHideTaskbar(bool hide) {
     MarkSettingsDirty();
     UpdateTaskbarHide();
     log::Line(L"Taskbar: hide setting -> %ls", hide ? L"on" : L"off");
+    if (panel_) panel_->Refresh();
 }
 
 void App::UpdateTaskbarHide() {
     // 生效条件 = 设置开启 && Dock 可见（Dock 没显示时没有替代品，必须还任务栏）
     const bool want = settingsData_.dockHideTaskbar && dock_ && dock_->visible();
-    taskbarHide_.SetHidden(want);
+    const TaskbarHideMode mode = settingsData_.taskbarHideMode == L"auto" ? TaskbarHideMode::Auto : TaskbarHideMode::Full;
+    taskbarHide_.SetHidden(want, mode);
+}
+
+void App::SetTaskbarTransparent(bool on) {
+    settingsData_.taskbarTransparent = on;
+    taskbarHide_.SetTransparent(on);
+    MarkSettingsDirty();
+    log::Line(L"Taskbar: transparent setting -> %ls", on ? L"on" : L"off");
+    if (panel_) panel_->Refresh();
+}
+
+void App::SetTaskbarHideMode(TaskbarHideMode mode) {
+    settingsData_.taskbarHideMode = (mode == TaskbarHideMode::Auto) ? L"auto" : L"full";
+    MarkSettingsDirty();
+    UpdateTaskbarHide();
+    log::Line(L"Taskbar: hide mode -> %ls", settingsData_.taskbarHideMode.c_str());
+    if (panel_) panel_->Refresh();
+}
+
+void App::SetDesktopIconsMode(DesktopIconsMode mode) {
+    settingsData_.desktopIcons = DesktopIconsModeName(mode);
+    desktopIcons_.SetMode(mode);
+    MarkSettingsDirty();
+    log::Line(L"DesktopIcons: setting -> %ls", settingsData_.desktopIcons.c_str());
+    if (panel_) panel_->Refresh();
 }
 
 void App::SetIslandVisible(bool visible) {
@@ -843,8 +880,9 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
-    // 先把系统任务栏还回来再拆其它资源（无论设置如何：外壳退出后任务栏必须可用）
-    taskbarHide_.SetHidden(false);
+    // 先把系统任务栏还回来（可见且不透明）、桌面图标恢复显示，再拆其它资源
+    taskbarHide_.RestoreAll();
+    desktopIcons_.Shutdown();
     panel_.reset();
     launchpad_.reset();
     island_.reset();
@@ -889,13 +927,13 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (dock_) dock_->OnTaskbarCreated();
         taskbarHide_.OnTaskbarRecreated();
         UpdateTaskbarHide();
+        desktopIcons_.OnExplorerRestarted();
         return 0;
     }
     if (msg == WM_DISPLAYCHANGE) {
-        // 分辨率/显示器变化会把任务栏窗口摆回新屏幕：重新应用一次隐藏
-        if (taskbarHide_.hidden()) {
-            taskbarHide_.SetHidden(false);
-            taskbarHide_.SetHidden(true);
+        // 分辨率/显示器变化会把任务栏窗口摆回新屏幕：重新应用隐藏与透明化
+        if (taskbarHide_.hidden() || taskbarHide_.transparent() || settingsData_.taskbarTransparent) {
+            taskbarHide_.Reapply();
         }
         // 继续走 DefWindowProc，不吞掉消息
     }

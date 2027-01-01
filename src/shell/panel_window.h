@@ -31,6 +31,9 @@ namespace xs {
 struct PanelActions {
     std::function<void(bool visible)> setDockVisible;
     std::function<void(bool hide)> setHideTaskbar;
+    std::function<void(bool on)> setTaskbarTransparent;   // 任务栏透明化
+    std::function<void(bool autoHide)> setTaskbarHideMode;  // 隐藏任务栏方式：true 自动隐藏 / false 完全隐藏
+    std::function<void(int mode)> setDesktopIcons;        // 桌面图标：0 显示 / 1 双击隐藏 / 2 完全隐藏
     std::function<void(bool visible)> setDockTrayVisible;
     std::function<void(bool visible)> setIslandVisible;
     std::function<void(const SurfaceSettings& style)> setDockSurface;
@@ -100,9 +103,12 @@ private:
         ActLocalPagePrev,   // 本地壁纸列表上一页
         ActLocalPageNext,   // 本地壁纸列表下一页
         ActSetFit,
-        ActBeautifyTab,   // 桌面美化：切换卡片（param = 卡片下标：0 Dock / 1 灵动岛 / 2 桌面组件 / 3 系统设置）
+        ActBeautifyTab,   // 桌面美化：切换卡片（param = 卡片下标：0 Dock / 1 灵动岛 / 2 任务栏 / 3 桌面图标 / 4 桌面组件 / 5 系统设置）
         ActToggleDock,
         ActToggleHideTaskbar,
+        ActToggleTaskbarTransparent,
+        ActSetTaskbarHideMode,  // param 0 = 自动隐藏 / 1 = 完全隐藏
+        ActSetDesktopIcons,     // param 0 = 显示 / 1 = 双击隐藏 / 2 = 完全隐藏
         ActToggleDockTray,
         ActToggleIsland,
         ActSetSurfaceOpacity,  // param = item*10 + 档位（0 不透明 / 1 半透明 / 2 完全透明）
@@ -295,7 +301,7 @@ private:
     TextRenderer text_;
     bool visible_ = false;
     View view_ = View::Home;
-    int beautifyTab_ = 0;  // 桌面美化：当前切到的卡片（0 Dock / 1 灵动岛 / 2 桌面组件 / 3 系统设置）
+    int beautifyTab_ = 0;  // 桌面美化：当前切到的卡片（0 Dock / 1 灵动岛 / 2 任务栏 / 3 桌面图标 / 4 桌面组件 / 5 系统设置）
 
     std::vector<Hot> hots_;
     int hovered_ = -1;
