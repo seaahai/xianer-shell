@@ -51,8 +51,8 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: XianerShell-win64
-          path: dist/XianerShell-*.zip
+          name: Xianer-win64
+          path: dist/Xianer-*.zip
           if-no-files-found: error
 
       - name: Create GitHub release
@@ -60,13 +60,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = Get-ChildItem dist/XianerShell-*.zip | Select-Object -First 1
+          $zip = Get-ChildItem dist/Xianer-*.zip | Select-Object -First 1
           if (-not $zip) { throw "no zip in dist/" }
           $hash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLower()
           $sum = "$hash  $($zip.Name)"
           $sumFile = "$($zip.FullName).sha256"
           [System.IO.File]::WriteAllText($sumFile, "$sum`n", (New-Object System.Text.UTF8Encoding($false)))
           gh release create "${{ github.ref_name }}" $zip.FullName $sumFile `
-            --title "Xianer Shell ${{ github.ref_name }}" `
+            --title "Xianer ${{ github.ref_name }}" `
             --generate-notes `
             --verify-tag

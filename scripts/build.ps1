@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  本地一键构建 XianerShell（Release）。
+  本地一键构建 Xianer（Release）。
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 .NOTES
@@ -45,7 +45,7 @@ try {
     & $cmake --build --preset $BuildPreset
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 
-    $exe = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "XianerShell.exe" |
+    $exe = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "Xianer.exe" |
         Where-Object { $_.FullName -match "\\Release\\" } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
@@ -53,7 +53,7 @@ try {
         $kb = [math]::Round($exe.Length / 1KB, 0)
         Write-Host "==> OK: $($exe.FullName) ($kb KB)" -ForegroundColor Green
     } else {
-        throw "构建完成但没找到 Release\XianerShell.exe"
+        throw "构建完成但没找到 Release\Xianer.exe"
     }
 }
 finally {

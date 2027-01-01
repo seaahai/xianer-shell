@@ -107,7 +107,7 @@ target_link_libraries(XianerShell PRIVATE
   pdh
 )
 set_target_properties(XianerShell PROPERTIES
-  OUTPUT_NAME "XianerShell"
+  OUTPUT_NAME "Xianer"
 )
 
 if(XIANER_BUILD_TESTS)

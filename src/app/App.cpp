@@ -182,11 +182,14 @@ bool App::CreateHostWindow() {
     wc.hInstance = hinst_;
     wc.lpszClassName = kWindowClass;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+    // 应用图标（res/app.ico，资源 id 101）：以 X 为主元素；加载失败退回系统默认图标
+    icon_ = static_cast<HICON>(LoadImageW(hinst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 0, 0, LR_DEFAULTCOLOR | LR_SHARED));
+    if (!icon_) icon_ = LoadIconW(nullptr, IDI_APPLICATION);
     wc.hIcon = icon_;
+    wc.hIconSm = icon_;
     if (!RegisterClassExW(&wc)) return false;
 
-    hwnd_ = CreateWindowExW(0, kWindowClass, L"Xianer Shell", WS_OVERLAPPEDWINDOW,
+    hwnd_ = CreateWindowExW(0, kWindowClass, L"Xianer", WS_OVERLAPPEDWINDOW,
                             0, 0, 0, 0, nullptr, nullptr, hinst_, this);
     if (!hwnd_) return false;
 
@@ -196,7 +199,7 @@ bool App::CreateHostWindow() {
 
 void App::EnsureTray() {
     if (!tray_) tray_ = std::make_unique<TrayIcon>();
-    tray_->Add(hwnd_, kMsgTray, icon_, L"Xianer Shell");
+    tray_->Add(hwnd_, kMsgTray, icon_, L"Xianer");
 }
 
 void App::InitSettings() {
@@ -317,7 +320,7 @@ void App::ShowDockContextMenu(const DockContextTarget& target) {
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"设置…");
-    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer Shell");
+    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer");
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -580,7 +583,7 @@ void App::ShowTrayMenu() {
         AppendMenuW(menu, MF_STRING | (autoStart ? MF_CHECKED : 0), kCmdAutoStart, L"开机自启");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
-    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer Shell");
+    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 Xianer");
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -771,7 +774,7 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int RunApp(HINSTANCE hinst, int showCmd) {
     log::Init();
-    log::Line(L"Xianer Shell %ls starting", APP_VERSION_W);
+    log::Line(L"Xianer %ls starting", APP_VERSION_W);
     App app(hinst);
     return app.Run(showCmd);
 }

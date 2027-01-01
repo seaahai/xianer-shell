@@ -73,7 +73,7 @@
 
 ## M9 — Shortcut opens the panel + per-item Dock / island appearance
 
-- [x] Desktop shortcut runs `XianerShell.exe --panel`: the first instance opens the panel (首页) right after startup; a second launch (shortcut clicked while the shell is already in the tray) finds the running host window and posts `WM_APP+5` so the existing instance calls `ShowSettings()` instead of starting a second process
+- [x] Desktop shortcut runs `Xianer.exe --panel`: the first instance opens the panel (首页) right after startup; a second launch (shortcut clicked while the shell is already in the tray) finds the running host window and posts `WM_APP+5` so the existing instance calls `ShowSettings()` instead of starting a second process
 - [x] 桌面美化: each desktop element (Dock, 灵动岛) now has its own appearance block — opacity 不透明 / 半透明 / 完全透明 (`dock.opacity` / `island.opacity`: 1.0 / 0.5 / 0.0; `clear` draws no background, icons and text stay) and 横向 / 纵向 position offsets (`dock.offset_x/offset_y`, `island.offset_x/offset_y`, 8 logical px per click, click the value to reset to 0, clamped to ±800 logical px and to the monitor by the window)
 - [x] Settings JSON keeps the new fields under `dock` and `island` (unknown values fall back to opaque / 0); the shortcuts/tray path is unchanged otherwise
 - [x] Local check: `XianerSettingsTests` passes; a click-through script on the Release build verifies Dock/island opacity chips, 横向/纵向 steppers and click-to-zero against `settings.json` and the live windows (`Dock: surface …`, `Island: surface …` in the log), `--panel` opens the panel at startup and a second launch logs `Another instance is running, asked … to open the panel (ok)`
@@ -100,3 +100,8 @@
 - [x] Clicking 下载 4K 原图 opens that link in the default browser: the site checks and consumes today's quota, records stats and 302s to the real 4K URL; the modal shows 今日 4K 原图剩余 N 次 (decremented locally after opening) and blocks with the site's quota message when 0; a wallpaper without a 4K link shows 这张壁纸没有配置 4K 原图下载链接
 - [x] Local `SaveOriginal` worker job / Downloads folder copy removed
 
+## M13 — Renamed to Xianer + X app icon
+
+- [x] The app is called **Xianer**: `CMakeLists.txt` emits `Xianer.exe`, the tray tip / host window title / exit menu / startup log / beautify footer say Xianer, and the packaging, benchmark and CI scripts plus workflow artifacts/releases use `Xianer.exe` / `Xianer-<version>-win64.zip`
+- [x] New app icon made of a gold **X** (two rounded diagonal bars, gold gradient with soft glow on a dark rounded square) in `res/app.png` (1024²) and `res/app.ico` (256/128/64/48/32/24/16), compiled in as resource `101` and used for the host window, the panel window and the desktop shortcut
+- [x] Desktop shortcut renamed to `Xianer.lnk` (same `--panel` launch); internal ids deliberately stay as they are (CMake target `XianerShell`, data dir `%LOCALAPPDATA%\XianerShell`, window class `XianerShell.*`, mutex / credential target / autostart value names) so existing settings, caches and logins keep working

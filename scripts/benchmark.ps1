@@ -4,7 +4,7 @@
   在当前机器上测量 Xianer Shell 的发布包体积与空闲常驻开销，输出 Markdown 表格。
 .DESCRIPTION
   用一份临时设置（Dock + 灵动岛 + 托盘区镜像开启、固定项取内置默认）启动 Release 版
-  XianerShell.exe：等镜像线程发布第一份快照后再静置若干秒，然后在一个采样窗口内统计
+  Xianer.exe：等镜像线程发布第一份快照后再静置若干秒，然后在一个采样窗口内统计
   空闲 CPU（进程 CPU 时间增量 / 窗口时长）、工作集、私有字节、线程数、句柄数、进程数。
   结束后结束该进程并恢复原来的 settings.json。用于 docs/PERFORMANCE.md 的可复现记录。
 .PARAMETER Configuration
@@ -33,16 +33,16 @@ $settingsPath = $null
 $settingsBackup = $null
 $logPath = $null
 try {
-    if (Get-Process -Name "XianerShell" -ErrorAction SilentlyContinue) {
-        throw "XianerShell.exe 正在运行：请先从托盘菜单退出，再运行基准测试。"
+    if (Get-Process -Name "Xianer" -ErrorAction SilentlyContinue) {
+        throw "Xianer.exe 正在运行：请先从托盘菜单退出，再运行基准测试。"
     }
 
     # 与 package.ps1 相同的产物定位逻辑（VS 多配置 / Ninja 单配置都支持）
-    $candidates = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "XianerShell.exe" -ErrorAction SilentlyContinue |
+    $candidates = Get-ChildItem -Path (Join-Path $root "build") -Recurse -Filter "Xianer.exe" -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch "\\package\\" }
     $exe = $candidates | Where-Object { $_.FullName -match "\\$Configuration\\" } | Select-Object -First 1
     if (-not $exe) { $exe = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
-    if (-not $exe) { throw "未找到 XianerShell.exe，请先运行 scripts\build.ps1。" }
+    if (-not $exe) { throw "未找到 Xianer.exe，请先运行 scripts\build.ps1。" }
 
     $local = Join-Path $env:LOCALAPPDATA "XianerShell"
     if (-not (Test-Path $local)) { New-Item -ItemType Directory -Path $local | Out-Null }
@@ -61,7 +61,7 @@ try {
     # 等到镜像线程发布第一份快照（Dock 上的任务栏项与托盘项都到位）
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline) {
-        if ($proc.HasExited) { throw "XianerShell.exe 启动后立即退出（exit code $($proc.ExitCode)）。" }
+        if ($proc.HasExited) { throw "Xianer.exe 启动后立即退出（exit code $($proc.ExitCode)）。" }
         if (Test-Path $logPath) {
             $text = Get-Content -Path $logPath -Raw -ErrorAction SilentlyContinue
             if ($text -and $text -match "Mirror: applied generation") { break }
@@ -72,7 +72,7 @@ try {
     Start-Sleep -Seconds $SettleSeconds
 
     $proc.Refresh()
-    if ($proc.HasExited) { throw "XianerShell.exe 在采样前退出。" }
+    if ($proc.HasExited) { throw "Xianer.exe 在采样前退出。" }
     $wsMb = [math]::Round($proc.WorkingSet64 / 1MB, 1)
     $privMb = [math]::Round($proc.PrivateMemorySize64 / 1MB, 1)
     $threads = $proc.Threads.Count
@@ -81,15 +81,15 @@ try {
     $t0 = Get-Date
     Start-Sleep -Seconds $SampleSeconds
     $proc.Refresh()
-    if ($proc.HasExited) { throw "XianerShell.exe 在采样期间退出。" }
+    if ($proc.HasExited) { throw "Xianer.exe 在采样期间退出。" }
     $cpu1 = $proc.TotalProcessorTime.TotalSeconds
     $elapsed = ((Get-Date) - $t0).TotalSeconds
     $cpuUsed = [math]::Round($cpu1 - $cpu0, 3)
     $cpuPct = [math]::Round(($cpu1 - $cpu0) / $elapsed * 100.0, 2)
-    $procs = @(Get-Process -Name "XianerShell" -ErrorAction SilentlyContinue).Count
+    $procs = @(Get-Process -Name "Xianer" -ErrorAction SilentlyContinue).Count
 
     $exeBytes = (Get-Item $exe.FullName).Length
-    $zip = Get-ChildItem -Path (Join-Path $root "dist") -Filter "XianerShell-*.zip" -ErrorAction SilentlyContinue |
+    $zip = Get-ChildItem -Path (Join-Path $root "dist") -Filter "Xianer-*.zip" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $zipBytes = if ($zip) { $zip.Length } else { 0 }
 
@@ -107,7 +107,7 @@ try {
     $lines += "| CPU | $($cpu.Name) ($($cpu.NumberOfCores) cores / $($cpu.NumberOfLogicalProcessors) threads) |"
     $lines += "| Memory | $ramGb GB |"
     $lines += "| GPU | $($gpus -join ', ') |"
-    $lines += "| ``XianerShell.exe`` | $('{0:N0}' -f $exeBytes) bytes ($([math]::Round($exeBytes / 1KB)) KB) |"
+    $lines += "| ``Xianer.exe`` | $('{0:N0}' -f $exeBytes) bytes ($([math]::Round($exeBytes / 1KB)) KB) |"
     if ($zip) {
         $lines += "| Package zip (``$($zip.Name)``) | $('{0:N0}' -f $zipBytes) bytes ($([math]::Round($zipBytes / 1KB)) KB) |"
     }

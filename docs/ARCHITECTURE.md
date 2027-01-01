@@ -18,7 +18,7 @@ A desktop shell that is **smoother and lighter than comparable shells** while co
 
 ## Process and thread model
 
-Single process `XianerShell.exe`:
+Single process `Xianer.exe`:
 
 | Thread | Responsibility |
 |---|---|

@@ -32,7 +32,7 @@ Measured on the first green CI build (run [52970687641](https://github.com/seaah
 
 | Metric | Value |
 |---|---|
-| `XianerShell.exe` | 164,864 bytes (161 KB) |
+| `Xianer.exe` | 164,864 bytes (161 KB) |
 | Release zip (`XianerShell-0.1.0-win64.zip`) | ~87.6 KB |
 | CI job time (configure + build + package) | ~38 s |
 | Runtime dependencies | none (user32, shell32 only) |
@@ -45,7 +45,7 @@ Measured on Windows with the CI artifact (`ae381f9`, run 52971960645), 3840×216
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 175,616 bytes (171.5 KB) | ≤ 5 MB |
+| `Xianer.exe` | 175,616 bytes (171.5 KB) | ≤ 5 MB |
 | Working set (tray + GPU dock) | 47.3 MB | ≤ 60 MB full, ~40 MB baseline |
 | Private bytes | 55 MB | — |
 | Threads / handles | 21 / ~370 | — |
@@ -58,7 +58,7 @@ Local build on the development machine (same display setup, MSVC 19.44.35230 / W
 
 | Metric | Value |
 |---|---|
-| `XianerShell.exe` | 174,592 bytes (170.5 KB) |
+| `Xianer.exe` | 174,592 bytes (170.5 KB) |
 | Working set | 42.4 MB |
 | Private bytes | 53.9 MB |
 | Threads | 20 |
@@ -72,7 +72,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, 5 icons), `102fd
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 192,512 bytes (188 KB) | ≤ 5 MB |
+| `Xianer.exe` | 192,512 bytes (188 KB) | ≤ 5 MB |
 | Package zip | 101,891 bytes (99.5 KB) | ≤ 3 MB |
 | Working set (dock + 5 icon surfaces) | 52.5 MB | ≤ 60 MB full, ~40 MB baseline |
 | Private bytes | 59.1 MB | — |
@@ -89,7 +89,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, 5 default dock i
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 399,872 bytes (390.5 KB) | ≤ 5 MB |
+| `Xianer.exe` | 399,872 bytes (390.5 KB) | ≤ 5 MB |
 | Package zip | 191,047 bytes (186.6 KB) | ≤ 3 MB |
 | Working set (dock + 5 icon surfaces + settings) | 52.6 MB | ≤ 60 MB full, ~40 MB baseline |
 | Private bytes | 60.2 MB | — |
@@ -107,7 +107,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, 5 default dock i
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 506,880 bytes (495 KB) | ≤ 5 MB |
+| `Xianer.exe` | 506,880 bytes (495 KB) | ≤ 5 MB |
 | Package zip | 240,700 bytes (235 KB) | ≤ 3 MB |
 | Working set, dock + settings (baseline) | 55.3 MB | ≤ 60 MB full, ~40 MB baseline |
 | Working set, + settings panel open | 61.3 MB (+6.0) | — |
@@ -134,7 +134,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 677,888 bytes (662 KB) | ≤ 5 MB |
+| `Xianer.exe` | 677,888 bytes (662 KB) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 319,587 bytes (312 KB) | ≤ 3 MB |
 | Working set, dock + 5 pinned + 3 mirrored tiles | 65.6 MB | ≤ 60 MB full, ~40 MB baseline |
 | Private bytes, same | 61.5–62.8 MB | — |
@@ -157,7 +157,7 @@ Notes:
 - Account (device-code login) adds no resident cost: the token lives in Credential Manager, settings cache a ~120-byte `account` block, and the only runtime state is a 1 Hz timer while a login is waiting (killed on success/cancel/expiry).
 - The exe grew from 495 KB to 662 KB (account HTTP/settings cache, launchpad window + icon cache, start-menu index, taskbar mirror, UI Automation client).
 
-What the end-to-end tests verify on the real binary (all run locally with `XianerShell.exe` built in Release):
+What the end-to-end tests verify on the real binary (all run locally with `Xianer.exe` built in Release):
 
 - `mirror_e2e.py`: UIA snapshot published on startup (4→5 buttons when Paint launches, dropped back when it closes); dock grows/shrinks by exactly one 68-logical-px tile per mirrored button; mirrored Paint icon extracted (`画图`) and rendered; clicking the mirrored tile switches the foreground window to Paint through `Mirror: activate UIA … -> ok`; a running pinned app (Notepad) is de-duplicated (same tile count, no duplicate icon extraction); hiding the dock logs `Mirror: worker stopped` and no UIA scan happens while it is hidden; showing the dock restarts the worker and picks up the running app; `XIANER_MIRROR_MODE=windows` runs the whole flow through `EnumWindows` (5 windows in 0–1 ms, window-handle activation succeeds).
 - Regression: `XianerSettingsTests` (including new `MirrorDisplayName` / AUMID / diff unit tests), `panel_e2e.py`, `settings_e2e.py`, `live_panel_e2e.py` (real xianer.vip API), `account_e2e.py` (mock device-auth server, Credential Manager round-trip) and `launchpad_e2e.py` all pass with the mirror running.
@@ -176,7 +176,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 778,752 bytes (760.5 KB) | ≤ 5 MB |
+| `Xianer.exe` | 778,752 bytes (760.5 KB) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 368,426 bytes (360 KB) | ≤ 3 MB |
 | Working set, island hidden (dock + mirror) | 65.6 MB | ≤ 70 MB |
 | Working set, island sliver / capsule / expanded | 73.8 / 74.3 / 74.8 MB | ≤ 80 MB |
@@ -212,7 +212,7 @@ Measured on the development machine (3840×2160 @ 150% scaling, Windows 11 build
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 800,256 bytes (781.5 KB) | ≤ 5 MB |
+| `Xianer.exe` | 800,256 bytes (781.5 KB) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 381,099 bytes (372 KB) | ≤ 3 MB |
 | Baseline before opening the launchpad (dock + island) | WS 73.8 MB, private 63.8 MB, 33 threads | — |
 | Launchpad open, cold run (95 icons extracted + prefetched, 3 surfaces) | WS 86.9 MB (+13.1), private 73.8 MB (+10.0), 35 threads, 845 handles | — |
@@ -250,7 +250,7 @@ Measured on the development machine (single monitor `\\.\DISPLAY1`, 3840×2160 @
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 825,344 bytes (806 KB) | ≤ 5 MB |
+| `Xianer.exe` | 825,344 bytes (806 KB) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 393,437 bytes (384 KB) | ≤ 3 MB |
 | Resident cost of the monitor module | none — `EnumerateMonitors()` is only called when the tray menu opens; windows cache one `MonitorInfo` (handle, two RECTs, two UINTs, device string) | — |
 | Settled cost of a DPI change | one layout pass + icon re-extraction on the icon worker thread; no polling timer | — |
@@ -290,7 +290,7 @@ Single-monitor machine, so the multi-monitor and DPI numbers above were verified
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 861,696 bytes (842 KB) | ≤ 5 MB |
+| `Xianer.exe` | 861,696 bytes (842 KB) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 409,969 bytes (400 KB) | ≤ 3 MB |
 | Working set, idle (Dock 5 pinned + 4 mirrored + 4 tray tiles, island, tray icon) | 82.2 MB (81.9–82.2 across runs) | ≤ 85 MB full |
 | Private bytes | 65.7 MB (66–67 across runs) | — |
@@ -340,7 +340,7 @@ Before this change each window kept one `ID2D1Bitmap` per item: 95 launchpad ico
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 891,392 bytes (870 KB) — +29.7 KB over 842 KB (atlas packer + GPU atlas + shared asset cache) | ≤ 5 MB |
+| `Xianer.exe` | 891,392 bytes (870 KB) — +29.7 KB over 842 KB (atlas packer + GPU atlas + shared asset cache) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 424,232 bytes (414 KB) | ≤ 3 MB |
 | Atlas texture memory, Dock / Launchpad | ≤ 1024² × 4 B = 4 MB per page × 2 pages (8 MB ceiling, allocated on demand) | bounded |
 | Atlas texture memory, Panel | ≤ 2048² × 4 B = 16 MB per page × 2 pages (32 MB ceiling, allocated on demand) | bounded |
@@ -365,7 +365,7 @@ Measured on the reference machine (3840×2160 @ 150%, Windows 11 build 26300), l
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 900,096 bytes (879 KB) — +8.7 KB over the atlas build (taskbar_hide + start/peek tiles) | ≤ 5 MB |
+| `Xianer.exe` | 900,096 bytes (879 KB) — +8.7 KB over the atlas build (taskbar_hide + start/peek tiles) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 428,249 bytes (418 KB) | ≤ 3 MB |
 | Dock model | +2 fixed items (start tile 56 logical px + show-desktop strip 10 logical px); width +90 logical px vs M5 | — |
 | Resident cost of `services/taskbar_hide` | none while idle — two bools + one saved-rect list; `ShowWindow`/`SetWindowPos` are quick messages, no thread, no timer | — |
@@ -397,7 +397,7 @@ Measured on the development machine (3840×2160 @ 150%), local Release build, `m
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 947,712 bytes (925.5 KB) — +47.6 KB over M6 (panel rewrite: hero carousel, search EDIT, beautify view, resize/maximize plumbing) | ≤ 5 MB |
+| `Xianer.exe` | 947,712 bytes (925.5 KB) — +47.6 KB over M6 (panel rewrite: hero carousel, search EDIT, beautify view, resize/maximize plumbing) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 445,940 bytes (435.5 KB) | ≤ 3 MB |
 | Host ready (tray + dock + island up) | 387 ms | ≤ 300 ms to tray-ready* |
 | Baseline (dock + mirror + island sliver) | WS 72.8 MB, private 67.1 MB, 33 threads, 770 handles | ≤ 80 MB |
@@ -420,7 +420,7 @@ Measured on the development machine (3840×2160 @ 150%), local Release build, `m
 
 | Metric | Value | Target |
 |---|---|---|
-| `XianerShell.exe` | 950,272 bytes (928.0 KB) — +2.6 KB over M7 (home view, website-style grid, EDIT subclass, featured URL) | ≤ 5 MB |
+| `Xianer.exe` | 950,272 bytes (928.0 KB) — +2.6 KB over M7 (home view, website-style grid, EDIT subclass, featured URL) | ≤ 5 MB |
 | Package zip (`XianerShell-0.1.0-win64.zip`) | 448,223 bytes (437.7 KB) | ≤ 3 MB |
 | Host ready (tray + dock + island up) | 335 ms | ≤ 300 ms to tray-ready* |
 | Baseline (dock + mirror + island sliver) | WS 67.4 MB, 0.78% idle CPU over 10 s | ≤ 80 MB |

@@ -200,6 +200,8 @@ bool PanelWindow::EnsureWindow() {
     wc.hInstance = hinst_;
     wc.lpszClassName = kPanelClass;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = static_cast<HICON>(LoadImageW(hinst_, MAKEINTRESOURCEW(101), IMAGE_ICON, 0, 0, LR_DEFAULTCOLOR | LR_SHARED));
+    wc.hIconSm = wc.hIcon;
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
         log::Line(L"Panel: RegisterClassEx failed: %lu", GetLastError());
         return false;
@@ -1401,7 +1403,7 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
     }
 
     // footer
-    Label(dc, L"Xianer Shell · xianer.vip 桌面端 · 设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json",
+    Label(dc, L"Xianer · xianer.vip 桌面端 · 设置实时保存到 %LOCALAPPDATA%\\XianerShell\\settings.json",
           D2D1::RectF(24.0f, uiH_ - 36.0f, uiW_ - 24.0f, uiH_ - 12.0f), 11.0f, 400, White(0.35f),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 }
