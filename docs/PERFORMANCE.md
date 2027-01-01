@@ -333,3 +333,28 @@ Run on the reference machine with the real Windows notification area, all assert
 ### Regressions run after this change (all pass)
 
 `XianerSettingsTests` (new `TestTrayMirrorHelpers`: `TrayCleanName`, `TrayGlyphFromText`, `TrayItemId`, `MirrorTrayItemsEqual`; `TestSettingsDockTray`: default true, round-trip, missing field, wrong type; extended `TestSysMonitor` and `TestIslandFormat` for the disk line), `tray_e2e.py`, `mirror_e2e.py`, `island_e2e.py`, `dockmenu_e2e.py`, `panel_e2e.py`, `launchpad_e2e.py`, `launchpad_anim_e2e.py`, `settings_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py`, `live_panel_e2e.py`, `display_e2e.py`. Screenshots kept: `island_e2e_media.png` (expanded island with the disk line), `tray_*.png`.
+
+## M1 follow-up — generic icon/thumbnail atlas cache
+
+Before this change each window kept one `ID2D1Bitmap` per item: 95 launchpad icons (72×72), ~15 dock icons at 79–105 px and up to 36 panel thumbnails (360×203). The panel's thumbnail LRU alone was 36 × 360 × 203 × 4 ≈ 10.5 MB of textures, and every window duplicated its own pixel cache and extraction path. They now share one asset cache and draw from per-window GPU bitmap atlases.
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 891,392 bytes (870 KB) — +29.7 KB over 842 KB (atlas packer + GPU atlas + shared asset cache) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 424,232 bytes (414 KB) | ≤ 3 MB |
+| Atlas texture memory, Dock / Launchpad | ≤ 1024² × 4 B = 4 MB per page × 2 pages (8 MB ceiling, allocated on demand) | bounded |
+| Atlas texture memory, Panel | ≤ 2048² × 4 B = 16 MB per page × 2 pages (32 MB ceiling, allocated on demand) | bounded |
+| Panel live thumbnail count | 18 sprites max in the atlas (was 36 bitmaps), 12 per page | bounded, LRU |
+| Shared memory cache budget | 24 MB / 512 entries default (LRU, exact-cost accounting: pixels + key + header) | bounded |
+| Launchpad disk cache footprint (95 apps, 72 px) | unchanged ≈ 2.3 MB, one file per app in `cache\icons\72` | — |
+| Panel thumbnail disk cache | one `.thumb` per id in `cache\thumbs`, pixel data downscaled to long edge ≤ 512 (was full decode) | — |
+| Working set / idle CPU | no new threads, timers or idle redraws; textures are released when a window hides | unchanged |
+
+Notes:
+
+- **Why an atlas**: 12 thumbnails per panel page + 18 live sprites as separate bitmaps meant 18 driver texture objects and 18 draw-state switches; one 2048² atlas is a single texture, one bitmap bind, and `DrawBitmap` with a source rect is the same GPU cost. Icons in the Dock (one per tile surface) and launchpad (28 per page) likewise share one 1024² atlas per window, so adding an icon no longer allocates a texture.
+- **Packing and eviction**: shelf packing with a 1 px transparent border (no bilinear bleeding), 2 pages per atlas, whole-page LRU when full. Evicted keys are reported back to the window: the Dock falls back to its glyph/placeholder rendering (its handful of tiles never fill two 1024² pages in practice), the launchpad re-queues the app and re-fetches from the shared memory cache, the panel drops the thumbnail entry and re-inserts from `Peek` or queues a `FetchThumb`. A page that becomes empty bumps its epoch so the GPU texture is recreated on next use.
+- **Shared cache**: `SharedAssetCache()` (24 MB / 512 entries) lets the Dock and launchpad reuse each other's extracted icons and the panel reuse thumbnails within a process. Disk I/O stays on worker threads; the UI thread only calls the memory-only `Peek`. `AssetDiskCache::Store` keeps the old atomic temp-file + `FlushFileBuffers` + `MoveFileEx` pattern and validates magic, version, kind, dimensions, pixel-size, stamp and key on load, so corrupt or stale files are just misses.
+- **Cache migration**: the icon cache moved from `cache\launchpad\icons\<key>.bin` to `cache\icons\<sizePx>\<key>.bin` (magic `XAST`, `XLIC` files are ignored) so the launchpad's `Prune` can only delete 72 px icons and never touches the Dock's 79/105 px icons. Old thumbnail files have the old format and are treated as misses once.
+- **Verification**: `XianerSettingsTests` adds `TestAtlasPacker` (shelf wrapping, page rollover, full-page LRU eviction with epoch bump, remove/clear epochs, multi-page touch, 120-op randomized stress), `TestAssetCache` (stamps, key normalisation, encode/decode round-trip, rejection of bad magic/version/kind/huge dimensions/oversized keys/truncated or trailing bytes, per-size disk isolation, stamp invalidation, corrupt-file miss, prune), `TestDownscalePixels` (area-average 2×2→1×1, 4×2→2×1, passthrough, invalid input) and `TestAssetMemoryCache` (hit/miss stats, stamp/kind/size separation, entry and byte LRU, oversize rejection, disk back-fill, stamp-0 no-disk rule).
+- **End-to-end checks**: `launchpad_anim_e2e.py` (95 extracted → 95 files in `cache\icons\72`, same-process 95 memory hits, new process 95 disk hits, prune of 1 stale file, slide frames pixel-identical), `panel_e2e.py` (12 thumbnails written, same ids served from memory with no duplicate downloads), `live_panel_e2e.py` (24 thumbnails cached across two pages), `display_e2e.py` (Dock icons at 105×105/79×79 after DPI changes render from the resized atlas), plus `settings_e2e.py`, `dockmenu_e2e.py`, `mirror_e2e.py`, `tray_e2e.py`, `island_e2e.py`, `launchpad_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py` — all pass.

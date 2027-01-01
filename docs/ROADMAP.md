@@ -13,7 +13,7 @@
 - [x] App icon extraction on a worker thread (`IShellItemImageFactory`) and click-to-launch
 - [x] Settings store: JSON, atomic replace, corrupt-file backup, debounced save (dock visibility/pins + wallpaper fields)
 - [x] Settings panel and DirectWrite text rendering (toggles, Dock item management, wallpaper picker)
-- [ ] Generic icon/thumbnail atlas cache
+- [x] Generic icon/thumbnail atlas cache (`AtlasPacker` + `BitmapAtlas` GPU atlases with page LRU, shared `AssetMemoryCache` LRU + `AssetDiskCache`; Dock icons, launchpad icons and panel thumbnails all draw from atlases, disk cache keyed by source stamp, stale entries pruned)
 - [x] Static wallpaper: local file to desktop via `IDesktopWallpaper`, tray picker and fit presets, applied on a worker thread
 - [x] Online library backed by xianer.vip REST API, thumbnail cache (`/wp-json/xianer/v1/wallpapers`, disk + LRU thumbnails, original download)
 

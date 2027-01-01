@@ -29,7 +29,6 @@ constexpr float kGridY = 100.0f;
 constexpr float kIconBox = 96.0f;
 constexpr float kIconArt = 64.0f;
 constexpr float kTileHoverH = 132.0f;
-constexpr int kIconPixels = 72;
 constexpr UINT kMsgIconReady = WM_APP + 400;
 constexpr UINT_PTR kTimerAnim = 1;
 constexpr ULONGLONG kAppsCacheMs = 30000;
@@ -54,7 +53,8 @@ D2D1_RECT_F TileRect(int slot) {
 
 }  // namespace
 
-LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst) : hinst_(hinst), diskCache_(IconCacheDir()) {}
+LaunchpadWindow::LaunchpadWindow(HINSTANCE hinst)
+    : hinst_(hinst), diskCache_(AssetKind::Icon, kIconPixels) {}
 
 LaunchpadWindow::~LaunchpadWindow() {
     StopWorker();
@@ -156,6 +156,7 @@ void LaunchpadWindow::ReleaseRenderer() {
     animDir_ = 0;
     iconsDirty_ = false;
     icons_.clear();
+    atlas_.Release();
     pages_[0].Destroy();
     pages_[1].Destroy();
     surface_.Destroy();
@@ -289,7 +290,13 @@ void LaunchpadWindow::EnsurePageIcons() {
         const int end = std::min<int>(begin + kPerPage, total);
         for (int pos = begin; pos < end; ++pos) {
             const int appIndex = order_[static_cast<size_t>(pos)];
-            if (icons_.find(appIndex) != icons_.end()) continue;
+            auto have = icons_.find(appIndex);
+            if (have != icons_.end()) {
+                if (atlas_.Alive(have->second)) continue;
+                icons_.erase(have);          // 图集页被回收：重新排队（内存/磁盘缓存命中，不用重新提取）
+                requested_.erase(appIndex);
+                have = icons_.end();
+            }
             if (!requested_.insert(appIndex).second) continue;
             IconJob job;
             job.generation = iconGen_;
@@ -492,22 +499,18 @@ void LaunchpadWindow::WorkerMain() {
             jobs_.pop_front();
         }
 
+        // 通用图标缓存：内存 LRU → 磁盘 → Shell 提取；命中前两者都不调用 IShellItemImageFactory
         IconPixels px;
-        const uint64_t stamp = IconCacheStamp(job.path);
-        auto cached = iconCache_.find(job.path);
-        if (cached != iconCache_.end() && cached->second.stamp == stamp && !cached->second.px.empty()) {
-            px = cached->second.px;
+        const uint64_t stamp = AssetFileStamp(job.path);
+        const AssetHit hit = SharedAssetCache().Load(AssetKind::Icon, job.path, kIconPixels, stamp, px, &diskCache_);
+        if (hit == AssetHit::Memory) {
             ++memHits;
-        } else if (stamp != 0 && diskCache_.Load(job.path, stamp, px)) {
-            iconCache_[job.path] = MemIcon{stamp, px};  // 命中磁盘缓存：不再调用 IShellItemImageFactory
+        } else if (hit == AssetHit::Disk) {
             ++diskHits;
         } else {
             ExtractShellIcon(job.path, kIconPixels, px);
             ++extracted;
-            if (!px.empty()) {
-                iconCache_[job.path] = MemIcon{stamp, px};
-                if (stamp != 0) diskCache_.Store(job.path, stamp, px);
-            }
+            if (!px.empty()) SharedAssetCache().Store(AssetKind::Icon, job.path, kIconPixels, stamp, px, &diskCache_);
         }
         IconReady readyItem;
         readyItem.generation = job.generation;
@@ -547,14 +550,11 @@ void LaunchpadWindow::OnIconReady() {
     for (IconReady& r : batch) {
         if (r.generation != iconGen_) continue;  // 窗口已关闭/重开，旧结果丢弃
         if (r.px.empty()) continue;
-        const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-        ComPtr<ID2D1Bitmap> bmp;
-        const HRESULT hr = renderer_->dc()->CreateBitmap(
-            D2D1::SizeU(static_cast<UINT>(r.px.width), static_cast<UINT>(r.px.height)), r.px.bgra.data(),
-            static_cast<UINT32>(r.px.width) * 4, &props, bmp.Put());
-        if (FAILED(hr)) continue;
-        icons_[r.index] = std::move(bmp);
+        const std::wstring key = AssetIconKey(r.path, kIconPixels);
+        AtlasSprite sprite;
+        std::vector<std::wstring> evicted;
+        if (!atlas_.Insert(*renderer_, key, r.px, &sprite, &evicted)) continue;
+        icons_[r.index] = sprite;
         // 预取其它页的图标只更新缓存，不触发当前页重画
         if (onCurrentPage(r.index)) {
             if (animating_) {
@@ -814,11 +814,10 @@ bool LaunchpadWindow::RenderPage(Surface& surf, int pageIndex) {
             FillRound(dc, box, 20.0f, hov ? White(0.13f) : White(0.07f));
 
             auto it = icons_.find(appIndex);
-            if (it != icons_.end() && it->second) {
+            if (it != icons_.end() && atlas_.Alive(it->second)) {
                 const float ix = x + (kCellW - kIconArt) * 0.5f;
                 const float iy = y + 6.0f + (kIconBox - kIconArt) * 0.5f;
-                dc->DrawBitmap(it->second.Get(), D2D1::RectF(ix, iy, ix + kIconArt, iy + kIconArt), 1.0f,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                atlas_.Draw(dc, it->second, D2D1::RectF(ix, iy, ix + kIconArt, iy + kIconArt));
             }
             const std::wstring& name = apps_[static_cast<size_t>(appIndex)].name;
             Label(dc, name, D2D1::RectF(x + 6.0f, y + 106.0f, x + kCellW - 6.0f, y + 130.0f), 12.0f, 400,

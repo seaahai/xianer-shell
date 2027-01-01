@@ -11,8 +11,10 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "core/atlas.h"
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
@@ -103,7 +105,7 @@ private:
         std::wstring title;
         std::wstring error;
         LibraryPage page;
-        DecodedImage image;
+        IconPixels image;
         std::wstring path;
         int loginGen = 0;
         DeviceLogin login;
@@ -114,7 +116,7 @@ private:
     };
 
     struct ThumbEntry {
-        ComPtr<ID2D1Bitmap> bitmap;
+        AtlasSprite sprite;
         ULONGLONG lastUse = 0;
     };
 
@@ -164,8 +166,10 @@ private:
     WorkerResult FetchPageJob(const WorkerJob& job) const;
     WorkerResult FetchThumbJob(const WorkerJob& job) const;
     WorkerResult DownloadJob(const WorkerJob& job) const;
-    ComPtr<ID2D1Bitmap> CreateBitmapFromDecoded(const DecodedImage& image);
-    void InsertThumb(long long id, ComPtr<ID2D1Bitmap> bitmap);
+    // 把缩略图像素插入图集并记入缩略图 LRU（超出条数时移除最久未用的一项）
+    bool InsertThumb(long long id, const IconPixels& px);
+    // 确保第 index 张卡片的缩略图精灵可绘制：失效时先试内存缓存，未命中则重新排队让工作线程取
+    bool EnsureCardSprite(size_t index);
 
     // 账号（设备码登录）
     enum class LoginStage { Idle, Requesting, Waiting };
@@ -201,7 +205,9 @@ private:
     std::wstring libraryError_;
     int requestedPage_ = 1;
     int pageGen_ = 0;
-    std::vector<ComPtr<ID2D1Bitmap>> cardBitmaps_;
+    std::vector<AtlasSprite> cardSprites_;  // 当前页每张卡片的图集精灵
+    BitmapAtlas atlas_{2048, 2, 1};         // 缩略图图集（2048² 页，最多 2 页，1px 透明边框）
+    std::unordered_set<long long> thumbPending_;  // 已排队等缩略图的壁纸 id
     ComPtr<ID2D1RoundedRectangleGeometry> cardClip_;
     int downloadingIndex_ = -1;
     long long downloadingId_ = 0;

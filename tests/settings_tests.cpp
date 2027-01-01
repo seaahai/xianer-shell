@@ -9,12 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include "core/atlas_packer.h"
 #include "core/json.h"
 #include "platform/monitor.h"
 #include "services/account.h"
 #include "services/app_index.h"
 #include "services/autostart.h"
-#include "services/icon_cache.h"
+#include "services/asset_cache.h"
 #include "services/media_session.h"
 #include "services/online_library.h"
 #include "services/settings.h"
@@ -1004,31 +1005,26 @@ void TestLaunchpadAnim() {
     LaunchpadSlideOffsets(0.5f, 1, 1240.0f, nullptr, nullptr);  // 允许空输出指针
 }
 
-void TestIconCache() {
-    using xs::IconCacheDecode;
-    using xs::IconCacheEncode;
-    using xs::IconCacheKey;
-    using xs::IconCacheRecord;
-    using xs::IconCacheStamp;
-    using xs::IconDiskCache;
-    using xs::IconPixels;
+xs::IconPixels MakeTestPixels(int w, int h, uint8_t seed) {
+    xs::IconPixels px;
+    px.width = w;
+    px.height = h;
+    px.bgra.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+    for (size_t i = 0; i < px.bgra.size(); ++i) {
+        px.bgra[i] = static_cast<uint8_t>((i * 7 + seed) & 0xFF);
+    }
+    return px;
+}
 
-    // key：大小写与斜杠归一，固定 16 位十六进制，不同路径不同
-    const std::wstring k1 = IconCacheKey(L"C:\\Apps\\Foo.lnk");
-    const std::wstring k2 = IconCacheKey(L"c:/apps/foo.LNK");
-    CHECK(k1.size() == 16);
-    CHECK(k1 == k2);
-    CHECK(k1 != IconCacheKey(L"C:\\Apps\\Bar.lnk"));
-    for (wchar_t c : k1) CHECK((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F'));
+void TestAssetCache() {
+    using namespace xs;
 
+    // 指纹：文件大小 + 修改时间；文本（URL）指纹确定且区分内容；空串/不存在返回 0
     wchar_t tmp[MAX_PATH]{};
     GetTempPathW(MAX_PATH, tmp);
-    const std::wstring base = std::wstring(tmp) + L"xianer_iconcache_" + std::to_wstring(GetCurrentProcessId());
-    const std::wstring srcDir = base + L"\\src";
-    const std::wstring cacheDir = base + L"\\cache\\icons";
+    const std::wstring base = std::wstring(tmp) + L"xianer_assetcache_" + std::to_wstring(GetCurrentProcessId());
     CreateDirectoryW(base.c_str(), nullptr);
-    CreateDirectoryW(srcDir.c_str(), nullptr);
-    const std::wstring src = srcDir + L"\\Fake App.lnk";
+    const std::wstring src = base + L"\\Fake App.lnk";
     {
         HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         CHECK(h != INVALID_HANDLE_VALUE);
@@ -1039,68 +1035,91 @@ void TestIconCache() {
             CloseHandle(h);
         }
     }
-    const uint64_t stamp1 = IconCacheStamp(src);
+    const uint64_t stamp1 = AssetFileStamp(src);
     CHECK(stamp1 != 0);
-    CHECK(IconCacheStamp(srcDir + L"\\missing.lnk") == 0);
-    CHECK(IconCacheStamp(L"") == 0);
+    CHECK(AssetFileStamp(base + L"\\missing.lnk") == 0);
+    CHECK(AssetFileStamp(L"") == 0);
+    CHECK(AssetTextStamp(L"") == 0);
+    CHECK(AssetTextStamp(L"https://xianer.vip/t1.jpg") != 0);
+    CHECK(AssetTextStamp(L"https://xianer.vip/t1.jpg") == AssetTextStamp(L"https://xianer.vip/t1.jpg"));
+    CHECK(AssetTextStamp(L"https://xianer.vip/t1.jpg") != AssetTextStamp(L"https://xianer.vip/t2.jpg"));
 
-    // encode / decode 往返
-    IconPixels px;
-    px.width = 4;
-    px.height = 3;
-    px.bgra.assign(static_cast<size_t>(4 * 3 * 4), 0);
-    for (size_t i = 0; i < px.bgra.size(); ++i) px.bgra[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+    // 缓存键：大小写与斜杠归一、尺寸并入键、固定 16 位十六进制
+    const std::wstring k1 = AssetCacheKey(L"C:\\Apps\\Foo.lnk", 72);
+    CHECK(k1.size() == 16);
+    CHECK(k1 == AssetCacheKey(L"c:/apps/foo.LNK", 72));
+    CHECK(k1 != AssetCacheKey(L"C:\\Apps\\Bar.lnk", 72));
+    CHECK(k1 != AssetCacheKey(L"C:\\Apps\\Foo.lnk", 105));
+    for (wchar_t c : k1) CHECK((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F'));
+    CHECK(AssetIconKey(L"C:\\a.exe", 72) == L"icon:C:\\a.exe|72");
+    CHECK(AssetThumbKey(42) == L"thumb:42");
+
+    // encode / decode 往返（图标 + 缩略图）
+    IconPixels px = MakeTestPixels(4, 3, 3);
     std::vector<uint8_t> bytes;
-    CHECK(IconCacheEncode(src, stamp1, px, bytes));
+    CHECK(AssetCacheEncode(AssetKind::Icon, src, 72, stamp1, px, bytes));
     CHECK(bytes.size() > px.bgra.size());
-    IconCacheRecord rec;
-    CHECK(IconCacheDecode(bytes.data(), bytes.size(), rec));
-    CHECK(rec.width == 4 && rec.height == 3 && rec.stamp == stamp1);
-    CHECK(rec.sourcePath == src);
-    CHECK(rec.bgra == px.bgra);
+    AssetDiskRecord rec;
+    CHECK(AssetCacheDecode(bytes.data(), bytes.size(), AssetKind::Icon, rec));
+    CHECK(rec.kind == AssetKind::Icon && rec.width == 4 && rec.height == 3);
+    CHECK(rec.sizePx == 72 && rec.stamp == stamp1 && rec.key == src && rec.bgra == px.bgra);
+    CHECK(!AssetCacheDecode(bytes.data(), bytes.size(), AssetKind::Thumb, rec));
+    const uint64_t urlStamp = AssetTextStamp(L"https://xianer.vip/t1.jpg");
+    CHECK(AssetCacheEncode(AssetKind::Thumb, L"thumb:7", 512, urlStamp, px, bytes));
+    CHECK(AssetCacheDecode(bytes.data(), bytes.size(), AssetKind::Thumb, rec));
+    CHECK(rec.kind == AssetKind::Thumb && rec.key == L"thumb:7" && rec.sizePx == 512 && rec.stamp == urlStamp);
 
     // 非法输入（编码侧）
-    CHECK(!IconCacheEncode(src, 0, px, bytes));
-    CHECK(!IconCacheEncode(L"", stamp1, px, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, src, 72, 0, px, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, L"", 72, stamp1, px, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, src, -1, stamp1, px, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, std::wstring(1100, L'x'), 72, stamp1, px, bytes));
     IconPixels bad = px;
     bad.bgra.pop_back();
-    CHECK(!IconCacheEncode(src, stamp1, bad, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, src, 72, stamp1, bad, bytes));
     IconPixels huge;
-    huge.width = 600;
-    huge.height = 600;
-    huge.bgra.assign(static_cast<size_t>(600 * 600 * 4), 0);
-    CHECK(!IconCacheEncode(src, stamp1, huge, bytes));
+    huge.width = kAssetCacheMaxDim + 1;
+    huge.height = 1;
+    huge.bgra.assign(static_cast<size_t>(huge.width) * 4, 0);
+    CHECK(!AssetCacheEncode(AssetKind::Icon, src, 72, stamp1, huge, bytes));
     IconPixels emptyPx;
-    CHECK(!IconCacheEncode(src, stamp1, emptyPx, bytes));
+    CHECK(!AssetCacheEncode(AssetKind::Icon, src, 72, stamp1, emptyPx, bytes));
 
     // 非法输入（解码侧）
-    IconCacheEncode(src, stamp1, px, bytes);
-    CHECK(!IconCacheDecode(nullptr, 0, rec) && rec.bgra.empty());
-    CHECK(!IconCacheDecode(bytes.data(), bytes.size() - 1, rec));
+    AssetCacheEncode(AssetKind::Icon, src, 72, stamp1, px, bytes);
+    CHECK(!AssetCacheDecode(nullptr, 0, AssetKind::Icon, rec) && rec.bgra.empty());
+    CHECK(!AssetCacheDecode(bytes.data(), bytes.size() - 1, AssetKind::Icon, rec));
     std::vector<uint8_t> longer = bytes;
     longer.push_back(0);
-    CHECK(!IconCacheDecode(longer.data(), longer.size(), rec));
+    CHECK(!AssetCacheDecode(longer.data(), longer.size(), AssetKind::Icon, rec));
     std::vector<uint8_t> corrupt = bytes;
     corrupt[0] = 'Y';
-    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+    CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
     corrupt = bytes;
     corrupt[4] = 2;  // version
-    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+    CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
     corrupt = bytes;
-    corrupt[8] = corrupt[9] = corrupt[10] = corrupt[11] = 0;  // width = 0
-    CHECK(!IconCacheDecode(corrupt.data(), corrupt.size(), rec));
+    corrupt[8] = 2;  // kind -> Thumb
+    CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
+    corrupt = bytes;
+    corrupt[12] = corrupt[13] = corrupt[14] = corrupt[15] = 0;  // width = 0
+    CHECK(!AssetCacheDecode(corrupt.data(), corrupt.size(), AssetKind::Icon, rec));
 
-    // 磁盘缓存：未写盘 → miss；写盘 → 命中；指纹/路径/文件内容异常 → miss
-    IconDiskCache cache(cacheDir);
+    // 磁盘缓存（图标，按尺寸分目录）：未写盘 miss → 写盘命中 → 指纹/键/尺寸不符 miss → 文件损坏 miss
+    const std::wstring iconDir = base + L"\\cache\\icons\\72";
+    AssetDiskCache icon(AssetKind::Icon, 72, iconDir);
+    CHECK(icon.FileFor(src).find(L".bin") != std::wstring::npos);
     IconPixels out;
-    CHECK(!cache.Load(src, stamp1, out));
-    CHECK(cache.Store(src, stamp1, px));
-    CHECK(FileExists(cache.FileFor(src)));
-    CHECK(cache.Load(src, stamp1, out));
+    CHECK(!icon.Load(src, stamp1, out));
+    CHECK(icon.Store(src, stamp1, px));
+    CHECK(FileExists(icon.FileFor(src)));
+    CHECK(icon.Load(src, stamp1, out));
     CHECK(out.width == 4 && out.height == 3 && out.bgra == px.bgra);
-    CHECK(!cache.Load(src, stamp1 ^ 1, out));
+    CHECK(!icon.Load(src, stamp1 ^ 1, out));
     CHECK(out.empty());
-    CHECK(!cache.Load(srcDir + L"\\other.lnk", stamp1, out));
+    CHECK(!icon.Load(base + L"\\other.lnk", stamp1, out));
+    AssetDiskCache icon105(AssetKind::Icon, 105, base + L"\\cache\\icons\\105");
+    CHECK(!icon105.Load(src, stamp1, out));  // 不同尺寸目录互不可见
     {
         HANDLE h = CreateFileW(src.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
@@ -1110,52 +1129,337 @@ void TestIconCache() {
             CloseHandle(h);
         }
     }
-    const uint64_t stamp2 = IconCacheStamp(src);
+    const uint64_t stamp2 = AssetFileStamp(src);
     CHECK(stamp2 != 0 && stamp2 != stamp1);
-    CHECK(!cache.Load(src, stamp2, out));
-    CHECK(cache.Store(src, stamp2, px));
-    CHECK(cache.Load(src, stamp2, out));
+    CHECK(!icon.Load(src, stamp2, out));
+    CHECK(icon.Store(src, stamp2, px));
+    CHECK(icon.Load(src, stamp2, out));
     {
-        HANDLE h =
-            CreateFileW(cache.FileFor(src).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE h = CreateFileW(icon.FileFor(src).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                               nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             DWORD w = 0;
-            const char junk[] = "XLICbroken";
+            const char junk[] = "XASTbroken";
             WriteFile(h, junk, sizeof(junk) - 1, &w, nullptr);
             CloseHandle(h);
         }
     }
-    CHECK(!cache.Load(src, stamp2, out));
+    CHECK(!icon.Load(src, stamp2, out));
 
-    // Prune：保留仍在用的，删掉其它 *.bin
-    const std::wstring other = srcDir + L"\\Other.lnk";
+    // Prune：保留仍在用的，删掉其它（启动台已卸载应用留下的缓存）
+    const std::wstring other = base + L"\\Other.lnk";
     {
         HANDLE h = CreateFileW(other.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
-    CHECK(cache.Store(other, IconCacheStamp(other), px));
-    CHECK(FileExists(cache.FileFor(other)));
-    CHECK(cache.Prune({src}) == 1);
-    CHECK(FileExists(cache.FileFor(src)));
-    CHECK(!FileExists(cache.FileFor(other)));
-    CHECK(cache.Prune({src}) == 0);
+    CHECK(icon.Store(src, AssetFileStamp(src), px));
+    CHECK(icon.Store(other, AssetFileStamp(other), px));
+    CHECK(FileExists(icon.FileFor(other)));
+    CHECK(icon.Prune({src}) == 1);
+    CHECK(FileExists(icon.FileFor(src)));
+    CHECK(!FileExists(icon.FileFor(other)));
+    CHECK(icon.Prune({src}) == 0);
 
-    IconDiskCache none(L"");
-    CHECK(!none.Load(src, stamp1, out));
-    CHECK(!none.Store(src, stamp1, px));
-    CHECK(none.Prune({src}) == 0);
+    // 缩略图磁盘缓存：扩展名 .thumb，按 URL 指纹失效
+    const std::wstring thumbDir = base + L"\\cache\\thumbs";
+    AssetDiskCache thumbs(AssetKind::Thumb, 512, thumbDir);
+    CHECK(thumbs.FileFor(L"thumb:7").find(L".thumb") != std::wstring::npos);
+    CHECK(!thumbs.Load(L"thumb:7", urlStamp, out));
+    CHECK(thumbs.Store(L"thumb:7", urlStamp, px));
+    CHECK(FileExists(thumbs.FileFor(L"thumb:7")));
+    CHECK(thumbs.Load(L"thumb:7", urlStamp, out) && out.bgra == px.bgra);
+    CHECK(!thumbs.Load(L"thumb:7", urlStamp ^ 1, out));
 
     // 清理
     DeleteFileW(src.c_str());
     DeleteFileW(other.c_str());
-    DeleteFileW(cache.FileFor(src).c_str());
-    DeleteFileW(cache.FileFor(other).c_str());
-    RemoveDirectoryW(cacheDir.c_str());
+    DeleteFileW(icon.FileFor(src).c_str());
+    DeleteFileW(icon.FileFor(other).c_str());
+    DeleteFileW(thumbs.FileFor(L"thumb:7").c_str());
+    RemoveDirectoryW(iconDir.c_str());
+    RemoveDirectoryW((base + L"\\cache\\icons").c_str());
+    RemoveDirectoryW(thumbDir.c_str());
     RemoveDirectoryW((base + L"\\cache").c_str());
-    RemoveDirectoryW(srcDir.c_str());
     RemoveDirectoryW(base.c_str());
 }
 
+void TestDownscalePixels() {
+    using namespace xs;
+    CHECK(DownscalePixels(IconPixels{}, 512).empty());
+    IconPixels tinyPx = MakeTestPixels(3, 2, 1);
+    CHECK(DownscalePixels(tinyPx, 0).empty());
+    const IconPixels same = DownscalePixels(tinyPx, 3);  // 长边不超过 maxEdge：原样拷贝
+    CHECK(same.width == 3 && same.height == 2 && same.bgra == tinyPx.bgra);
+
+    // 2×2 → 1×1：四个像素取面积平均
+    IconPixels sq;
+    sq.width = 2;
+    sq.height = 2;
+    sq.bgra = {10, 20, 30, 255, 30, 40, 50, 255, 50, 60, 70, 255, 70, 80, 90, 255};
+    const IconPixels one = DownscalePixels(sq, 1);
+    CHECK(one.width == 1 && one.height == 1 && one.bgra.size() == 4);
+    CHECK(one.bgra[0] == 40 && one.bgra[1] == 50 && one.bgra[2] == 60 && one.bgra[3] == 255);
+
+    // 4×2 → 长边 2 → 2×1：每列 2×2 个源像素平均；保持长宽比
+    IconPixels wide;
+    wide.width = 4;
+    wide.height = 2;
+    wide.bgra.assign(4 * 2 * 4, 0);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const size_t o = (static_cast<size_t>(y) * 4 + x) * 4;
+            wide.bgra[o + 0] = static_cast<uint8_t>(x * 40);
+            wide.bgra[o + 1] = static_cast<uint8_t>(x * 40 + 10);
+            wide.bgra[o + 2] = static_cast<uint8_t>(x * 40 + 20);
+            wide.bgra[o + 3] = 200;
+        }
+    }
+    const IconPixels halved = DownscalePixels(wide, 2);
+    CHECK(halved.width == 2 && halved.height == 1);
+    CHECK(halved.bgra[0] == 20 && halved.bgra[1] == 30 && halved.bgra[2] == 40 && halved.bgra[3] == 200);
+    CHECK(halved.bgra[4] == 100 && halved.bgra[5] == 110 && halved.bgra[6] == 120 && halved.bgra[7] == 200);
+
+    // 8×4 → 长边 4 → 4×2，纯色保持
+    IconPixels big;
+    big.width = 8;
+    big.height = 4;
+    big.bgra.assign(8 * 4 * 4, 0);
+    for (size_t i = 0; i < big.bgra.size(); i += 4) {
+        big.bgra[i] = 33;
+        big.bgra[i + 1] = 66;
+        big.bgra[i + 2] = 99;
+        big.bgra[i + 3] = 255;
+    }
+    const IconPixels half = DownscalePixels(big, 4);
+    CHECK(half.width == 4 && half.height == 2 && half.bgra.size() == 4 * 2 * 4);
+    bool solid = true;
+    for (size_t i = 0; i < half.bgra.size(); i += 4) {
+        if (half.bgra[i] != 33 || half.bgra[i + 1] != 66 || half.bgra[i + 2] != 99 || half.bgra[i + 3] != 255) {
+            solid = false;
+        }
+    }
+    CHECK(solid);
+}
+
+void TestAssetMemoryCache() {
+    using namespace xs;
+    IconPixels a = MakeTestPixels(4, 4, 1);
+    IconPixels b = MakeTestPixels(4, 4, 2);
+    IconPixels big = MakeTestPixels(64, 64, 3);
+    IconPixels out;
+
+    AssetMemoryCache mem(1024 * 1024, 4);
+    CHECK(mem.Load(AssetKind::Icon, L"a", 72, 111, out) == AssetHit::Miss);
+    CHECK(mem.misses() == 1 && out.empty());
+    mem.Store(AssetKind::Icon, L"a", 72, 111, a);
+    CHECK(mem.entryCount() == 1 && mem.bytes() > 0);
+    CHECK(mem.Load(AssetKind::Icon, L"a", 72, 111, out) == AssetHit::Memory);
+    CHECK(mem.memoryHits() == 1 && out.bgra == a.bgra);
+    // 指纹不符 / 类别不同 / 尺寸不同都算未命中
+    CHECK(mem.Load(AssetKind::Icon, L"a", 72, 112, out) == AssetHit::Miss);
+    CHECK(mem.Load(AssetKind::Thumb, L"a", 72, 111, out) == AssetHit::Miss);
+    CHECK(mem.Load(AssetKind::Icon, L"a", 73, 111, out) == AssetHit::Miss);
+    // 指纹为 0（shell:AppsFolder 这类非文件来源）只进内存也能命中
+    mem.Store(AssetKind::Icon, L"shell:AppsFolder\\X", 72, 0, b);
+    CHECK(mem.Load(AssetKind::Icon, L"shell:AppsFolder\\X", 72, 0, out) == AssetHit::Memory);
+    CHECK(out.bgra == b.bgra);
+
+    // Peek：只查内存，不改命中/未命中统计，命中刷新 LRU
+    const size_t hitsBefore = mem.memoryHits();
+    const size_t missesBefore = mem.misses();
+    CHECK(mem.Peek(AssetKind::Icon, L"a", 72, 111, out) && out.bgra == a.bgra);
+    CHECK(!mem.Peek(AssetKind::Icon, L"missing", 72, 0, out));
+    CHECK(!mem.Peek(AssetKind::Icon, L"a", 72, 112, out));
+    CHECK(mem.memoryHits() == hitsBefore && mem.misses() == missesBefore);
+
+    // 条目数封顶 + LRU 驱逐（Peek/Touch 过的更新）
+    mem.Clear();
+    CHECK(mem.entryCount() == 0 && mem.bytes() == 0 && mem.memoryHits() == 0);
+    mem.SetLimits(1024 * 1024, 2);
+    mem.Store(AssetKind::Icon, L"one", 72, 1, a);
+    mem.Store(AssetKind::Icon, L"two", 72, 1, a);
+    CHECK(mem.Load(AssetKind::Icon, L"one", 72, 1, out) == AssetHit::Memory);  // one 更新，two 最旧
+    mem.Store(AssetKind::Icon, L"three", 72, 1, a);
+    CHECK(mem.entryCount() == 2);
+    CHECK(mem.Load(AssetKind::Icon, L"one", 72, 1, out) == AssetHit::Memory);
+    CHECK(mem.Load(AssetKind::Icon, L"three", 72, 1, out) == AssetHit::Memory);
+    CHECK(mem.Load(AssetKind::Icon, L"two", 72, 1, out) == AssetHit::Miss);
+
+    // 字节预算：64×64×(4) = 16384 字节 + 键/结构开销，三条约 50KB；上限 40KB 时最旧的被淘汰
+    mem.Clear();
+    mem.SetLimits(40000, 100);
+    mem.Store(AssetKind::Icon, L"b1", 72, 1, big);
+    mem.Store(AssetKind::Icon, L"b2", 72, 1, big);
+    CHECK(mem.entryCount() == 2);
+    mem.Store(AssetKind::Icon, L"b3", 72, 1, big);
+    CHECK(mem.entryCount() == 2 && mem.bytes() <= 40000);
+    CHECK(mem.Load(AssetKind::Icon, L"b1", 72, 1, out) == AssetHit::Miss);
+    CHECK(mem.Load(AssetKind::Icon, L"b2", 72, 1, out) == AssetHit::Memory);
+    CHECK(mem.Load(AssetKind::Icon, L"b3", 72, 1, out) == AssetHit::Memory);
+
+    // 单条超过总预算：拒绝缓存
+    mem.Clear();
+    mem.SetLimits(1024, 100);
+    mem.Store(AssetKind::Icon, L"too-big", 72, 1, big);
+    CHECK(mem.entryCount() == 0);
+    CHECK(!mem.Peek(AssetKind::Icon, L"too-big", 72, 1, out));
+
+    // 磁盘回源：Load 命中磁盘返回 Disk 并回填内存，下一次无盘也命中内存
+    wchar_t tmp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring dir = std::wstring(tmp) + L"xianer_memcache_" + std::to_wstring(GetCurrentProcessId());
+    AssetDiskCache disk(AssetKind::Thumb, 512, dir);
+    CHECK(disk.Store(L"thumb:9", 777, a));
+    AssetMemoryCache mem2(1024 * 1024, 16);
+    CHECK(mem2.Load(AssetKind::Thumb, L"thumb:9", 512, 777, out, &disk) == AssetHit::Disk);
+    CHECK(out.bgra == a.bgra && mem2.diskHits() == 1 && mem2.entryCount() == 1);
+    CHECK(mem2.Load(AssetKind::Thumb, L"thumb:9", 512, 777, out, nullptr) == AssetHit::Memory);
+    CHECK(mem2.Load(AssetKind::Thumb, L"thumb:9", 512, 778, out, &disk) == AssetHit::Miss);
+    // 指纹 0 不查磁盘也不落盘
+    mem2.Store(AssetKind::Icon, L"no-disk", 72, 0, a, &disk);
+    CHECK(!disk.FileFor(L"no-disk").empty() && !FileExists(disk.FileFor(L"no-disk")));
+    CHECK(mem2.Load(AssetKind::Icon, L"no-disk", 72, 0, out, &disk) == AssetHit::Memory);
+    DeleteFileW(disk.FileFor(L"thumb:9").c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+void TestAtlasPacker() {
+    using namespace xs;
+
+    // 构造参数兜底：页尺寸至少能放 1×1（含两侧 padding），页数至少 1
+    AtlasPacker tiny(0, 0, 1);
+    CHECK(tiny.pageSize() >= 3 && tiny.maxPages() == 1 && tiny.padding() == 1);
+
+    AtlasPacker packer(64, 2, 1);
+    CHECK(packer.Fits(62, 62));
+    CHECK(!packer.Fits(63, 10));
+    CHECK(!packer.Fits(0, 10) && !packer.Fits(10, 0) && !packer.Fits(-1, 5));
+    CHECK(packer.pageSize() == 64 && packer.maxPages() == 2 && packer.padding() == 1);
+    CHECK(packer.entryCount() == 0 && packer.pageCount() == 0 && packer.usedPixels(0) == 0);
+    CHECK(packer.pagePixels() == 64u * 64u);
+
+    // 首个条目位于 padding 偏移处；同 key 同尺寸复用原槽位与 id
+    const AtlasSlot a = packer.Acquire(L"a", 20, 16);
+    CHECK(a.valid() && a.page == 0 && a.x == 1 && a.y == 1 && a.w == 20 && a.h == 16 && a.id != 0);
+    CHECK(packer.pageCount() == 1 && packer.entryCount() == 1);
+    CHECK(packer.usedPixels(0) == 22u * 18u);
+    CHECK(packer.Contains(L"a") && packer.EntryAlive(a));
+    const AtlasSlot a2 = packer.Acquire(L"a", 20, 16);
+    CHECK(a2.id == a.id && a2.x == a.x && a2.y == a.y && a2.epoch == a.epoch && packer.entryCount() == 1);
+    // 同行下一个条目：两者之间隔 2 个 padding 像素（各 1px 透明边框）
+    const AtlasSlot b = packer.Acquire(L"b", 16, 16);
+    CHECK(b.valid() && b.page == 0 && b.id != a.id);
+    CHECK(b.x == a.x + a.w + 2 && b.y == 1);
+
+    // 超过一页的尺寸永远失败；空 key 失败
+    const AtlasSlot tooBig = packer.Acquire(L"big", 63, 10);
+    CHECK(!tooBig.valid() && !packer.Contains(L"big"));
+    CHECK(!packer.Acquire(L"", 10, 10).valid());
+
+    // 查找 / 刷新
+    AtlasSlot found;
+    CHECK(packer.Find(L"a", &found) && found.id == a.id);
+    CHECK(!packer.Find(L"nope", &found));
+    CHECK(packer.Touch(L"a") && !packer.Touch(L"nope"));
+
+    // 货架式布局：一行放不下换到下一行，当前行放不下换页
+    AtlasPacker p0(32, 2, 0);
+    const AtlasSlot s1 = p0.Acquire(L"1", 10, 8);
+    const AtlasSlot s2 = p0.Acquire(L"2", 10, 8);
+    const AtlasSlot s3 = p0.Acquire(L"3", 10, 8);
+    const AtlasSlot s4 = p0.Acquire(L"4", 10, 8);
+    CHECK(s1.x == 0 && s1.y == 0 && s2.x == 10 && s2.y == 0 && s3.x == 20 && s3.y == 0);
+    CHECK(s4.x == 0 && s4.y == 8 && s4.page == 0);
+    const AtlasSlot s5 = p0.Acquire(L"5", 10, 20);  // 同行更高的条目撑高当前行
+    CHECK(s5.x == 10 && s5.y == 8 && s5.page == 0);
+    const AtlasSlot s6 = p0.Acquire(L"6", 10, 8);
+    CHECK(s6.x == 20 && s6.y == 8 && s6.page == 0);
+    const AtlasSlot s7 = p0.Acquire(L"7", 10, 8);  // 当前行底边 8+20=28，剩 4px 放不下 → 第二页
+    CHECK(s7.valid() && s7.page == 1 && s7.x == 0 && s7.y == 0);
+    CHECK(p0.pageCount() == 2);
+
+    // 满页 + maxPages=1：整页 LRU 回收，返回被驱逐的 key，旧槽位失效，代次递增
+    AtlasPacker p1(16, 1, 1);
+    const AtlasSlot e1 = p1.Acquire(L"e1", 6, 6);
+    const AtlasSlot e2 = p1.Acquire(L"e2", 6, 6);
+    const AtlasSlot e3 = p1.Acquire(L"e3", 6, 6);
+    const AtlasSlot e4 = p1.Acquire(L"e4", 6, 6);
+    CHECK(e1.x == 1 && e1.y == 1 && e2.x == 9 && e2.y == 1 && e3.x == 1 && e3.y == 9 && e4.x == 9 && e4.y == 9);
+    CHECK(p1.entryCount() == 4 && p1.pageCount() == 1);
+    std::vector<std::wstring> evicted;
+    const AtlasSlot e5 = p1.Acquire(L"e5", 6, 6, &evicted);
+    CHECK(e5.valid() && e5.page == 0 && e5.x == 1 && e5.y == 1);
+    CHECK(e5.id != e1.id && e5.epoch == e1.epoch + 1);
+    CHECK(evicted.size() == 4);
+    CHECK(!p1.Contains(L"e1") && !p1.Contains(L"e4") && p1.Contains(L"e5"));
+    CHECK(!p1.EntryAlive(e1) && !p1.EntryAlive(e4) && p1.EntryAlive(e5));
+    CHECK(p1.entryCount() == 1);
+
+    // 移除：释放条目；页清空后归还并递增代次
+    AtlasPacker p2(32, 1, 0);
+    const AtlasSlot r1 = p2.Acquire(L"r1", 16, 16);
+    const AtlasSlot r2 = p2.Acquire(L"r2", 16, 16);
+    const AtlasSlot r3 = p2.Acquire(L"r3", 16, 16);
+    CHECK(r1.x == 0 && r1.y == 0 && r2.x == 16 && r2.y == 0 && r3.x == 0 && r3.y == 16);
+    CHECK(p2.Remove(L"r2"));
+    CHECK(!p2.Remove(L"r2"));
+    CHECK(!p2.EntryAlive(r2) && !p2.Contains(L"r2") && p2.EntryAlive(r1) && p2.EntryAlive(r3));
+    CHECK(p2.Remove(L"r1") && p2.Remove(L"r3"));
+    CHECK(p2.entryCount() == 0 && p2.pageCount() == 0);
+    CHECK(!p2.EntryAlive(r1) && !p2.EntryAlive(r3));
+    const AtlasSlot r4 = p2.Acquire(L"r4", 8, 8);
+    CHECK(r4.valid() && r4.page == 0 && r4.x == 0 && r4.y == 0 && r4.id != r1.id && r4.epoch > r1.epoch);
+
+    // 同 key 尺寸变化：旧槽位失效，重新分配新槽位
+    AtlasPacker p3(64, 1, 1);
+    const AtlasSlot k1s = p3.Acquire(L"k", 20, 20);
+    const AtlasSlot k2s = p3.Acquire(L"k", 30, 10);
+    CHECK(k2s.valid() && k2s.id != k1s.id && !p3.EntryAlive(k1s) && p3.EntryAlive(k2s));
+    CHECK(p3.entryCount() == 1);
+
+    // 多页时按整页 LRU 选牺牲页：最近被 Touch 的页保留
+    AtlasPacker p4(16, 2, 0);
+    for (int i = 0; i < 4; ++i) CHECK(p4.Acquire(L"a" + std::to_wstring(i), 8, 8).page == 0);
+    for (int i = 0; i < 4; ++i) CHECK(p4.Acquire(L"b" + std::to_wstring(i), 8, 8).page == 1);
+    CHECK(p4.pageCount() == 2 && p4.entryCount() == 8);
+    CHECK(p4.Touch(L"a0"));  // 页 0 变为最近使用，页 1 成为最久未用
+    std::vector<std::wstring> evicted2;
+    const AtlasSlot c0 = p4.Acquire(L"c0", 8, 8, &evicted2);
+    CHECK(c0.valid() && c0.page == 1);
+    CHECK(evicted2.size() == 4);
+    for (const std::wstring& k : evicted2) CHECK(k.size() == 2 && k[0] == L'b');
+    CHECK(p4.Contains(L"a0") && p4.Contains(L"a3") && !p4.Contains(L"b0") && p4.Contains(L"c0"));
+
+    // Clear：条目清空、页归还、旧槽位失效
+    p4.Clear();
+    CHECK(p4.entryCount() == 0 && p4.pageCount() == 0 && !p4.EntryAlive(c0));
+
+    // 随机压力：不同尺寸交替写入，槽位始终落在页内且条目查询一致，触发驱逐也不出错
+    AtlasPacker p5(64, 2, 1);
+    bool sawEviction = false;
+    for (int i = 0; i < 120; ++i) {
+        const int w = 8 + (i % 5) * 4;
+        const int h = 8 + (i % 3) * 5;
+        const std::wstring key = L"k" + std::to_wstring(i);
+        std::vector<std::wstring> ev;
+        const AtlasSlot s = p5.Acquire(key, w, h, &ev);
+        CHECK(s.valid());
+        if (s.valid()) {
+            CHECK(s.x >= 1 && s.y >= 1 && s.x + s.w + 1 <= 64 && s.y + s.h + 1 <= 64);
+            CHECK(p5.EntryAlive(s));
+            AtlasSlot f;
+            CHECK(p5.Find(key, &f) && f.id == s.id);
+        }
+        if (!ev.empty()) {
+            sawEviction = true;
+            for (const std::wstring& k : ev) CHECK(!p5.Contains(k));
+        }
+        CHECK(p5.usedPixels(0) <= static_cast<size_t>(64 * 64));
+        CHECK(p5.usedPixels(1) <= static_cast<size_t>(64 * 64));
+    }
+    CHECK(sawEviction);
+    CHECK(p5.entryCount() <= 120 && p5.pageCount() <= 2);
+}
 
 void TestMonitorHelpers() {
     using namespace xs;
@@ -1287,7 +1591,10 @@ int main() {
     TestIslandFormat();
     TestSettingsIslandRoundTrip();
     TestLaunchpadAnim();
-    TestIconCache();
+    TestAssetCache();
+    TestDownscalePixels();
+    TestAssetMemoryCache();
+    TestAtlasPacker();
     TestMonitorHelpers();
     TestSettingsMonitorRoundTrip();
 

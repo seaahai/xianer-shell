@@ -14,13 +14,14 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/atlas.h"
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
 #include "platform/monitor.h"
 #include "platform/shell_icon.h"
 #include "services/app_index.h"
-#include "services/icon_cache.h"
+#include "services/asset_cache.h"
 
 namespace xs {
 
@@ -53,6 +54,7 @@ inline void LaunchpadSlideOffsets(float eased, int dir, float pageWidth, float* 
 class LaunchpadWindow {
 public:
     static constexpr ULONGLONG kPageAnimMs = 220;
+    static constexpr int kIconPixels = 72;  // 启动台图标位图边长（像素）
 
     explicit LaunchpadWindow(HINSTANCE hinst);
     ~LaunchpadWindow();
@@ -84,11 +86,6 @@ private:
         int generation = 0;
         int index = 0;
         std::wstring path;
-        IconPixels px;
-    };
-
-    struct MemIcon {
-        uint64_t stamp = 0;
         IconPixels px;
     };
 
@@ -164,7 +161,8 @@ private:
     int hovered_ = -1;
     bool trackingMouse_ = false;
 
-    std::unordered_map<int, ComPtr<ID2D1Bitmap>> icons_;
+    std::unordered_map<int, AtlasSprite> icons_;  // 图标图集里的精灵
+    BitmapAtlas atlas_{1024, 2, 1};               // 图标/缩略图通用纹理图集
     std::unordered_set<int> requested_;
     int iconGen_ = 0;
 
@@ -177,8 +175,7 @@ private:
     std::vector<std::wstring> prunePaths_;
     std::deque<IconJob> jobs_;
     std::deque<IconReady> ready_;
-    std::unordered_map<std::wstring, MemIcon> iconCache_;  // 只由图标线程访问
-    IconDiskCache diskCache_;
+    AssetDiskCache diskCache_;
 };
 
 }  // namespace xs

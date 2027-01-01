@@ -41,6 +41,7 @@ endfunction()
 
 # 不依赖 UI 的基础模块：JSON、路径、日志、设置存储（主程序与单元测试共用）
 set(XIANER_CORE_SOURCES
+  src/core/atlas_packer.cpp
   src/core/json.cpp
   src/platform/log.cpp
   src/platform/monitor.cpp
@@ -49,7 +50,7 @@ set(XIANER_CORE_SOURCES
   src/services/app_index.cpp
   src/services/autostart.cpp
   src/services/http.cpp
-  src/services/icon_cache.cpp
+  src/services/asset_cache.cpp
   src/services/media_session.cpp
   src/services/online_library.cpp
   src/services/settings.cpp
@@ -62,6 +63,7 @@ set(XIANER_CORE_SOURCES
 add_executable(XianerShell WIN32
   src/main.cpp
   src/app/App.cpp
+  src/core/atlas.cpp
   src/core/renderer.cpp
   src/core/surface.cpp
   src/core/text.cpp

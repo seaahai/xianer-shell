@@ -14,11 +14,13 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/atlas.h"
 #include "core/renderer.h"
 #include "core/surface.h"
 #include "core/text.h"
 #include "platform/monitor.h"
 #include "platform/shell_icon.h"
+#include "services/asset_cache.h"
 #include "services/settings.h"
 
 namespace xs {
@@ -99,7 +101,7 @@ private:
         bool separatorBefore = false;
         float x = 0.0f;  // 逻辑 x（左边缘）
         Surface surface;
-        ComPtr<ID2D1Bitmap> iconBitmap;
+        AtlasSprite iconSprite;  // 图集里的图标精灵（由 services/asset_cache + core/atlas 提供）
         bool iconLoaded = false;
         bool iconQueued = false;
         uint64_t iconToken = 0;
@@ -110,6 +112,11 @@ private:
     struct IconJob {
         uint64_t token = 0;
         std::wstring path;
+        int sizePx = 0;
+    };
+
+    struct PendingIcon {
+        IconPixels px;
         int sizePx = 0;
     };
 
@@ -183,7 +190,8 @@ private:
     std::mutex iconMutex_;
     std::condition_variable iconCv_;
     std::deque<IconJob> iconJobs_;
-    std::unordered_map<uint64_t, IconPixels> pendingIcons_;
+    std::unordered_map<uint64_t, PendingIcon> pendingIcons_;
+    BitmapAtlas atlas_{1024, 2, 1};
 };
 
 }  // namespace xs

@@ -18,6 +18,7 @@
 #include "core/utf.h"
 #include "platform/log.h"
 #include "platform/paths.h"
+#include "services/asset_cache.h"
 #include "services/http.h"
 
 namespace xs {
@@ -30,7 +31,8 @@ constexpr int kMaxVisibleDockItems = 5;
 constexpr int kCols = 4;
 constexpr int kRows = 3;
 constexpr int kMaxCards = kCols * kRows;
-constexpr size_t kMaxThumbBitmaps = 36;
+constexpr size_t kMaxThumbEntries = 18;
+constexpr int kThumbEdge = 512;  // 缩略图长边上限（卡片最大显示宽度约 500px，足够锐利且显著省显存）
 constexpr UINT kMsgWorker = WM_APP + 300;
 
 constexpr UINT_PTR kTimerLogin = 1;
@@ -48,39 +50,6 @@ D2D1_COLOR_F White(float a) { return D2D1::ColorF(1.0f, 1.0f, 1.0f, a); }
 std::wstring FileNameOf(const std::wstring& path) {
     const size_t pos = path.find_last_of(L"\\/");
     return pos == std::wstring::npos ? path : path.substr(pos + 1);
-}
-
-std::wstring ThumbCacheDir() {
-    const std::wstring base = paths::AppDataDir();
-    if (base.empty()) return {};
-    const std::wstring cache = base + L"\\cache";
-    const std::wstring dir = cache + L"\\thumbs";
-    CreateDirectoryW(cache.c_str(), nullptr);
-    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return {};
-    return dir;
-}
-
-bool ReadWholeFile(const std::wstring& path, std::string& out) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size{};
-    bool ok = GetFileSizeEx(h, &size) != FALSE && size.QuadPart > 0 &&
-              size.QuadPart <= static_cast<LONGLONG>(kMaxDownloadBytes);
-    if (ok) {
-        out.resize(static_cast<size_t>(size.QuadPart));
-        size_t total = 0;
-        while (total < out.size()) {
-            DWORD got = 0;
-            const DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - total, 1u << 20));
-            if (!ReadFile(h, out.data() + total, want, &got, nullptr) || got == 0) break;
-            total += got;
-        }
-        out.resize(total);
-        ok = total > 0;
-    }
-    CloseHandle(h);
-    return ok;
 }
 
 bool WriteWholeFile(const std::wstring& path, const std::string& bytes) {
@@ -204,7 +173,9 @@ bool PanelWindow::RecreateSurface() {
 
 void PanelWindow::ReleaseRenderer() {
     thumbs_.clear();
-    cardBitmaps_.clear();
+    cardSprites_.clear();
+    thumbPending_.clear();
+    atlas_.Release();
     cardClip_.Reset();
     surface_.Destroy();
     renderer_.reset();
@@ -658,16 +629,17 @@ void PanelWindow::RenderLibrary(ID2D1DeviceContext* dc) {
             const bool active = i == downloadingIndex_;
 
             FillRound(dc, card, 10.0f, active ? White(0.10f) : (h == hovered_ ? White(0.09f) : White(0.05f)));
-            ID2D1Bitmap* bmp = i < static_cast<int>(cardBitmaps_.size()) ? cardBitmaps_[static_cast<size_t>(i)].Get() : nullptr;
-            if (bmp) {
-                const float bw = bmp->GetSize().width;
-                const float bh = bmp->GetSize().height;
+            if (i < static_cast<int>(cardSprites_.size()) && EnsureCardSprite(static_cast<size_t>(i))) {
+                const AtlasSprite& sp = cardSprites_[static_cast<size_t>(i)];
+                const float bw = static_cast<float>(sp.w);
+                const float bh = static_cast<float>(sp.h);
                 float srcW = bw;
                 float srcH = bw * imgH / cw;
                 if (srcH > bh) {
                     srcH = bh;
                     srcW = bh * cw / imgH;
                 }
+                // 裁剪矩形是精灵内部的像素坐标，由图集换算到页纹理上的源矩形
                 const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
                                                      (bh + srcH) * 0.5f);
                 // 缩略图按卡片圆角裁切，避免直角图片顶破圆角卡片
@@ -682,10 +654,10 @@ void PanelWindow::RenderLibrary(ID2D1DeviceContext* dc) {
                         D2D1::InfiniteRect(), cardClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         D2D1::Matrix3x2F::Translation(x, y));
                     dc->PushLayer(layer, nullptr);
-                    dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+                    atlas_.Draw(dc, sp, img, 1.0f, &src);
                     dc->PopLayer();
                 } else {
-                    dc->DrawBitmap(bmp, img, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+                    atlas_.Draw(dc, sp, img, 1.0f, &src);
                 }
             } else {
                 Label(dc, L"加载中…", img, 11.0f, 400, muted, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1116,9 +1088,14 @@ PanelWindow::WorkerResult PanelWindow::FetchThumbJob(const WorkerJob& job) const
     r.index = job.index;
     r.id = job.id;
 
-    const std::wstring file = ThumbCacheDir() + L"\\" + std::to_wstring(job.id) + L".thumb";
-    std::string bytes;
-    if (!ReadWholeFile(file, bytes)) {
+    // 通用缩略图缓存：内存 LRU（工作线程共享）→ 磁盘（cache\thumbs）→ 网络下载
+    // 像素长边超过 kThumbEdge 时缩放后缓存，既减少图集占用也够卡片清晰显示
+    const std::wstring key = AssetThumbKey(job.id);
+    const uint64_t stamp = AssetTextStamp(job.url);
+    const AssetDiskCache disk(AssetKind::Thumb, kThumbEdge);
+    IconPixels px;
+    const AssetHit hit = SharedAssetCache().Load(AssetKind::Thumb, key, kThumbEdge, stamp, px, &disk);
+    if (hit == AssetHit::Miss) {
         const HttpResult http = HttpGet(job.url, kMaxThumbBytes);
         if (!http.ok) {
             r.error = http.error.empty() ? L"缩略图下载失败" : http.error;
@@ -1128,13 +1105,23 @@ PanelWindow::WorkerResult PanelWindow::FetchThumbJob(const WorkerJob& job) const
             r.error = L"缩略图 HTTP " + std::to_wstring(http.status);
             return r;
         }
-        bytes = http.body;
-        WriteWholeFile(file, bytes);  // 缓存失败不影响本次显示
+        DecodedImage decoded;
+        if (!DecodeImageToBgra(http.body.data(), http.body.size(), decoded)) {
+            r.error = L"缩略图解码失败";
+            return r;
+        }
+        IconPixels raw;
+        raw.width = static_cast<int>(decoded.width);
+        raw.height = static_cast<int>(decoded.height);
+        raw.bgra = std::move(decoded.bgra);
+        px = DownscalePixels(raw, kThumbEdge);
+        if (px.empty()) {
+            r.error = L"缩略图解码失败";
+            return r;
+        }
+        SharedAssetCache().Store(AssetKind::Thumb, key, kThumbEdge, stamp, px, &disk);
     }
-    if (!DecodeImageToBgra(bytes.data(), bytes.size(), r.image)) {
-        r.error = L"缩略图解码失败";
-        return r;
-    }
+    r.image = std::move(px);
     return r;
 }
 
@@ -1191,33 +1178,64 @@ PanelWindow::WorkerResult PanelWindow::DownloadJob(const WorkerJob& job) const {
     return r;
 }
 
-ComPtr<ID2D1Bitmap> PanelWindow::CreateBitmapFromDecoded(const DecodedImage& image) {
-    ComPtr<ID2D1Bitmap> bmp;
-    if (!renderer_ || image.empty()) return bmp;
-    const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-    const HRESULT hr = renderer_->dc()->CreateBitmap(D2D1::SizeU(image.width, image.height), image.bgra.data(),
-                                                     image.width * 4, &props, bmp.Put());
-    if (FAILED(hr)) {
-        log::Line(L"Library: CreateBitmap failed (0x%08X)", static_cast<unsigned>(hr));
-        bmp.Reset();
+bool PanelWindow::InsertThumb(long long id, const IconPixels& px) {
+    if (!renderer_ || px.empty()) return false;
+    const std::wstring key = AssetThumbKey(id);
+    AtlasSprite sprite;
+    std::vector<std::wstring> evicted;
+    if (!atlas_.Insert(*renderer_, key, px, &sprite, &evicted)) return false;
+    for (const std::wstring& k : evicted) {
+        // 整页被回收：对应缩略图从 LRU 表移除，卡片下次绘制时按需从像素缓存重建
+        if (k.rfind(L"thumb:", 0) == 0) thumbs_.erase(_wtoi64(k.c_str() + 6));
     }
-    return bmp;
-}
-
-void PanelWindow::InsertThumb(long long id, ComPtr<ID2D1Bitmap> bitmap) {
-    if (!bitmap) return;
     ThumbEntry entry;
-    entry.bitmap = std::move(bitmap);
+    entry.sprite = sprite;
     entry.lastUse = ++useClock_;
-    thumbs_[id] = std::move(entry);
-    while (thumbs_.size() > kMaxThumbBitmaps) {
+    thumbs_[id] = entry;
+    while (thumbs_.size() > kMaxThumbEntries) {
         auto oldest = thumbs_.begin();
         for (auto it = thumbs_.begin(); it != thumbs_.end(); ++it) {
             if (it->second.lastUse < oldest->second.lastUse) oldest = it;
         }
+        atlas_.Remove(AssetThumbKey(oldest->first));
         thumbs_.erase(oldest);
     }
+    return true;
+}
+
+bool PanelWindow::EnsureCardSprite(size_t index) {
+    if (!renderer_ || index >= cardSprites_.size() || index >= page_.items.size()) return false;
+    const OnlineWallpaper& item = page_.items[index];
+    const std::wstring key = AssetThumbKey(item.id);
+    AtlasSprite& sprite = cardSprites_[index];
+    if (sprite.valid() && atlas_.Alive(sprite)) {
+        atlas_.Touch(key);
+        auto it = thumbs_.find(item.id);
+        if (it != thumbs_.end()) it->second.lastUse = ++useClock_;
+        return true;
+    }
+    sprite = AtlasSprite{};
+    // 精灵失效（图集页被回收/窗口重建）：先查进程内存缓存（纯内存，不阻塞 UI 线程）
+    IconPixels px;
+    if (SharedAssetCache().Peek(AssetKind::Thumb, key, kThumbEdge, AssetTextStamp(item.thumbUrl), px)) {
+        AtlasSprite fresh;
+        if (atlas_.Insert(*renderer_, key, px, &fresh)) {
+            sprite = fresh;
+            thumbs_[item.id] = ThumbEntry{fresh, ++useClock_};
+            return true;
+        }
+    }
+    // 内存里也没有：交给工作线程从磁盘/网络取（同一 id 不重复排队）
+    if (thumbPending_.insert(item.id).second) {
+        WorkerJob job;
+        job.kind = JobKind::FetchThumb;
+        job.gen = pageGen_;
+        job.index = static_cast<int>(index);
+        job.id = item.id;
+        job.url = item.thumbUrl;
+        PushJob(std::move(job));
+    }
+    return false;
 }
 
 void PanelWindow::OnWorkerResults() {
@@ -1243,48 +1261,51 @@ void PanelWindow::OnWorkerResults() {
                 if (!r.error.empty()) {
                     libraryError_ = r.error;
                     page_ = LibraryPage{};
-                    cardBitmaps_.clear();
+                    cardSprites_.clear();
                     continue;
                 }
                 libraryError_.clear();
                 page_ = std::move(r.page);
                 const size_t n = std::min<size_t>(page_.items.size(), kMaxCards);
-                cardBitmaps_.clear();
-                cardBitmaps_.resize(n);
+                cardSprites_.clear();
+                cardSprites_.resize(n);
                 downloadingIndex_ = -1;
-                // 命中内存 LRU 的直接用，其余排队拉缩略图（先查磁盘缓存）
+                // 命中缩略图 LRU 且精灵仍有效的直接用，其余排队拉缩略图（工作线程先查内存/磁盘缓存）
                 for (size_t i = 0; i < n; ++i) {
                     const long long id = page_.items[i].id;
                     auto it = thumbs_.find(id);
-                    if (it != thumbs_.end()) {
+                    if (it != thumbs_.end() && atlas_.Alive(it->second.sprite)) {
                         it->second.lastUse = ++useClock_;
-                        cardBitmaps_[i] = it->second.bitmap;
+                        cardSprites_[i] = it->second.sprite;
                     } else {
-                        WorkerJob job;
-                        job.kind = JobKind::FetchThumb;
-                        job.gen = pageGen_;
-                        job.index = static_cast<int>(i);
-                        job.id = id;
-                        job.url = page_.items[i].thumbUrl;
-                        PushJob(std::move(job));
+                        if (it != thumbs_.end()) thumbs_.erase(it);
+                        if (thumbPending_.insert(id).second) {
+                            WorkerJob job;
+                            job.kind = JobKind::FetchThumb;
+                            job.gen = pageGen_;
+                            job.index = static_cast<int>(i);
+                            job.id = id;
+                            job.url = page_.items[i].thumbUrl;
+                            PushJob(std::move(job));
+                        }
                     }
                 }
                 break;
             }
             case JobKind::FetchThumb: {
-                if (!r.image.empty()) {
-                    ComPtr<ID2D1Bitmap> bmp = CreateBitmapFromDecoded(r.image);
-                    if (bmp) InsertThumb(r.id, bmp);
-                    if (r.gen == pageGen_ && r.index >= 0 && r.index < static_cast<int>(page_.items.size()) &&
-                        page_.items[static_cast<size_t>(r.index)].id == r.id) {
-                        if (r.index < static_cast<int>(cardBitmaps_.size())) cardBitmaps_[static_cast<size_t>(r.index)] = bmp;
-                        needRender = true;
+                thumbPending_.erase(r.id);
+                const bool current = r.gen == pageGen_ && r.index >= 0 &&
+                                     r.index < static_cast<int>(page_.items.size()) &&
+                                     page_.items[static_cast<size_t>(r.index)].id == r.id;
+                if (!r.image.empty() && InsertThumb(r.id, r.image)) {
+                    if (current && r.index < static_cast<int>(cardSprites_.size())) {
+                        auto it = thumbs_.find(r.id);
+                        if (it != thumbs_.end()) {
+                            cardSprites_[static_cast<size_t>(r.index)] = it->second.sprite;
+                        }
                     }
-                } else if (r.gen == pageGen_ && r.index >= 0 &&
-                           r.index < static_cast<int>(page_.items.size()) &&
-                           page_.items[static_cast<size_t>(r.index)].id == r.id) {
-                    needRender = true;  // 失败也重绘一次（卡片保持占位）
                 }
+                if (current) needRender = true;  // 失败也重绘一次（卡片保持占位）
                 break;
             }
             case JobKind::DownloadFull: {

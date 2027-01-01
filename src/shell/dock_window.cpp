@@ -80,9 +80,10 @@ DockWindow::~DockWindow() {
     if (animTimer_ && hwnd_) KillTimer(hwnd_, animTimer_);
     animTimer_ = 0;
 
-    // 先拆视觉，再释放渲染器
+    // 先拆视觉与图集纹理，再释放渲染器
     for (auto& it : items_) it.surface.Destroy();
     items_.clear();
+    atlas_.Release();
     background_.Destroy();
     renderer_.reset();
 
@@ -502,12 +503,10 @@ bool DockWindow::RenderItemTile(size_t index) {
     brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f));
     dc->DrawRoundedRectangle(&tile, brush.Get(), std::max(1.0f, C * 0.012f));
 
-    if (it.iconBitmap) {
-        const float box = C * kIconFill;
-        const float off = (C - box) * 0.5f;
-        dc->DrawBitmap(it.iconBitmap.Get(), D2D1::RectF(off, off, off + box, off + box), 1.0f,
-                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-    } else if (it.tray && textReady_) {
+    const float box = C * kIconFill;
+    const float off = (C - box) * 0.5f;
+    bool drewIcon = atlas_.Draw(dc, it.iconSprite, D2D1::RectF(off, off, off + box, off + box));
+    if (!drewIcon && it.tray && textReady_) {
         // 托盘字形按钮（网络/音量/输入法…）：直接用 UIA 给出的图标字形按系统图标字体绘制；
         // 应用托盘图标在图标提取完成前用名字首字占位。
         const bool isGlyph = !it.glyph.empty();
@@ -662,12 +661,21 @@ void DockWindow::StartIconLoader() {
                 job = std::move(iconJobs_.front());
                 iconJobs_.pop_front();
             }
+            // 通用图标缓存：先查进程内存 LRU，再查磁盘（按像素尺寸分目录），都没有才调 Shell 提取
+            const uint64_t stamp = AssetFileStamp(job.path);
+            const AssetDiskCache disk(AssetKind::Icon, job.sizePx);
             IconPixels px;
-            if (ExtractShellIcon(job.path, job.sizePx, px)) {
+            const AssetHit hit = SharedAssetCache().Load(AssetKind::Icon, job.path, job.sizePx, stamp, px, &disk);
+            bool ready = hit != AssetHit::Miss;
+            if (!ready && ExtractShellIcon(job.path, job.sizePx, px)) {
+                if (!px.empty()) SharedAssetCache().Store(AssetKind::Icon, job.path, job.sizePx, stamp, px, &disk);
+                ready = !px.empty();
+            }
+            if (ready) {
                 {
                     std::lock_guard lk(iconMutex_);
                     if (iconStop_.load()) break;
-                    pendingIcons_[job.token] = std::move(px);
+                    pendingIcons_[job.token] = PendingIcon{std::move(px), job.sizePx};
                 }
                 PostMessageW(hwnd_, kMsgIconReady, static_cast<WPARAM>(job.token), 0);
             }
@@ -709,15 +717,15 @@ void DockWindow::EnsureIconJobs() {
 }
 
 void DockWindow::OnIconReady(uint64_t token) {
-    IconPixels px;
+    PendingIcon pending;
     {
         std::lock_guard lk(iconMutex_);
         auto f = pendingIcons_.find(token);
         if (f == pendingIcons_.end()) return;
-        px = std::move(f->second);
+        pending = std::move(f->second);
         pendingIcons_.erase(f);
     }
-    if (px.empty() || !renderer_) return;
+    if (pending.px.empty() || !renderer_) return;
 
     size_t idx = items_.size();
     for (size_t i = 0; i < items_.size(); ++i) {
@@ -729,22 +737,21 @@ void DockWindow::OnIconReady(uint64_t token) {
     if (idx == items_.size()) return;  // 项在等待期间已被移除
     Item& it = items_[idx];
 
-    const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
-    ComPtr<ID2D1Bitmap> bmp;
-    const HRESULT hr = renderer_->dc()->CreateBitmap(
-        D2D1::SizeU(static_cast<UINT>(px.width), static_cast<UINT>(px.height)), px.bgra.data(),
-        static_cast<UINT32>(px.width) * 4, &props, bmp.Put());
     it.iconQueued = false;
     it.iconLoaded = true;
-    if (FAILED(hr)) {
-        log::Line(L"Dock: CreateBitmap failed (0x%08X)", hr);
+    const int px = pending.sizePx;
+    const std::wstring key = AssetIconKey(it.path, px);
+    AtlasSprite sprite;
+    std::vector<std::wstring> evicted;
+    if (!atlas_.Insert(*renderer_, key, pending.px, &sprite, &evicted)) {
+        log::Line(L"Dock: icon atlas insert failed for '%ls' (%dx%d)", it.name.c_str(), pending.px.width,
+                  pending.px.height);
         return;
     }
-
-    it.iconBitmap = std::move(bmp);
+    if (!evicted.empty()) log::Line(L"Dock: icon atlas evicted %zu entries", evicted.size());
+    it.iconSprite = sprite;
     if (!RenderItemTile(idx)) log::Line(L"Dock: tile render failed for item %zu", idx);
-    log::Line(L"Dock: icon ready '%ls' (%dx%d)", it.name.c_str(), px.width, px.height);
+    log::Line(L"Dock: icon ready '%ls' (%dx%d)", it.name.c_str(), pending.px.width, pending.px.height);
 }
 
 void DockWindow::SetMonitor(const std::wstring& device) {
