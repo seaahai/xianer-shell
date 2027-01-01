@@ -822,10 +822,7 @@ bool LaunchpadWindow::RenderPage(Surface& surf, int pageIndex) {
             const D2D1_RECT_F tile = TileRect(slot);
             if (hov) FillRound(dc, tile, 16.0f, White(0.06f));
 
-            const D2D1_RECT_F box = D2D1::RectF(x + (kCellW - kIconBox) * 0.5f, y + 6.0f,
-                                               x + (kCellW + kIconBox) * 0.5f, y + 6.0f + kIconBox);
-            FillRound(dc, box, 20.0f, hov ? White(0.13f) : White(0.07f));
-
+            // 图标不再垫圆角底块（与 Dock 图标一致）；悬停只高亮整格
             auto it = icons_.find(appIndex);
             if (it != icons_.end() && atlas_.Alive(it->second)) {
                 const float ix = x + (kCellW - kIconArt) * 0.5f;

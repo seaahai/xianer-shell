@@ -188,3 +188,8 @@
 - [x] 启动台改为「上拉」定位：`LaunchpadWindow::PlaceWindow/PlacementRect` 以 Dock 条带矩形为上拉锚点（`DockWindow::barScreenRect()` 给出不含顶部悬停余量的条带屏幕矩形），底边在 Dock 上沿上方 10 逻辑 px、水平居中、夹在工作区内；DPI/显示变化时同样按锚点重排；无 Dock 锚点时贴工作区底边居中
 - [x] 启动台只显示桌面图标：`services/app_index` 新增 `ScanDesktopApps`（`paths::DesktopDirs()` = 用户桌面 + 公共桌面，不递归子目录，`.lnk`/`.url`，沿用不想显示过滤与同名去重；`XIANER_DESKTOP_DIR` 可覆盖用于测试），`LaunchpadWindow::EnsureApps` 改用它（2 秒缓存，每次打开都会刷新，并清理开始菜单遗留的旧图标缓存）；空状态文案改为「桌面上没有找到应用快捷方式」
 - [x] `settings_tests` 新增 `ScanDesktopApps` 用例（只扫顶层、含 `.url`、过滤卸载类、环境变量覆盖）并通过；本地实测：`Launchpad: scanned 32 desktop shortcut(s)`，截图确认网格为桌面图标（Chrome/ChatGPT/LANDrop/Edge/NVIDIA/Photoshop 等），窗口矩形 `(990,735)-(2850,1935)` 贴在 Dock 条带上沿（1896+54-15=1935）；预览截图确认无外框、底部仅图标+标题；Dock 截图确认不再有短竖线
+
+## M25 — 启动台图标去掉底块背景
+
+- [x] `LaunchpadWindow::RenderPage` 不再给每个应用图标垫圆角底块（原 `White(0.07/0.13)` 的 96 逻辑 px 方块），只保留图标本身；悬停时仍以低透明度高亮整格
+- [x] 本地实测截图确认启动台网格里图标直接贴在面板背景上，无方块底；`Xianer.exe` 1,176,064 B，`dist/Xianer-0.1.0-win64.zip` 570,764 B
