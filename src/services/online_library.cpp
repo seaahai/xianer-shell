@@ -30,6 +30,23 @@ std::wstring UrlEncodeAscii(const std::wstring& value) {
     return out;
 }
 
+std::wstring UrlEncodeUtf8Query(const std::wstring& value) {
+    // 搜索关键词可能是中文：按 UTF-8 字节做百分号转义
+    const std::string bytes = Utf8FromWide(value);
+    std::wstring out;
+    for (const unsigned char c : bytes) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+            c == '.' || c == '~') {
+            out.push_back(static_cast<wchar_t>(c));
+        } else {
+            wchar_t buf[8]{};
+            _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%%%02X", static_cast<unsigned>(c));
+            out += buf;
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 std::wstring LibraryBaseUrl() {
@@ -40,13 +57,18 @@ std::wstring LibraryBaseUrl() {
     return base;
 }
 
-std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort) {
+std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort,
+                             const std::wstring& query) {
     std::wstring url = baseUrl + kEndpoint;
-    wchar_t query[160]{};
-    _snwprintf_s(query, _countof(query), _TRUNCATE, L"?page=%d&per=%d&sort=", page < 1 ? 1 : page, perPage);
-    url += query;
+    wchar_t queryBuf[160]{};
+    _snwprintf_s(queryBuf, _countof(queryBuf), _TRUNCATE, L"?page=%d&per=%d&sort=", page < 1 ? 1 : page, perPage);
+    url += queryBuf;
     url += UrlEncodeAscii(sort);
     url += L"&orientation=landscape";
+    if (!query.empty()) {
+        url += L"&q=";
+        url += UrlEncodeUtf8Query(query);
+    }
     return url;
 }
 

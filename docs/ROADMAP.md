@@ -54,3 +54,10 @@
 - [x] Show-desktop strip at the right edge of the Dock (like the taskbar's peek area): click toggles Show Desktop through the Shell verb (`shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`, no input injection, no COM blocks on the UI thread)
 - [x] Hide the real taskbar (`dock.hide_taskbar`, default off): tray menu 「隐藏系统任务栏（Dock 代替）」 and a panel toggle on the DOCK header row; `services/taskbar_hide` hides `Shell_TrayWnd`/`Shell_SecondaryTrayWnd` with `ShowWindow(SW_HIDE)` (autohide/移位被 explorer 立即还原，实测只有 SW_HIDE 持久) and restores on disable, on exit, and whenever the Dock is hidden (生效条件 = 设置开启 && Dock 可见); re-applied after explorer restart (TaskbarCreated) and display changes; startup recovery for a previous crashed run
 - [x] Dock context menu gains 「退出 Xianer Shell」 so the shell stays reachable while the taskbar (and its tray icons) is hidden
+
+## M7 — Panel as the xianer.vip desktop client
+
+- [x] Panel redesigned around the website: three capsule tabs (在线壁纸 / 本地壁纸 / 桌面美化); the online view opens straight into a full-window hero carousel (original prefetch, 5 s auto-advance, arrows, per-slide 「设为壁纸」, sort pills, bottom dots)
+- [x] Server-side keyword search (`q=` on `/wp-json/xianer/v1/wallpapers`, `wall-api.php`); client sends UTF-8-percent-escaped keywords from a real child EDIT control in the top bar; search results show a responsive card grid (columns 4–12) with a clear chip
+- [x] Free-resizable window: `WS_OVERLAPPEDWINDOW` frame removed via `WM_NCCALCSIZE`, edge resizing through `WM_NCHITTEST` (6 logical px), 880×580 logical minimum via `WM_GETMINMAXINFO`, maximize button + double-click title bar, user size kept across re-opens, DPI change keeps physical size (clamped up to the logical minimum); default size is a moderate `min(1240×780, work/scale − 120)`
+- [x] 桌面美化 view concentrates the settings: account card (device-code login state machine in the top bar), Dock / island visibility toggles, auto-start toggle, pinned-item management; 本地壁纸 view keeps the large preview, local picker and fit presets

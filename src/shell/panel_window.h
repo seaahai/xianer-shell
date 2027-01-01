@@ -27,10 +27,12 @@
 
 namespace xs {
 
-// 设置面板对外动作：面板只读模型，所有修改通过回调交给 App；App 改完后调用 Refresh()。
+// 面板对外动作：面板只读模型，所有修改通过回调交给 App；App 改完后调用 Refresh()。
 struct PanelActions {
     std::function<void(bool visible)> setDockVisible;
     std::function<void(bool hide)> setHideTaskbar;
+    std::function<void(bool visible)> setDockTrayVisible;
+    std::function<void(bool visible)> setIslandVisible;
     std::function<void(std::vector<DockItem> items)> setDockItems;
     std::function<void()> addDockApp;
     std::function<void(WallpaperFit fit)> setWallpaperFit;
@@ -39,7 +41,9 @@ struct PanelActions {
     std::function<void()> accountChanged;  // 账号信息（settings.account）变化后由 App 落盘
 };
 
-// 设置 / 在线壁纸面板：一个 WS_POPUP + DirectComposition 的窗口，D2D 绘制 + DirectWrite 文本。
+// xianer.vip 桌面端面板：WS_POPUP + DirectComposition 的近全屏窗口，D2D 绘制 + DirectWrite 文本。
+// 三个视图：在线壁纸（默认，全屏轮播 + 卡片网格 + 搜索）/ 本地壁纸（当前壁纸预览与填充方式）/ 桌面美化（全部设置项）。
+// 顶部是透明胶囊导航（叠在轮播上），右侧搜索胶囊与登录入口，配色沿用 xianer.vip 暗色主题。
 // 打开时才创建渲染器与表面，关闭时全部释放（静止不占资源）；只有输入或数据变化才重绘。
 // 在线壁纸的 HTTP、缩略图解码、原图下载都在面板内的后台线程完成，结果 PostMessage 回 UI 线程。
 class PanelWindow {
@@ -50,36 +54,47 @@ public:
     PanelWindow(const PanelWindow&) = delete;
     PanelWindow& operator=(const PanelWindow&) = delete;
 
-    void ShowSettings();
-    void ShowLibrary();
+    void ShowSettings();  // 打开「桌面美化」视图（托盘/Dock 菜单入口）
+    void ShowLibrary();   // 打开「在线壁纸」视图
     void Refresh();
     void Hide();
     bool visible() const noexcept { return visible_; }
 
 private:
-    enum class View { Settings, Library };
+    enum class View { Online, Local, Beautify };
     enum Action : int {
         ActNone = 0,
         ActClose,
-        ActToggleDock,
-        ActToggleHideTaskbar,
-        ActRemoveItem,
-        ActAddItem,
-        ActPickLocal,
-        ActSetFit,
-        ActOpenLibrary,
-        ActBackSettings,
+        ActToggleMax,
+        ActNavOnline,
+        ActNavLocal,
+        ActNavBeautify,
+        ActSearchSubmit,
+        ActSearchClear,
+        ActTopLogin,      // 顶栏登录入口：未登录发起登录 / 等待时取消 / 已登录跳到桌面美化
         ActSetSort,
         ActPrevPage,
         ActNextPage,
         ActReload,
         ActPickCard,
-        ActLogin,
-        ActCancelLogin,
+        ActApplyHero,     // 轮播大图上的「设为壁纸」
+        ActHeroPrev,
+        ActHeroNext,
+        ActHeroDot,
+        ActPickLocal,
+        ActSetFit,
+        ActOpenOnline,    // 桌面美化里的「浏览在线壁纸」
+        ActToggleDock,
+        ActToggleHideTaskbar,
+        ActToggleDockTray,
+        ActToggleIsland,
+        ActToggleAutoStart,
+        ActRemoveItem,
+        ActAddItem,
         ActLogout,
     };
 
-    enum class JobKind { FetchPage, FetchThumb, DownloadFull, StartLogin, PollLogin, FetchMe, RevokeLogin };
+    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchFile, StartLogin, PollLogin, FetchMe, RevokeLogin };
 
     struct Hot {
         D2D1_RECT_F rect{};
@@ -94,6 +109,7 @@ private:
         int index = 0;
         long long id = 0;
         std::wstring url;
+        std::wstring path;  // FetchFile：本地图片路径
         std::wstring title;
         std::wstring deviceCode;
         std::wstring token;
@@ -106,9 +122,9 @@ private:
         long long id = 0;
         std::wstring title;
         std::wstring error;
+        std::wstring path;  // DownloadFull/FetchHero：缓存文件；FetchFile：来源路径
         LibraryPage page;
         IconPixels image;
-        std::wstring path;
         int loginGen = 0;
         DeviceLogin login;
         DevicePollStatus pollStatus = DevicePollStatus::Error;
@@ -120,6 +136,26 @@ private:
     struct ThumbEntry {
         AtlasSprite sprite;
         ULONGLONG lastUse = 0;
+    };
+
+    // 大图精灵（轮播原图 / 本地壁纸预览）：与缩略图共用一块 2048² 图集，LRU 上限更小。
+    struct BigEntry {
+        AtlasSprite sprite;
+        ULONGLONG lastUse = 0;
+    };
+
+    // 当前窗口尺寸下的搜索结果网格布局（逻辑坐标，96 DPI 空间；仅搜索模式使用）。
+    struct GridMetrics {
+        float gx = 24.0f;
+        float gy = 0.0f;
+        float cw = 176.0f;
+        float ch = 132.0f;
+        float imgH = 104.0f;
+        float gapX = 16.0f;
+        float gapY = 16.0f;
+        int cols = 4;
+        int rows = 2;
+        int capacity() const noexcept { return cols * rows; }
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -136,19 +172,30 @@ private:
     void ApplyDpiChange(UINT newDpi, const RECT* suggested);
     void HandleDisplayChange();
     float DpiScale() const;
+    // 窗口逻辑尺寸（96 DPI 空间）：适中窗口（不超过 1240x780），随显示器缩放
+    GridMetrics ComputeGrid() const;
+    // 顶层控件随窗口尺寸/DPI 摆放：搜索输入框等子窗口的物理位置
+    void LayoutChrome();
+    // 搜索输入框字体按 DPI 重建（仅 DPI 变化时）
+    void EnsureEditFont();
 
     // 绘制
     void Render();
-    void RenderHeader(ID2D1DeviceContext* dc, const std::wstring& title, const std::wstring& suffix);
-    void RenderCloseButton(ID2D1DeviceContext* dc);
-    void RenderSettings(ID2D1DeviceContext* dc);
-    void RenderAccountBar(ID2D1DeviceContext* dc, float y);
-    void RenderLibrary(ID2D1DeviceContext* dc);
+    void RenderTopBar(ID2D1DeviceContext* dc);
+    void RenderOnline(ID2D1DeviceContext* dc);
+    void RenderHero(ID2D1DeviceContext* dc);
+    void RenderSortPills(ID2D1DeviceContext* dc, float y);
+    void RenderLocal(ID2D1DeviceContext* dc);
+    void RenderBeautify(ID2D1DeviceContext* dc);
+    void RenderAccountBar(ID2D1DeviceContext* dc, float x0, float x1, float y);
+    void RenderToggle(ID2D1DeviceContext* dc, const D2D1_RECT_F& row, const std::wstring& title, bool on, int action);
     void FillRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color);
     void StrokeRound(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const D2D1_COLOR_F& color,
                      float width);
     void Label(ID2D1DeviceContext* dc, const std::wstring& text, const D2D1_RECT_F& rect, float size, int weight,
                const D2D1_COLOR_F& color, DWRITE_TEXT_ALIGNMENT align, bool wrap = false);
+    // 把精灵按 cover（填满裁切）画进目标矩形；需要圆角时传入已建的几何
+    void DrawSpriteCover(ID2D1DeviceContext* dc, const AtlasSprite& sp, const D2D1_RECT_F& dst);
 
     int AddHot(const D2D1_RECT_F& rect, int action, int param, bool enabled);
     // 返回命中 hot 在 hots_ 中的下标；未命中返回 -1
@@ -159,6 +206,11 @@ private:
     std::vector<DockItem> ResolvedItems() const;
     void LoadPage(int page);
     void PickCard(int index);
+    void SubmitSearch();
+    void ClearSearch();
+    void ApplyHero();
+    void AdvanceHero();
+    void UpdateHeroTimer();
     void StartWorker();
     void SuspendWorker();
     void StopWorker();
@@ -167,11 +219,20 @@ private:
     void OnWorkerResults();
     WorkerResult FetchPageJob(const WorkerJob& job) const;
     WorkerResult FetchThumbJob(const WorkerJob& job) const;
+    // 原图下载到 cache\wallpapers\online_<id>.<ext>（已存在则直接返回路径）
     WorkerResult DownloadJob(const WorkerJob& job) const;
+    // 轮播大图：下载原图（与 DownloadJob 同一缓存文件）并解码为 ≤1600 边的像素
+    WorkerResult FetchHeroJob(const WorkerJob& job) const;
+    // 本地文件解码为预览像素（≤2048 边）
+    WorkerResult FetchFileJob(const WorkerJob& job) const;
     // 把缩略图像素插入图集并记入缩略图 LRU（超出条数时移除最久未用的一项）
     bool InsertThumb(long long id, const IconPixels& px);
     // 确保第 index 张卡片的缩略图精灵可绘制：失效时先试内存缓存，未命中则重新排队让工作线程取
     bool EnsureCardSprite(size_t index);
+    // 大图（轮播原图/本地预览）入图集 + LRU（上限 4 条）
+    bool InsertBig(const std::wstring& key, const IconPixels& px);
+    // 本地壁纸预览：确保当前壁纸文件已排队解码
+    void LoadLocalPreview();
 
     // 账号（设备码登录）
     enum class LoginStage { Idle, Requesting, Waiting };
@@ -189,28 +250,59 @@ private:
 
     HMONITOR monitor_ = nullptr;  // 面板当前所在显示器
     UINT dpi_ = 96;               // 该显示器的有效 DPI
-    float scale_ = 1.0f;          // 实际界面缩放（按工作区适配后的值）
+    float scale_ = 1.0f;          // 物理像素 / 逻辑坐标（dpi / 96）
+    float uiW_ = 1024.0f;         // 窗口逻辑宽（96 DPI 空间）
+    float uiH_ = 680.0f;          // 窗口逻辑高
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;
     TextRenderer text_;
     bool visible_ = false;
-    View view_ = View::Settings;
+    View view_ = View::Online;
 
     std::vector<Hot> hots_;
     int hovered_ = -1;
     bool trackingMouse_ = false;
+    bool userSized_ = false;      // 用户手动调整过尺寸/最大化：重开面板不再重置为默认尺寸
+    int lastClientW_ = 0;
+    int lastClientH_ = 0;
+
+    // 搜索（顶栏右侧胶囊里的 EDIT 子窗口）
+    HWND edit_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
+    HFONT editFont_ = nullptr;
+    UINT editFontDpi_ = 0;
+    D2D1_RECT_F editRect_{};       // 逻辑位置（上次摆放时的值）
+    bool editPlaced_ = false;
+    int editPlacedX_ = 0;
+    int editPlacedY_ = 0;
+    bool searchActive_ = false;
+    std::wstring searchQuery_;
 
     // 在线壁纸状态
     int sortIndex_ = 0;
     LibraryPage page_;
+    int pageCapacity_ = 0;        // 当前页请求时的每页卡片数（随窗口尺寸变化，变了就重取第一页）
     bool pageLoading_ = false;
     std::wstring libraryError_;
     int requestedPage_ = 1;
     int pageGen_ = 0;
     std::vector<AtlasSprite> cardSprites_;  // 当前页每张卡片的图集精灵
     BitmapAtlas atlas_{2048, 2, 1};         // 缩略图图集（2048² 页，最多 2 页，1px 透明边框）
+    BitmapAtlas bigAtlas_{2048, 2, 1};      // 轮播原图 / 本地预览图集
+    std::unordered_map<std::wstring, BigEntry> bigs_;
     std::unordered_set<long long> thumbPending_;  // 已排队等缩略图的壁纸 id
+    std::unordered_set<long long> heroPending_;   // 已排队等轮播原图的壁纸 id
+    std::unordered_map<long long, std::wstring> heroPaths_;  // 壁纸 id → 已下载的原图缓存路径
+    int heroIndex_ = 0;                            // 当前轮播位（指向 page_.items 下标）
+    std::unordered_set<std::wstring> previewPending_;  // 已排队等解码的本地预览路径
+    std::wstring previewKey_;                      // 当前预览精灵的图集键
+    std::wstring previewLoadedPath_;               // 上次触发预览解码的壁纸路径
     ComPtr<ID2D1RoundedRectangleGeometry> cardClip_;
+    float cardClipW_ = 0.0f;
+    float cardClipH_ = 0.0f;
+    ComPtr<ID2D1RoundedRectangleGeometry> heroClip_;
+    float heroClipW_ = 0.0f;
+    float heroClipH_ = 0.0f;
     int downloadingIndex_ = -1;
     long long downloadingId_ = 0;
     std::wstring statusText_;

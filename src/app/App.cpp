@@ -208,6 +208,8 @@ void App::InitPanel() {
     PanelActions actions;
     actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
     actions.setHideTaskbar = [this](bool hide) { SetHideTaskbar(hide); };
+    actions.setDockTrayVisible = [this](bool visible) { SetDockTrayVisible(visible); };
+    actions.setIslandVisible = [this](bool visible) { SetIslandVisible(visible); };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
     actions.addDockApp = [this]() { AddDockApp(); };
     actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };

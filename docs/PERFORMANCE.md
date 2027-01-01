@@ -390,3 +390,27 @@ What `taskbar_e2e.py` verifies on the real binary (31 assertions, all pass):
 - `finally` block force-restores the taskbar via raw `ABM_SETSTATE` + `SetWindowPos`, so a failed run can never leave the machine without a taskbar.
 
 Regressions run after this change (all pass): `XianerSettingsTests` (new `TestSettingsHideTaskbar`: JSON round-trip, missing/wrong-type defaults, `TaskbarOffscreenShift` bottom/top/invalid, `TaskbarStateAutoHidden`; existing `TestSettingsDockTray`), `taskbar_e2e.py`, `settings_e2e.py` (dock widths now include start/peek: 699/495 px), `dockmenu_e2e.py` (pinned-tile click shifted past the start tile), `mirror_e2e.py` (created-item count 7, dedup arithmetic +2), `tray_e2e.py` (tray-tile centers shifted left of the show-desktop strip), `panel_e2e.py`, `live_panel_e2e.py`, `display_e2e.py`, `island_e2e.py`, `launchpad_e2e.py`, `launchpad_anim_e2e.py`, `wallpaper_e2e.py`, `account_e2e.py`. Screenshots kept: `taskbar_hidden.png`, `taskbar_start_launchpad.png`.
+
+## M7 — Panel as the xianer.vip desktop client (carousel home, search, free resize)
+
+Measured on the development machine (3840×2160 @ 150%), local Release build, `measure_panel.py` against a local mock of the wallpaper API:
+
+| Metric | Value | Target |
+|---|---|---|
+| `XianerShell.exe` | 947,712 bytes (925.5 KB) — +47.6 KB over M6 (panel rewrite: hero carousel, search EDIT, beautify view, resize/maximize plumbing) | ≤ 5 MB |
+| Package zip (`XianerShell-0.1.0-win64.zip`) | 445,940 bytes (435.5 KB) | ≤ 3 MB |
+| Host ready (tray + dock + island up) | 387 ms | ≤ 300 ms to tray-ready* |
+| Baseline (dock + mirror + island sliver) | WS 72.8 MB, private 67.1 MB, 33 threads, 770 handles | ≤ 80 MB |
+| Panel open (carousel page + hero originals) | WS 90.9 MB (+18.1), private 122.6 MB, 36 threads | — |
+| Panel closed | WS trims to 6.2 MB; private stays 138.4 MB (committed, bounded — repeated open/close is flat) | — |
+| Idle CPU, baseline over 10 s | 0.078 s (0.78% of one core incl. mirror fallback scan; carousel adds no extra idle work — the 5 s auto-advance timer runs only while the panel is visible) | ≤ 0.3% core |
+
+\* ready time here includes the island + mirror workers starting; tray-ready alone stays under the 300 ms target.
+
+Notes:
+
+- **Window cost of free resizing**: `WM_SIZE` recreates the D2D surface and re-renders synchronously while the user drags an edge — measured smooth at 150% on 4K; the frame remains compositor-presented (one swap chain, `WS_EX_NOREDIRECTIONBITMAP`), so there is no GDI fallback anywhere in the resize path.
+- **Hero carousel budget**: the carousel prefetches the original (≤1600 px decode) of the visible slide only, into the same `online_<id>.<ext>` disk cache used by 「设为壁纸」— a seen slide applies instantly with no second download. The thumbnail atlas (2048² × 2 pages) and the hero/preview atlas (2048² × 2 pages) exist only while the panel is open.
+- **Search**: the keyword goes to the server (`q=`, UTF-8-percent-escaped); the top-bar EDIT is a real child control so IME composition works, and reading its text on submit (`GetWindowTextW`) never blocks.
+- **Verification**: `panel_e2e.py` (36 assertions — default moderate window 1240×780 logical centred, per=24 carousel request, hero prefetch + apply + OS生效, arrows, sort switch with no re-download, WM_CHAR-typed search `q=雪山` + clear chip, local preview fit toggle, dock/island/autostart toggles, pinned remove, maximize/restore, exit rc=0), `live_panel_e2e.py` (real xianer.vip carousel), `display_e2e.py` (DPI: panel keeps physical size at 96/192 DPI, clamps to 880×580 logical ×3 at 300%), `account_e2e.py` (device-code login/logout through the top-bar pill and the beautify account card) — all pass; full regression (tray/mirror/dockmenu/taskbar/launchpad/island/wallpaper/settings + unit tests) all pass.
+
