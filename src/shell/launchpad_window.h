@@ -111,6 +111,7 @@ private:
     void EnsurePageIcons();
     void HandleQueryChar(wchar_t ch);
     void HandleQueryBackspace();
+    void PollForeground();
     void ResetPageView();
     void StartPageSlide(int dir);
     void OnAnimTick();
@@ -152,6 +153,8 @@ private:
     bool iconsDirty_ = false;  // 动画期间到位的图标需要在动画结束后补画当前页
     TextRenderer text_;
     bool visible_ = false;
+    HWND openedFg_ = nullptr;  // 打开启动台前的前台窗口（Esc/关闭按钮收起时还焦点；点击外部时不还）
+    bool activated_ = false;   // 打开时是否成功抢到前台（决定靠 WM_ACTIVATE 还是轮询兜底）
 
     std::vector<AppEntry> apps_;
     ULONGLONG appsScannedAt_ = 0;

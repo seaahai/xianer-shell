@@ -121,6 +121,7 @@ private:
     bool showBright_ = false;
     std::vector<RECT> iconRects_;
     bool showHidden_ = false;
+    int dividerY_ = -1;  // 托盘按钮一排与隐藏图标网格之间的分隔线 y（客户区像素，-1 = 不画）
 
     HFONT fontRow_ = nullptr;
     HFONT fontSmall_ = nullptr;

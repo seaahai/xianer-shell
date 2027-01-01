@@ -186,6 +186,9 @@ int App::Run(int showCmd) {
             preview_->SetHiddenHandler([this]() {
                 if (dock_) dock_->OnPreviewHidden();
             });
+            preview_->SetPeekHandler([this](bool active) {
+                if (dock_) dock_->SetPeekActive(active);
+            });
             trayPanel_ = std::make_unique<TrayPanelWindow>(hinst_);
             trayPanel_->SetActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->ActivateTray(id);
@@ -603,6 +606,8 @@ void App::UpdateTaskbarHide() {
     const bool want = settingsData_.dockHideTaskbar && dock_ && dock_->visible();
     const TaskbarHideMode mode = settingsData_.taskbarHideMode == L"auto" ? TaskbarHideMode::Auto : TaskbarHideMode::Full;
     taskbarHide_.SetHidden(want, mode);
+    // 任务栏隐藏后它仍占着工作区：通知 Dock 忽略该占位、直接贴到显示器底边（自动下移）
+    if (dock_) dock_->SetTaskbarHidden(want);
 }
 
 void App::SetTaskbarHideMode(TaskbarHideMode mode) {

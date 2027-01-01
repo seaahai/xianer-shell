@@ -193,3 +193,12 @@
 
 - [x] `LaunchpadWindow::RenderPage` 不再给每个应用图标垫圆角底块（原 `White(0.07/0.13)` 的 96 逻辑 px 方块），只保留图标本身；悬停时仍以低透明度高亮整格
 - [x] 本地实测截图确认启动台网格里图标直接贴在面板背景上，无方块底；`Xianer.exe` 1,176,064 B，`dist/Xianer-0.1.0-win64.zip` 570,764 B
+
+## M26 — 隐藏任务栏 Dock 下移、控制中心托盘按钮独立一排、启动台点外关闭、预览去外框 + 悬停全屏预览
+
+- [x] 隐藏任务栏后 Dock 自动下移：`DockWindow::SetTaskbarHidden(bool)`（由 `App::UpdateTaskbarHide` 调用）——系统任务栏分层透明后仍占着工作区并被 appbar 管理器的 `ABM_QUERYPOS`/`ABM_SETPOS` 避让（实测 SETPOS 请求底边 2160 被夹回 2088），因此保留系统给的预留条带（工作区仍到 1998），但 `Layout()` 在 `taskbarHidden_` 时以显示器底边定位 Dock 窗口（AppBar 与非 AppBar 两路都改），窗口从 `(1345,1896)-(2494,2076)` 下移到 `(1345,1968)-(2494,2148)`；取消隐藏任务栏后自动回位
+- [x] 控制中心托盘按钮单独一排：`TrayPanelWindow::ApplyLayout` 把剩余托盘按钮（表情、输入法…）排在自己的 6 列一行，隐藏托盘图标另起一组排在下面，两组之间留 16 逻辑 px 并画一条 1px 分隔线（`dividerY_`）；`Paint` 对应绘制，高度随两组行数计算
+- [x] 启动台点击外部关闭：`LaunchpadWindow` 打开时记录 `openedFg_` 并激活自己，`WM_ACTIVATE(WA_INACTIVE)` 立即 `Hide()`；`SetForegroundWindow` 失败时由 `kTimerFocus`（120 ms `PollForeground`）在前台变化或在启动台矩形外按下鼠标时关闭；Esc/× 关闭时把焦点还给 `openedFg_`，点击外部抢走焦点时不还
+- [x] 预览面板去掉卡片外层悬停框（`dock_preview` 不再画 `RoundRect` 底色 + 描边），只保留缩略图细边框与底部图标+标题一行；新增右键收起
+- [x] 悬停预览卡片全屏预览（peek）：`XianerShell.Peek` 覆盖窗（普通弹出窗，非 layered）铺满锚点显示器、黑底，`DwmRegisterThumbnail` 把该窗口按原始宽高比最大化居中实时显示；`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，`WM_NCHITTEST` 返回 `HTTRANSPARENT`、点击即收起；以「插入到预览面板下方」的方式显示保持卡片面板可用；悬停/点击区间用光标位置轮询判定（`UpdateHoverAtCursor`），避免覆盖窗改变 z 序导致的虚假 `WM_MOUSELEAVE`；`SetPeekHandler` → `DockWindow::SetPeekActive` 让 Dock 忽略本程序覆盖窗触发的 `ABN_FULLSCREENAPP` 广播（否则 Dock 自我隐藏并连带收起预览）；`Hide`/`ClearCards` 一律 `StopPeek`
+- [x] 本地实测（Win11 26H2，3840×2160@150%，hide_taskbar=full）：Dock 矩形 `(1345,1968)-(2494,2148)` 贴屏幕底边、截图确认；控制中心 `TrayPanel: show 2 row(s), 11 hidden icon(s)` 截图确认表情/「中」独占第一排、分隔线、隐藏图标网格；点第二格 `TrayPanel: activate '任务栏输入指示 …'` 命中；启动台点击外部 0.4 s 内 `Launchpad: hidden`（前台切回桌面 Progman）；悬停资源管理器图标出 3 卡预览，移到卡片上日志 `Preview: peek hwnd ... -> 3840x632 at 0,764` 且 Dock 不再因 `ABN_FULLSCREENAPP` 隐藏；`XianerSettingsTests` 全部通过

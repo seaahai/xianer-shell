@@ -33,6 +33,8 @@ public:
     void SetActivateHandler(std::function<void(HWND)> handler) { activate_ = std::move(handler); }
     // 预览自行收起（鼠标移出图标与预览区域）时通知所属 Dock 复位悬停状态。
     void SetHiddenHandler(std::function<void()> handler) { hidden_ = std::move(handler); }
+    // 全屏预览（Peek）显示/收起时通知（App 转给 Dock 以忽略系统全屏应用通知）。
+    void SetPeekHandler(std::function<void(bool)> handler) { peek_ = std::move(handler); }
 
 private:
     struct Card {
@@ -46,14 +48,20 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK PeekWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     bool EnsureWindow();
+    bool EnsurePeekWindow();
     bool EnsureFonts(float scale);
     void ClearCards();
     void Paint(HDC hdc, const RECT& rc);
     int HitCard(int x, int y) const;
+    void UpdateHoverAtCursor(bool cursorInsidePanel);
     void PollCursor();
+    // 全屏预览（Peek）：鼠标悬停在某张卡片的缩略图上时，用 DWM 实时缩略图把该窗口铺满显示器
+    void StartPeek(HWND target);
+    void StopPeek();
     int Px(float logical) const { return static_cast<int>(lround(logical * scale_)); }
 
     HINSTANCE hinst_ = nullptr;
@@ -66,10 +74,16 @@ private:
     int hovered_ = -1;
     bool visible_ = false;
     bool tracking_ = false;
+    // 全屏预览覆盖窗（普通弹出窗，不能用 layered，否则 DWM 缩略图无法绘制）
+    HWND peekHwnd_ = nullptr;
+    HTHUMBNAIL peekThumb_ = nullptr;
+    HWND peekTarget_ = nullptr;
+    bool peekVisible_ = false;
     HFONT fontTitle_ = nullptr;
     float fontScale_ = 0.0f;
     std::function<void(HWND)> activate_;
     std::function<void()> hidden_;
+    std::function<void(bool)> peek_;
 };
 
 }  // namespace xs

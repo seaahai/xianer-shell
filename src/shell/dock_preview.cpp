@@ -15,6 +15,9 @@ namespace xs {
 namespace {
 
 constexpr wchar_t kClass[] = L"XianerShell.Preview";
+constexpr wchar_t kPeekClass[] = L"XianerShell.Peek";
+// 全屏预览覆盖窗底色（窗口内容按原始比例最大化居中，其余留黑）
+constexpr COLORREF kColPeekBg = RGB(9, 10, 13);
 
 // 逻辑像素（96 DPI）布局
 constexpr float kCardW = 200.0f;
@@ -80,11 +83,18 @@ DockPreviewWindow::~DockPreviewWindow() {
     ClearCards();
     if (fontTitle_) DeleteObject(fontTitle_);
     fontTitle_ = nullptr;
+    if (peekHwnd_) {
+        DestroyWindow(peekHwnd_);
+        peekHwnd_ = nullptr;
+    }
     if (hwnd_) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
-    if (hinst_) UnregisterClassW(kClass, hinst_);
+    if (hinst_) {
+        UnregisterClassW(kPeekClass, hinst_);
+        UnregisterClassW(kClass, hinst_);
+    }
 }
 
 bool DockPreviewWindow::EnsureWindow() {
@@ -110,6 +120,28 @@ bool DockPreviewWindow::EnsureWindow() {
     return true;
 }
 
+bool DockPreviewWindow::EnsurePeekWindow() {
+    if (peekHwnd_) return true;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &DockPreviewWindow::PeekWndProc;
+    wc.hInstance = hinst_;
+    wc.lpszClassName = kPeekClass;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        log::Line(L"Preview: peek RegisterClassEx failed: %lu", GetLastError());
+        return false;
+    }
+    // 普通弹出窗（非 layered / 非 NOREDIRECTIONBITMAP），否则 DWM 缩略图无法绘制到窗口上
+    peekHwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kPeekClass, L"Xianer Peek",
+                                WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hinst_, this);
+    if (!peekHwnd_) {
+        log::Line(L"Preview: peek CreateWindowEx failed: %lu", GetLastError());
+        return false;
+    }
+    return true;
+}
+
 bool DockPreviewWindow::EnsureFonts(float scale) {
     if (fontTitle_ && fontScale_ == scale) return true;
     if (fontTitle_) DeleteObject(fontTitle_);
@@ -125,6 +157,7 @@ bool DockPreviewWindow::EnsureFonts(float scale) {
 }
 
 void DockPreviewWindow::ClearCards() {
+    StopPeek();
     for (Card& c : cards_) {
         if (c.thumbHandle) {
             DwmUnregisterThumbnail(c.thumbHandle);
@@ -137,6 +170,70 @@ void DockPreviewWindow::ClearCards() {
     }
     cards_.clear();
     hovered_ = -1;
+}
+
+void DockPreviewWindow::StartPeek(HWND target) {
+    if (!target || !IsWindow(target)) return;
+    if (peekVisible_ && peekTarget_ == target) return;
+    StopPeek();
+    if (!EnsurePeekWindow()) return;
+    const MonitorInfo mon = MonitorForRect(panel_);
+    const RECT& b = mon.bounds;
+    const int mw = RectWidth(b);
+    const int mh = RectHeight(b);
+    if (mw <= 0 || mh <= 0) return;
+    RECT wr{};
+    if (!GetWindowRect(target, &wr)) return;
+    const int ww = std::max<int>(1, RectWidth(wr));
+    const int wh = std::max<int>(1, RectHeight(wr));
+    // 按窗口原始宽高比最大化到显示器内并居中（四周留黑），即系统任务栏缩略图悬停时的全屏 peek 预览
+    const double fit = std::min(static_cast<double>(mw) / ww, static_cast<double>(mh) / wh);
+    const int dw = std::min(mw, static_cast<int>(lround(ww * fit)));
+    const int dh = std::min(mh, static_cast<int>(lround(wh * fit)));
+    const RECT dest{(mw - dw) / 2, (mh - dh) / 2, (mw - dw) / 2 + dw, (mh - dh) / 2 + dh};
+    HTHUMBNAIL th = nullptr;
+    if (FAILED(DwmRegisterThumbnail(peekHwnd_, target, &th)) || !th) {
+        log::Line(L"Preview: peek register failed for %p", static_cast<void*>(target));
+        return;
+    }
+    DWM_THUMBNAIL_PROPERTIES props{};
+    props.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
+    props.rcDestination = dest;
+    props.opacity = 255;
+    props.fVisible = TRUE;
+    props.fSourceClientAreaOnly = FALSE;
+    if (FAILED(DwmUpdateThumbnailProperties(th, &props))) {
+        DwmUnregisterThumbnail(th);
+        return;
+    }
+    // 覆盖窗铺满显示器会被 explorer 当成「全屏应用」并广播 ABN_FULLSCREENAPP（会让 Dock 自我隐藏），
+    // 所以先通知 Dock 忽略该通知；再以「插入到预览面板之后」的方式显示（紧贴面板下方），
+    // 避免覆盖窗瞬间盖住面板导致误触 WM_MOUSELEAVE
+    if (peek_) peek_(true);
+    SetWindowPos(peekHwnd_, hwnd_, b.left, b.top, mw, mh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    peekThumb_ = th;
+    peekTarget_ = target;
+    peekVisible_ = true;
+    // 预览卡片面板必须盖在全屏预览之上，鼠标才能继续在卡片间移动/点击
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    log::Line(L"Preview: peek hwnd %p -> %dx%d at %ld,%ld", static_cast<void*>(target), dw, dh, b.left + dest.left,
+              b.top + dest.top);
+}
+
+void DockPreviewWindow::StopPeek() {
+    if (!peekVisible_ && !peekThumb_) return;
+    if (peekThumb_) {
+        DwmUnregisterThumbnail(peekThumb_);
+        peekThumb_ = nullptr;
+    }
+    if (peekHwnd_ && peekVisible_) {
+        ShowWindow(peekHwnd_, SW_HIDE);
+        log::Line(L"Preview: peek hidden");
+    }
+    const bool was = peekVisible_;
+    peekVisible_ = false;
+    peekTarget_ = nullptr;
+    if (was && peek_) peek_(false);
 }
 
 void DockPreviewWindow::ShowFor(const std::wstring& appName, const std::vector<HWND>& wins, const RECT& anchor) {
@@ -227,6 +324,26 @@ void DockPreviewWindow::Hide() {
     }
 }
 
+void DockPreviewWindow::UpdateHoverAtCursor(bool cursorInsidePanel) {
+    int idx = -1;
+    if (cursorInsidePanel) {
+        POINT pt{};
+        if (GetCursorPos(&pt)) {
+            const int cx = pt.x - panel_.left;
+            const int cy = pt.y - panel_.top;
+            idx = HitCard(cx, cy);
+        }
+    }
+    if (idx == hovered_) return;
+    hovered_ = idx;
+    if (idx >= 0 && idx < static_cast<int>(cards_.size())) {
+        StartPeek(cards_[static_cast<size_t>(idx)].hwnd);
+    } else {
+        StopPeek();
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void DockPreviewWindow::PollCursor() {
     if (!visible_ || !hwnd_) return;
     POINT pt{};
@@ -237,8 +354,14 @@ void DockPreviewWindow::PollCursor() {
     keep.right += pad;
     keep.top -= pad;
     keep.bottom += pad;
-    if (PtInRect(&panel_, pt) || PtInRect(&keep, pt)) return;
-    Hide();
+    const bool inPanel = PtInRect(&panel_, pt) != 0;
+    if (!inPanel && !PtInRect(&keep, pt)) {
+        Hide();
+        return;
+    }
+    // 悬停卡片判定用光标位置（不依赖 WM_MOUSEMOVE / WM_MOUSELEAVE）：预览覆盖窗出现/消失
+    // 可能带来虚假的鼠标离开消息，位置轮询不受影响
+    UpdateHoverAtCursor(inPanel);
 }
 
 int DockPreviewWindow::HitCard(int x, int y) const {
@@ -272,17 +395,8 @@ void DockPreviewWindow::Paint(HDC hdc, const RECT& rc) {
     for (size_t i = 0; i < cards_.size(); ++i) {
         const Card& c = cards_[i];
         const bool hot = static_cast<int>(i) == hovered_;
-        if (hot) {
-            HBRUSH hb = CreateSolidBrush(RGB(44, 48, 61));
-            HPEN pen = CreatePen(PS_SOLID, 1, RGB(110, 140, 225));
-            HGDIOBJ ob = SelectObject(mem, hb);
-            HGDIOBJ op = SelectObject(mem, pen);
-            RoundRect(mem, c.cell.left, c.cell.top, c.cell.right, c.cell.bottom, Px(10.0f), Px(10.0f));
-            SelectObject(mem, op);
-            SelectObject(mem, ob);
-            DeleteObject(hb);
-            DeleteObject(pen);
-        }
+        // 不再给卡片画外框/悬停底色（“预览框外层去掉”）：只有缩略图与底部标题行；
+        // 悬停缩略图时的反馈改为全屏预览（见 StartPeek）
         if (!c.thumbOk) {
             HBRUSH pb = CreateSolidBrush(RGB(36, 39, 50));
             RECT tr = c.thumb;
@@ -370,18 +484,15 @@ LRESULT DockPreviewWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 TrackMouseEvent(&tme);
                 tracking_ = true;
             }
-            const int idx = HitCard(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (idx != hovered_) {
-                hovered_ = idx;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
+            POINT pt{};
+            if (GetCursorPos(&pt)) UpdateHoverAtCursor(PtInRect(&panel_, pt) != 0);
             return 0;
         }
         case WM_MOUSELEAVE:
             tracking_ = false;
-            if (hovered_ != -1) {
-                hovered_ = -1;
-                InvalidateRect(hwnd, nullptr, FALSE);
+            {
+                POINT pt{};
+                UpdateHoverAtCursor(GetCursorPos(&pt) && PtInRect(&panel_, pt));
             }
             return 0;
         case WM_LBUTTONUP: {
@@ -393,6 +504,9 @@ LRESULT DockPreviewWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_RBUTTONUP:
+            Hide();
+            return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_DPICHANGED:
@@ -401,6 +515,45 @@ LRESULT DockPreviewWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_ERASEBKGND:
             return 1;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// 全屏预览覆盖窗：鼠标穿透（不挡下层窗口），点在上面等同点到外面 → 收起预览
+LRESULT CALLBACK DockPreviewWindow::PeekWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            break;
+        }
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (dc) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                HBRUSH bg = CreateSolidBrush(kColPeekBg);
+                FillRect(dc, &rc, bg);
+                DeleteObject(bg);
+                EndPaint(hwnd, &ps);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN: {
+            auto* self = reinterpret_cast<DockPreviewWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (self) self->Hide();
+            return 0;
+        }
         default:
             break;
     }

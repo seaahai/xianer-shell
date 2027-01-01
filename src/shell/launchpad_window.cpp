@@ -31,6 +31,8 @@ constexpr float kIconArt = 64.0f;
 constexpr float kTileHoverH = 132.0f;
 constexpr UINT kMsgIconReady = WM_APP + 400;
 constexpr UINT_PTR kTimerAnim = 1;
+constexpr UINT_PTR kTimerFocus = 2;
+constexpr UINT kFocusPollMs = 120;
 constexpr ULONGLONG kAppsCacheMs = 2000;
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
@@ -633,11 +635,18 @@ void LaunchpadWindow::Show(const RECT* anchor) {
     }
     StartWorker();
     if (!visible_) {
+        openedFg_ = GetForegroundWindow();
+        if (openedFg_ == hwnd_) openedFg_ = nullptr;
         ShowWindow(hwnd_, SW_SHOW);
         visible_ = true;
     }
     SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
+    // 激活自己：之后点到启动台外面任何地方都会收到 WM_ACTIVATE(WA_INACTIVE) 而关闭；
+    // 没抢到前台时由 kTimerFocus 轮询兜底（前台变化 / 在启动台外按下鼠标）。
+    activated_ = (GetForegroundWindow() == hwnd_);
+    if (!activated_) log::Line(L"Launchpad: SetForegroundWindow failed, fallback to polling");
+    SetTimer(hwnd_, kTimerFocus, kFocusPollMs, nullptr);
     ApplyFilter();
     ResetPageView();
     EnsurePageIcons();
@@ -646,6 +655,13 @@ void LaunchpadWindow::Show(const RECT* anchor) {
 void LaunchpadWindow::Hide() {
     if (!hwnd_) return;
     const bool wasVisible = visible_;
+    // 因 Esc / 关闭按钮收起且自己仍在前台：把焦点还给打开前的窗口（点击外部抢走焦点时不还）
+    if (wasVisible && activated_ && openedFg_ && IsWindow(openedFg_) && GetForegroundWindow() == hwnd_) {
+        SetForegroundWindow(openedFg_);
+    }
+    activated_ = false;
+    openedFg_ = nullptr;
+    KillTimer(hwnd_, kTimerFocus);
     ++iconGen_;
     requested_.clear();
     {
@@ -654,13 +670,33 @@ void LaunchpadWindow::Hide() {
         prunePending_ = false;
     }
     ReleaseRenderer();
-    ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
+    ShowWindow(hwnd_, SW_HIDE);
     hovered_ = -1;
     trackingMouse_ = false;
     if (wasVisible) {
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         log::Line(L"Launchpad: hidden");
+    }
+}
+
+void LaunchpadWindow::PollForeground() {
+    if (!visible_ || !hwnd_) return;
+    const HWND fg = GetForegroundWindow();
+    if (activated_) {
+        // 已激活：前台不是自己就说明点到外面 / 焦点被别的窗口拿走 → 关闭
+        if (fg != hwnd_) Hide();
+        return;
+    }
+    // 没抢到前台的兜底：前台变化 / 在启动台矩形外按下鼠标
+    if (fg && fg != hwnd_ && fg != openedFg_) {
+        Hide();
+        return;
+    }
+    if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) {
+        POINT pt{};
+        RECT wr{};
+        if (GetCursorPos(&pt) && GetWindowRect(hwnd_, &wr) && !PtInRect(&wr, pt)) Hide();
     }
 }
 
@@ -866,6 +902,16 @@ LRESULT LaunchpadWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kTimerAnim) {
                 OnAnimTick();
+                return 0;
+            }
+            if (wp == kTimerFocus) {
+                PollForeground();
+                return 0;
+            }
+            break;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE && visible_) {
+                Hide();
                 return 0;
             }
             break;

@@ -370,14 +370,20 @@ void DockWindow::Layout() {
     int y = 0;
     if (appBarRegistered_ && appBarRect_.right > appBarRect_.left && appBarRect_.bottom > appBarRect_.top) {
         // AppBar 模式：预留条带就是 appBarRect_（底边 = 预留后的工作区底边），胶囊贴在条带底部上方 margin 处
-        const int stripBottom = appBarRect_.bottom;
+        int stripBottom = appBarRect_.bottom;
+        // 系统任务栏隐藏后，AppBar 管理器仍按任务栏避让把条带底边卡在其上方（SETPOS 结果被夹住）；
+        // Dock 是任务栏替代品，不在视觉上给隐藏的任务栏让位，直接贴显示器底边（自动下移）
+        if (taskbarHidden_ && monitor_.bounds.bottom > monitor_.bounds.top) stripBottom = monitor_.bounds.bottom;
         x = appBarRect_.left + ((appBarRect_.right - appBarRect_.left) - static_cast<int>(winW)) / 2;
         y = stripBottom - margin - static_cast<int>(winH);
     } else {
         RECT wa{};
         WorkArea(&wa);
+        // 系统任务栏被隐藏时工作区仍留着它的空条：Dock 直接贴显示器底边
+        const int bottom = (taskbarHidden_ && monitor_.bounds.bottom > monitor_.bounds.top) ? monitor_.bounds.bottom
+                                                                                           : wa.bottom;
         x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
-        y = wa.bottom - static_cast<int>(winH) - margin;
+        y = bottom - static_cast<int>(winH) - margin;
     }
     // 桌面美化里的位置调整：逻辑像素偏移，并保证窗口仍完整留在所在显示器内
     x += static_cast<int>(std::lround(style_.offsetX * s));
@@ -488,9 +494,12 @@ void DockWindow::UpdateAppBarPos() {
     abd.hWnd = hwnd_;
     abd.uEdge = ABE_BOTTOM;
     abd.rc = {mi.rcMonitor.left, mi.rcMonitor.bottom - strip, mi.rcMonitor.right, mi.rcMonitor.bottom};
-    SHAppBarMessage(ABM_QUERYPOS, &abd);
-    // QUERYPOS 会避开任务栏/其它 appbar；保持自己的条带高度，贴着调整后的底边往上放
-    abd.rc.top = abd.rc.bottom - strip;
+    if (!taskbarHidden_) {
+        SHAppBarMessage(ABM_QUERYPOS, &abd);
+        // QUERYPOS 会避开任务栏/其它 appbar；保持自己的条带高度，贴着调整后的底边往上放
+        abd.rc.top = abd.rc.bottom - strip;
+    }
+    // taskbarHidden_：系统任务栏虽已不可见但仍占着工作区、会被 QUERYPOS 避让，Dock 替代它直接贴显示器底边
     if (abd.rc.top < mi.rcMonitor.top) abd.rc.top = mi.rcMonitor.top;
     if (!EqualRect(&abd.rc, &appBarRect_)) {
         const RECT want = abd.rc;
@@ -1012,6 +1021,20 @@ void DockWindow::OnIconReady(uint64_t token) {
     log::Line(L"Dock: icon ready '%ls' (%dx%d)", it.name.c_str(), pending.px.width, pending.px.height);
 }
 
+void DockWindow::SetPeekActive(bool active) {
+    if (peekActive_ == active) return;
+    peekActive_ = active;
+}
+
+void DockWindow::SetTaskbarHidden(bool hidden) {
+    if (taskbarHidden_ == hidden) return;
+    taskbarHidden_ = hidden;
+    if (!hwnd_ || !visible_) return;
+    if (appBarRegistered_) UpdateAppBarPos();
+    Layout();
+    log::Line(L"Dock: taskbar hidden -> %ls", hidden ? L"on (dock moved to screen bottom)" : L"off");
+}
+
 void DockWindow::SetMonitor(const std::wstring& device) {
     if (monitorDevice_ == device) return;
     monitorDevice_ = device;
@@ -1291,7 +1314,9 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 UpdateAppBarPos();
                 Layout();
             } else if (code == ABN_FULLSCREENAPP) {
-                // 全屏应用（视频/游戏）出现时临时藏起 Dock；退出全屏后恢复
+                // 全屏应用（视频/游戏）出现时临时藏起 Dock；退出全屏后恢复。
+                // 本程序自己的全屏预览覆盖窗也会触发该通知，此时保持 Dock 不动
+                if (peekActive_) return 0;
                 if (lp) {
                     if (visible_ && !autoHidden_) {
                         ShowWindow(hwnd_, SW_HIDE);

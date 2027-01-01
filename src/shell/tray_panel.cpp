@@ -27,6 +27,7 @@ constexpr float kSectionGap = 8.0f;
 constexpr float kSectionTitleH = 22.0f;
 constexpr float kGridCell = 40.0f;
 constexpr float kGridGap = 8.0f;
+constexpr float kTrayDividerGap = 16.0f;  // 托盘按钮一排与隐藏图标网格之间的分隔间距（含 1px 细线）
 constexpr int kGridCols = 6;
 constexpr float kRowH = 44.0f;
 constexpr float kRowGap = 2.0f;
@@ -305,29 +306,37 @@ void TrayPanelWindow::ApplyLayout() {
         brightRow_ = brightTrack_ = RECT{};
     }
 
-    // 隐藏托盘图标与剩余托盘按钮统一排成同一组图标网格（6 列；不显示任何文字标签）
+    // 网格：剩余托盘按钮（表情、输入法等）单独一排；隐藏托盘图标另起一组排在下面，两组不混排
     iconRects_.clear();
     rowRects_.clear();
+    dividerY_ = -1;
     const int hiddenCount = showHidden_ ? static_cast<int>(hiddenIcons_.size()) : 0;
     const int itemCount = static_cast<int>(items_.size());
-    const int totalCells = hiddenCount + itemCount;
-    if (totalCells > 0) {
+    if (itemCount > 0 || hiddenCount > 0) {
         const int gridX = padX + Px(8.0f);
         const int cell = Px(kGridCell);
         const int gap = Px(kGridGap);
-        const int baseTop = ypx(fy);
-        auto cellRect = [&](int slot) {
-            const int col = slot % kGridCols;
-            const int row = slot / kGridCols;
+        auto cellRect = [&](int col, float topLogical) {
             const int left = gridX + col * (cell + gap);
-            const int top = baseTop + row * (cell + gap);
+            const int top = ypx(topLogical);
             return RECT{left, top, left + cell, top + cell};
         };
-        int slot = 0;
-        for (int i = 0; i < hiddenCount; ++i, ++slot) iconRects_.push_back(cellRect(slot));
-        for (int i = 0; i < itemCount; ++i, ++slot) rowRects_.push_back(cellRect(slot));
-        const int rows = (totalCells + kGridCols - 1) / kGridCols;
-        fy += rows * kGridCell + (rows - 1) * kGridGap;
+        float gy = fy;
+        const int itemRows = (itemCount + kGridCols - 1) / kGridCols;
+        const int hiddenRows = (hiddenCount + kGridCols - 1) / kGridCols;
+        for (int i = 0; i < itemCount; ++i) {
+            rowRects_.push_back(cellRect(i % kGridCols, gy + (i / kGridCols) * (kGridCell + kGridGap)));
+        }
+        if (itemCount > 0) gy += itemRows * kGridCell + (itemRows - 1) * kGridGap;
+        if (itemCount > 0 && hiddenCount > 0) {
+            dividerY_ = ypx(gy + kTrayDividerGap * 0.5f);
+            gy += kTrayDividerGap;
+        }
+        for (int i = 0; i < hiddenCount; ++i) {
+            iconRects_.push_back(cellRect(i % kGridCols, gy + (i / kGridCols) * (kGridCell + kGridGap)));
+        }
+        if (hiddenCount > 0) gy += hiddenRows * kGridCell + (hiddenRows - 1) * kGridGap;
+        fy = gy;
     }
     fy += kPadY;
 
@@ -633,6 +642,18 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
         DrawSliderRow(mem, brightRow_, L"\xE706", pct, drag_ == 2, false, false);
     }
 
+    if (dividerY_ >= 0) {
+        // 托盘按钮一排与隐藏图标网格之间的细分隔线
+        HPEN pen = CreatePen(PS_SOLID, 1, kColBorder);
+        if (pen) {
+            HGDIOBJ op = SelectObject(mem, pen);
+            MoveToEx(mem, Px(kPadX), dividerY_, nullptr);
+            LineTo(mem, w - Px(kPadX), dividerY_);
+            SelectObject(mem, op);
+            DeleteObject(pen);
+        }
+    }
+
     if (showHidden_) {
         for (size_t i = 0; i < iconRects_.size() && i < hiddenBmps_.size(); ++i) {
             const RECT& cell = iconRects_[i];
@@ -663,7 +684,7 @@ void TrayPanelWindow::Paint(HDC hdc, const RECT& rc) {
         }
     }
 
-    // 托盘按钮（表情、输入法等）：与隐藏图标同款网格格子，只画图标不画名字
+    // 托盘按钮（表情、输入法等）：单独一排，只画图标不画名字
     for (size_t i = 0; i < items_.size() && i < rowRects_.size(); ++i) {
         const TrayPanelItem& it = items_[i];
         const RECT& cell = rowRects_[i];
