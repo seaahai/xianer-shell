@@ -1417,7 +1417,11 @@ void TaskbarMirror::Impl::OpenStartMenuOnThread() {
             }
         }
         if (root) {
-            // 任务栏隐藏（分层透明）时 XAML 树仍然可读；开始按钮是 ToggleButton，Toggle 即可开关开始菜单
+            // 任务栏隐藏（分层透明）时 XAML 树仍然可读；开始按钮是 ToggleButton。
+            // 注意：开始菜单关闭时对 StartButton 调 UIA Toggle 虽然返回 S_OK，但其它窗口位于前台时
+            // 系统前台锁会拦下菜单激活（实测第一个点击无反应，第二次才弹出），所以关闭状态一律改用
+            // 模拟 Win 键（与真实键盘一致，任何前台窗口下都能弹出并可恢复原前台窗口）；
+            // 仅在菜单已打开（Toggle 状态为 On）时用 UIA Toggle 关闭。
             VARIANT v;
             VariantInit(&v);
             v.vt = VT_BSTR;
@@ -1430,15 +1434,19 @@ void TaskbarMirror::Impl::OpenStartMenuOnThread() {
                 SUCCEEDED(root->FindFirst(TreeScope_Descendants, cond.Get(), btn.Put())) && btn) {
                 ComPtr<IUIAutomationTogglePattern> toggle;
                 hr = btn->GetCurrentPattern(UIA_TogglePatternId, reinterpret_cast<IUnknown**>(toggle.Put()));
-                if (SUCCEEDED(hr) && toggle && SUCCEEDED(toggle->Toggle())) {
-                    log::Line(L"Start: toggle button via UIA -> ok");
-                    return;
+                if (SUCCEEDED(hr) && toggle) {
+                    ToggleState state = ToggleState_Off;
+                    if (SUCCEEDED(toggle->get_CurrentToggleState(&state)) && state == ToggleState_On &&
+                        SUCCEEDED(toggle->Toggle())) {
+                        log::Line(L"Start: closed via UIA toggle");
+                        return;
+                    }
                 }
             }
         }
     }
-    // UIA 不可用（任务栏重建中 / 经典任务栏）时退回模拟 Win 键
-    log::Line(L"Start: UIA toggle unavailable, sending Win key");
+    // 菜单关闭（或 UIA 不可用）时发送 Win 键打开/切换开始菜单
+    log::Line(L"Start: toggle via Win key");
     SendStartMenuKey();
 }
 
