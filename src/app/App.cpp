@@ -31,6 +31,7 @@ constexpr UINT kCmdOpenSettings = 1011;
 constexpr UINT kCmdOpenLaunchpad = 1012;
 constexpr UINT kCmdAutoStart = 1013;
 constexpr UINT kCmdToggleIsland = 1014;
+constexpr UINT kCmdToggleDockTray = 1015;
 constexpr UINT kCmdPickWallpaper = 1010;
 constexpr UINT kCmdFitFirst = 1020;  // 1020..1024 = 五种填充方式
 constexpr UINT kCmdDockActivate = 1030;
@@ -95,12 +96,19 @@ int App::Run(int showCmd) {
         if (dock_->Create()) {
             dock_->SetMonitor(settingsData_.dockMonitor);
             if (settingsData_.dockVisible) dock_->Show();
-            // 任务栏镜像：专用 STA 线程读系统任务栏按钮，快照变化时 PostMessage(kMsgMirrorSnap) 回来
+            mirror_ = std::make_unique<TaskbarMirror>();
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
             });
+            dock_->SetTrayActivateHandler([this](const std::wstring& id) {
+                if (mirror_) mirror_->ActivateTray(id);
+            });
+            dock_->SetTrayContextMenuHandler([this](const std::wstring& id) {
+                log::Line(L"Dock: tray context menu '%ls'", id.c_str());
+                if (mirror_) mirror_->TrayContextMenu(id);
+            });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
-            mirror_ = std::make_unique<TaskbarMirror>();
+            mirror_->SetTrayEnabled(settingsData_.dockTray);
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
         } else {
             log::Line(L"Dock window unavailable; continuing with tray only.");
@@ -228,6 +236,17 @@ void App::OnMirrorSnapshot() {
         running.push_back(std::move(r));
     }
     dock_->SetRunningItems(std::move(running));
+    std::vector<DockTrayItem> tray;
+    tray.reserve(snap.tray.size());
+    for (const auto& it : snap.tray) {
+        DockTrayItem t;
+        t.id = it.id;
+        t.name = it.name;
+        t.glyph = it.glyph;
+        t.iconSource = it.iconSource;
+        tray.push_back(std::move(t));
+    }
+    dock_->SetTrayItems(std::move(tray));
     log::Line(L"Mirror: applied generation %llu (%ls, %zu items)", snap.generation,
               snap.fromUia ? L"UIA" : L"windows", snap.items.size());
 }
@@ -333,6 +352,13 @@ void App::SetIslandMonitor(const std::wstring& device) {
     log::Line(L"Display: island monitor -> '%ls'", device.empty() ? L"(primary)" : device.c_str());
 }
 
+void App::SetDockTrayVisible(bool visible) {
+    settingsData_.dockTray = visible;
+    MarkSettingsDirty();
+    if (mirror_) mirror_->SetTrayEnabled(visible);
+    log::Line(L"Dock: tray mirroring %ls", visible ? L"enabled" : L"disabled");
+}
+
 void App::SetDockItems(std::vector<DockItem> items) {
     settingsData_.dockItems = std::move(items);
     MarkSettingsDirty();
@@ -436,6 +462,7 @@ void App::ShowTrayMenu() {
 
     if (dock_) {
         AppendMenuW(menu, MF_STRING, kCmdToggleDock, dock_->visible() ? L"隐藏 Dock" : L"显示 Dock");
+        AppendMenuW(menu, MF_STRING | (settingsData_.dockTray ? MF_CHECKED : 0), kCmdToggleDockTray, L"托盘区镜像");
         if (island_) {
             AppendMenuW(menu, MF_STRING, kCmdToggleIsland,
                         settingsData_.islandVisible ? L"隐藏灵动岛" : L"显示灵动岛");
@@ -569,6 +596,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (cmd == kCmdToggleIsland) {
                 if (island_) SetIslandVisible(!island_->visible());
+                return 0;
+            }
+            if (cmd == kCmdToggleDockTray) {
+                SetDockTrayVisible(!settingsData_.dockTray);
                 return 0;
             }
             if (cmd == kCmdAutoStart) {

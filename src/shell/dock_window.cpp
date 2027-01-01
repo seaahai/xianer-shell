@@ -59,6 +59,17 @@ bool SameRunningSpecs(const std::vector<DockRunningItem>& a, const std::vector<D
     return true;
 }
 
+bool SameTraySpecs(const std::vector<DockTrayItem>& a, const std::vector<DockTrayItem>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].id != b[i].id || a[i].name != b[i].name || a[i].glyph != b[i].glyph ||
+            a[i].iconSource != b[i].iconSource) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 DockWindow::DockWindow(HINSTANCE hinst, std::vector<DockItem> items)
@@ -155,6 +166,17 @@ bool DockWindow::Create() {
     }
 
     ResolveMonitor(true);
+    // 托盘字形按钮用系统图标字体：Win11 是 Segoe Fluent Icons，Win10 退回 Segoe MDL2 Assets
+    textReady_ = text_.Init();
+    if (textReady_) {
+        if (text_.HasFamily(L"Segoe Fluent Icons")) {
+            glyphFamily_ = L"Segoe Fluent Icons";
+        } else if (text_.HasFamily(L"Segoe MDL2 Assets")) {
+            glyphFamily_ = L"Segoe MDL2 Assets";
+        } else {
+            glyphFamily_ = L"Segoe UI Symbol";
+        }
+    }
     RebuildModel();
     Layout();
     log::Line(L"Dock: created with %zu items", items_.size());
@@ -171,7 +193,7 @@ void DockWindow::RebuildModel() {
     items_.clear();
     auto takeOldPinned = [&oldItems](const std::wstring& path, Item& out) {
         for (auto& old : oldItems) {
-            if (!old.running && old.path == path) {
+            if (!old.running && !old.tray && old.path == path) {
                 out = std::move(old);
                 return true;
             }
@@ -180,7 +202,16 @@ void DockWindow::RebuildModel() {
     };
     auto takeOldRunning = [&oldItems](const std::wstring& id, Item& out) {
         for (auto& old : oldItems) {
-            if (old.running && old.id == id) {
+            if (old.running && !old.tray && old.id == id) {
+                out = std::move(old);
+                return true;
+            }
+        }
+        return false;
+    };
+    auto takeOldTray = [&oldItems](const std::wstring& id, Item& out) {
+        for (auto& old : oldItems) {
+            if (old.tray && old.id == id) {
                 out = std::move(old);
                 return true;
             }
@@ -200,7 +231,9 @@ void DockWindow::RebuildModel() {
         it.name = spec.name.empty() ? spec.target : spec.name;
         it.path = spec.target;
         it.running = false;
+        it.tray = false;
         it.id.clear();
+        it.glyph.clear();
         it.separatorBefore = false;
         pinned.push_back(std::move(it));
     }
@@ -211,7 +244,9 @@ void DockWindow::RebuildModel() {
         it.name = L"文件资源管理器";
         it.path = L"C:\\Windows\\explorer.exe";
         it.running = false;
+        it.tray = false;
         it.id.clear();
+        it.glyph.clear();
         it.separatorBefore = false;
         pinned.push_back(std::move(it));
     }
@@ -234,15 +269,35 @@ void DockWindow::RebuildModel() {
         it.name = spec.name;
         it.path = spec.iconSource;
         it.id = spec.id;
+        it.glyph.clear();
         it.running = true;
+        it.tray = false;
         it.separatorBefore = false;
         running.push_back(std::move(it));
     }
     if (!running.empty()) running.front().separatorBefore = true;
 
-    items_.reserve(pinned.size() + running.size());
+    // 托盘区：列表顺序保持（应用图标在前、系统按钮在后），不参与固定项去重
+    std::vector<Item> tray;
+    tray.reserve(trayItems_.size());
+    for (const auto& spec : trayItems_) {
+        Item it;
+        takeOldTray(spec.id, it);
+        it.name = spec.name;
+        it.path = spec.iconSource;
+        it.id = spec.id;
+        it.glyph = spec.glyph;
+        it.running = false;
+        it.tray = true;
+        it.separatorBefore = false;
+        tray.push_back(std::move(it));
+    }
+    if (!tray.empty()) tray.front().separatorBefore = true;
+
+    items_.reserve(pinned.size() + running.size() + tray.size());
     for (auto& it : pinned) items_.push_back(std::move(it));
     for (auto& it : running) items_.push_back(std::move(it));
+    for (auto& it : tray) items_.push_back(std::move(it));
 
     // 依次排位：固定区 +（分隔线 + 镜像区）
     float cursor = kPadX;
@@ -452,6 +507,18 @@ bool DockWindow::RenderItemTile(size_t index) {
         const float off = (C - box) * 0.5f;
         dc->DrawBitmap(it.iconBitmap.Get(), D2D1::RectF(off, off, off + box, off + box), 1.0f,
                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+    } else if (it.tray && textReady_) {
+        // 托盘字形按钮（网络/音量/输入法…）：直接用 UIA 给出的图标字形按系统图标字体绘制；
+        // 应用托盘图标在图标提取完成前用名字首字占位。
+        const bool isGlyph = !it.glyph.empty();
+        const std::wstring text = isGlyph ? it.glyph : (it.name.empty() ? L"?" : it.name.substr(0, 1));
+        IDWriteTextFormat* fmt =
+            text_.Format(C * (isGlyph ? 0.46f : 0.36f), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER,
+                         false, isGlyph ? glyphFamily_.c_str() : nullptr);
+        if (fmt) {
+            text_.Draw(dc, text, D2D1::RectF(0.0f, 0.0f, C, C), fmt,
+                       D2D1::ColorF(1.0f, 1.0f, 1.0f, isGlyph ? 0.92f : 0.78f));
+        }
     }
     return it.surface.EndDraw();
 }
@@ -567,6 +634,11 @@ void DockWindow::StepAnimation() {
 void DockWindow::LaunchItem(size_t index) {
     if (index >= items_.size()) return;
     const Item& it = items_[index];
+    if (it.tray) {
+        log::Line(L"Dock: activate tray '%ls' (%ls)", it.name.c_str(), it.id.c_str());
+        if (trayActivate_) trayActivate_(it.id);
+        return;
+    }
     if (it.running) {
         log::Line(L"Dock: activate running '%ls' (%ls)", it.name.c_str(), it.id.c_str());
         if (runningActivate_) runningActivate_(it.id);
@@ -752,6 +824,30 @@ void DockWindow::SetRunningActivateHandler(std::function<void(const std::wstring
     runningActivate_ = std::move(handler);
 }
 
+void DockWindow::SetTrayItems(std::vector<DockTrayItem> items) {
+    if (SameTraySpecs(trayItems_, items)) return;
+    trayItems_ = std::move(items);
+    if (!hwnd_ || !renderer_) return;
+
+    StopAnimation();
+    hovered_ = -1;
+    RebuildModel();
+    for (auto& it : items_) {
+        it.scale = 1.0f;
+        it.target = 1.0f;
+    }
+    Layout();
+    log::Line(L"Dock: tray items %zu -> %zu dock items", trayItems_.size(), items_.size());
+}
+
+void DockWindow::SetTrayActivateHandler(std::function<void(const std::wstring&)> handler) {
+    trayActivate_ = std::move(handler);
+}
+
+void DockWindow::SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler) {
+    trayContextMenu_ = std::move(handler);
+}
+
 void DockWindow::SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler) {
     contextMenu_ = std::move(handler);
 }
@@ -824,14 +920,21 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_RBUTTONUP: {
             const int idx = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (idx >= 0 && idx < static_cast<int>(items_.size()) && contextMenu_) {
+            if (idx >= 0 && idx < static_cast<int>(items_.size())) {
                 const Item& it = items_[static_cast<size_t>(idx)];
-                DockContextTarget t;
-                t.running = it.running;
-                t.name = it.name;
-                t.id = it.id;
-                t.path = it.path;
-                contextMenu_(t);
+                if (it.tray) {
+                    // 托盘项的右键：在真实托盘按钮位置弹系统菜单（等同右键任务栏托盘图标）
+                    if (trayContextMenu_) trayContextMenu_(it.id);
+                    return 0;
+                }
+                if (contextMenu_) {
+                    DockContextTarget t;
+                    t.running = it.running;
+                    t.name = it.name;
+                    t.id = it.id;
+                    t.path = it.path;
+                    contextMenu_(t);
+                }
             }
             return 0;
         }

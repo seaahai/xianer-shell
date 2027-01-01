@@ -25,7 +25,7 @@
 - [x] Taskbar mirroring on a dedicated STA thread with debounced WinEvent triggers, diff snapshots, UIA timeouts/budget, TaskbarCreated rebuild, EnumWindows fallback when the taskbar is hidden
 - [x] AppBar support (reserve work area so maximized windows stop above the dock; steps aside for full-screen apps; unregisters when hidden)
 - [x] Right-click context menus on dock items (open / remove pinned; switch to / close the running window) and a tray menu (launchpad, settings, wallpaper, dock/island visibility, auto-start, quit)
-- [ ] Notification-area (system tray) mirroring — the clock lives in the dynamic island instead of cloning the taskbar tray; tray-button mirroring is not implemented
+- [x] Notification-area (system tray) mirroring — system tray buttons (`SystemTray.*` glyph buttons and pinned app icons) are read on the same STA thread through the raw view and appended to the Dock behind a second separator; click invokes the real button through UIA, right-click opens the real tray button's own menu at its position, `dock.tray` toggles it; the clock lives in the dynamic island instead of being cloned, and scans pause while a taskbar menu / XAML popup is open
 
 ## M3 — Launchpad + dynamic island
 
@@ -38,7 +38,7 @@
 ## M4 — Widgets + audio spectrum (rendered inside the dynamic island)
 
 - [x] Clock (sliver + capsule + expanded), date line
-- [x] System monitor: CPU % (`GetSystemTimes`), memory % (`GlobalMemoryStatusEx`), network ↓↑ rate (`GetIfTable2`) — disk sampling not included
+- [x] System monitor: CPU % (`GetSystemTimes`), memory % (`GlobalMemoryStatusEx`), network ↓↑ rate (`GetIfTable2`), disk read/write rate (PDH `\PhysicalDisk(_Total)\Disk Read/Write Bytes/sec`, disabled gracefully when counters are missing)
 - [x] Event-driven WASAPI loopback and FFT (1024-point, 20 log-spaced bands 50 Hz–12 kHz, 33 ms publish throttle)
 - [x] Spectrum bars in the expanded island; silent decay then idle = no redraws / no notifications
 
@@ -46,4 +46,4 @@
 
 - [x] Auto-start (HKCU `Run` value `XianerShell`, toggle in the tray menu)
 - [x] Multi-monitor and per-monitor DPI: Dock/island monitor selection in the tray menu (`dock.monitor` / `island.monitor`, empty = follow primary, unknown device falls back to primary); AppBar reservation, layout and icon extraction follow the Dock's monitor and DPI; panel/launchpad open on the cursor's monitor, centred in its work area, with fit-to-work scaling; `WM_DPICHANGED` / `WM_DISPLAYCHANGE` handled in every window
-- [ ] Performance record on reference hardware and release workflow (current desktop measurements are in `docs/PERFORMANCE.md`; installer-less zip is produced by `scripts/package.ps1`)
+- [x] Performance record on reference hardware and release workflow: `scripts/benchmark.ps1` measures the Release build (package sizes, idle CPU, working set, private bytes, threads, handles) and the result is recorded in `docs/PERFORMANCE.md`; `scripts/package.ps1` builds the installer-less zip; `.github/workflows/release.yml` builds, tests, packages and publishes a GitHub Release with the zip and its SHA-256 on every `v*` tag

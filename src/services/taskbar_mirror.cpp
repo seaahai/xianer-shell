@@ -10,6 +10,7 @@
 #include <propsys.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <tlhelp32.h>
 #include <uiautomation.h>
 
 #include <algorithm>
@@ -32,6 +33,8 @@ constexpr wchar_t kTaskListButtonClass[] = L"Taskbar.TaskListButtonAutomationPee
 constexpr UINT kMsgRebuild = WM_APP + 11;
 constexpr UINT kMsgActivate = WM_APP + 12;
 constexpr UINT kMsgClose = WM_APP + 13;
+constexpr UINT kMsgActivateTray = WM_APP + 14;
+constexpr UINT kMsgTrayMenu = WM_APP + 15;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -40,6 +43,7 @@ constexpr ULONGLONG kScanBudgetMs = 500;  // 单次 UIA 扫描的时间预算
 constexpr DWORD kConnectionTimeoutMs = 1500;  // IUIAutomation2 连接超时
 constexpr DWORD kTransactionTimeoutMs = 800;  // IUIAutomation2 事务超时
 constexpr size_t kMaxItems = 64;
+constexpr size_t kMaxTrayItems = 24;
 
 // WinEvent 回调线程（就是镜像线程）私有的 Impl 指针；用 void* 保存避免在命名空间作用域
 // 引用 TaskbarMirror 的私有嵌套类型。
@@ -126,6 +130,43 @@ bool MirrorItemsEqual(const std::vector<MirrorItem>& a, const std::vector<Mirror
     return true;
 }
 
+std::wstring TrayCleanName(const std::wstring& tooltip) {
+    std::wstring s = tooltip;
+    const size_t nl = s.find_first_of(L"\r\n");
+    if (nl != std::wstring::npos) s.resize(nl);
+    return TrimCopy(s);
+}
+
+std::wstring TrayGlyphFromText(const std::wstring& text) {
+    if (text.size() != 1) return {};
+    const wchar_t ch = text[0];
+    if (iswspace(ch) != 0) return {};
+    return std::wstring(1, ch);
+}
+
+std::wstring TrayItemId(const std::wstring& className, const std::wstring& glyph, const std::wstring& name,
+                        size_t index) {
+    if (!glyph.empty()) {
+        std::wstring cls = className;
+        static const wchar_t kPrefix[] = L"SystemTray.";
+        if (cls.rfind(kPrefix, 0) == 0) cls = cls.substr(wcslen(kPrefix));
+        return L"tray:" + cls + L":" + glyph;
+    }
+    if (!name.empty()) return L"tray:app:" + name;
+    return L"tray:app:#" + std::to_wstring(index);
+}
+
+bool MirrorTrayItemsEqual(const std::vector<TrayItem>& a, const std::vector<TrayItem>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].id != b[i].id || a[i].name != b[i].name || a[i].glyph != b[i].glyph ||
+            a[i].iconSource != b[i].iconSource || a[i].className != b[i].className) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 
 struct TaskbarMirror::Impl {
@@ -135,6 +176,7 @@ struct TaskbarMirror::Impl {
     std::thread thread;
     std::atomic<HWND> threadWndAtomic{nullptr};
     std::atomic<unsigned long long> lastScanMsValue{0};
+    std::atomic<bool> trayEnabled{true};
 
     // 跨线程共享
     mutable std::mutex mutex;
@@ -143,6 +185,10 @@ struct TaskbarMirror::Impl {
     bool hasPendingActivate = false;
     std::wstring pendingClose;
     bool hasPendingClose = false;
+    std::wstring pendingTrayActivate;
+    bool hasPendingTrayActivate = false;
+    std::wstring pendingTrayMenu;
+    bool hasPendingTrayMenu = false;
 
     // 以下只在镜像线程（STA）访问
     ComPtr<IUIAutomation> uia;
@@ -151,7 +197,12 @@ struct TaskbarMirror::Impl {
     HWND rootTray = nullptr;
     std::vector<ComPtr<IUIAutomationElement>> elements;
     std::vector<std::wstring> elementIds;
+    std::vector<ComPtr<IUIAutomationElement>> trayElements;
+    std::vector<std::wstring> trayElementIds;
+    ComPtr<IUIAutomationCondition> traySysCond;      // AutomationId == "SystemTrayIcon"
+    ComPtr<IUIAutomationCondition> trayAppCond;      // AutomationId == "NotifyItemIcon"
     bool hasPublished = false;
+    bool menuSkipLogged = false;
     bool forceWindows = false;  // XIANER_MIRROR_MODE=windows：跳过 UIA，强制走 EnumWindows（诊断/测试用）
 
     enum class ScanResult { Ok, Unavailable, Aborted };
@@ -159,10 +210,14 @@ struct TaskbarMirror::Impl {
     bool EnsureUia();
     ScanResult ScanUia(HWND tray, std::vector<MirrorItem>& out, std::vector<ComPtr<IUIAutomationElement>>& outElems,
                        std::vector<std::wstring>& outIds);
+    bool ScanTray(std::vector<TrayItem>& out, std::vector<ComPtr<IUIAutomationElement>>& outElems,
+                  std::vector<std::wstring>& outIds, ULONGLONG start);
     static void ScanWindows(std::vector<MirrorItem>& out);
     void Scan(bool force);
     void ActivateOnThread(const std::wstring& id);
     void CloseOnThread(const std::wstring& id);
+    void ActivateTrayOnThread(const std::wstring& id);
+    void TrayContextMenuOnThread(const std::wstring& id);
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -295,6 +350,108 @@ TaskbarMirror::Impl::ScanResult TaskbarMirror::Impl::ScanUia(HWND tray, std::vec
     return ScanResult::Ok;
 }
 
+static std::wstring ResolveTrayIconSource(const std::wstring& cleanName);
+
+bool TaskbarMirror::Impl::ScanTray(std::vector<TrayItem>& out, std::vector<ComPtr<IUIAutomationElement>>& outElems,
+                                   std::vector<std::wstring>& outIds, ULONGLONG start) {
+    out.clear();
+    outElems.clear();
+    outIds.clear();
+    if (!EnsureUia() || !root) return true;
+
+    auto makeCond = [this](PROPERTYID prop, const wchar_t* value,
+                           ComPtr<IUIAutomationCondition>& outCond) -> bool {
+        if (outCond) return true;
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_BSTR;
+        v.bstrVal = SysAllocString(value);
+        const HRESULT hr = uia->CreatePropertyCondition(prop, v, outCond.Put());
+        VariantClear(&v);
+        return SUCCEEDED(hr) && outCond;
+    };
+    if (!makeCond(UIA_AutomationIdPropertyId, L"SystemTrayIcon", traySysCond)) return false;
+    if (!makeCond(UIA_AutomationIdPropertyId, L"NotifyItemIcon", trayAppCond)) return false;
+
+    auto addElement = [&](ComPtr<IUIAutomationElement> el, bool appIcon) {
+        if (!el || out.size() >= kMaxTrayItems) return;
+        BSTR bcls = nullptr;
+        BSTR bname = nullptr;
+        el->get_CurrentClassName(&bcls);
+        el->get_CurrentName(&bname);
+        std::wstring cls = bcls ? bcls : L"";
+        std::wstring rawName = bname ? bname : L"";
+        if (bcls) SysFreeString(bcls);
+        if (bname) SysFreeString(bname);
+        if (cls.rfind(L"SystemTray.", 0) != 0) return;
+        // 时钟在灵动岛里显示，显示桌面不是通知图标：都不镜像
+        if (cls == L"SystemTray.OmniButton" || cls == L"SystemTray.ShowDesktopButton") return;
+
+        // 托盘按钮里的图标字形在 XAML 的 TextBlock 子元素里（AutomationId "InnerTextBlock"）。
+        // 这些文本元素不在 ControlView 里，FindAll 找不到，必须用 RawViewWalker 逐个子元素看。
+        std::wstring glyph;
+        ComPtr<IUIAutomationTreeWalker> rawWalker;
+        if (SUCCEEDED(uia->get_RawViewWalker(rawWalker.Put())) && rawWalker) {
+            ComPtr<IUIAutomationElement> child;
+            rawWalker->GetFirstChildElement(el.Get(), child.Put());
+            for (int guard = 0; child && guard < 8 && glyph.empty(); ++guard) {
+                BSTR gname = nullptr;
+                child->get_CurrentName(&gname);
+                const std::wstring text = gname ? gname : L"";
+                if (gname) SysFreeString(gname);
+                glyph = TrayGlyphFromText(text);
+                ComPtr<IUIAutomationElement> next;
+                rawWalker->GetNextSiblingElement(child.Get(), next.Put());
+                child = std::move(next);
+            }
+        }
+
+        const std::wstring name = TrayCleanName(rawName);
+        TrayItem item;
+        item.className = cls;
+        item.name = name;
+        if (appIcon) {
+            if (name.empty()) return;
+            item.iconSource = ResolveTrayIconSource(name);
+        } else {
+            if (glyph.empty()) return;  // 系统按钮只镜像带字形的（网络/音量/输入法/展开箭头…）
+            item.glyph = glyph;
+        }
+        item.id = TrayItemId(cls, item.glyph, item.name, out.size());
+        // 同名字形重复（极少见）：加序号区分，保持 id 稳定
+        if (std::find(outIds.begin(), outIds.end(), item.id) != outIds.end()) {
+            const std::wstring base = item.id;
+            for (size_t n = 2; std::find(outIds.begin(), outIds.end(), item.id) != outIds.end(); ++n) {
+                item.id = base + L"#" + std::to_wstring(n);
+            }
+        }
+        outIds.push_back(item.id);
+        outElems.push_back(std::move(el));
+        out.push_back(std::move(item));
+    };
+
+    // 先固定的应用托盘图标，再系统按钮（与任务栏上从左到右的顺序一致）
+    const ComPtr<IUIAutomationCondition> conds[] = {trayAppCond, traySysCond};
+    const bool appFlags[] = {true, false};
+    for (int ci = 0; ci < 2; ++ci) {
+        ComPtr<IUIAutomationElementArray> arr;
+        const HRESULT hr = root->FindAll(TreeScope_Descendants, conds[ci].Get(), arr.Put());
+        if (FAILED(hr) || !arr) continue;
+        int len = 0;
+        arr->get_Length(&len);
+        for (int i = 0; i < len && out.size() < kMaxTrayItems; ++i) {
+            if (GetTickCount64() - start > kScanBudgetMs) {
+                log::Line(L"Tray: scan exceeded %llu ms budget at button %d/%d", kScanBudgetMs, i, len);
+                return false;
+            }
+            ComPtr<IUIAutomationElement> el;
+            if (FAILED(arr->GetElement(i, el.Put())) || !el) continue;
+            addElement(el, appFlags[ci]);
+        }
+    }
+    return true;
+}
+
 void TaskbarMirror::Impl::ScanWindows(std::vector<MirrorItem>& out) {
     struct State {
         DWORD selfPid;
@@ -360,10 +517,60 @@ void TaskbarMirror::Impl::ScanWindows(std::vector<MirrorItem>& out) {
     });
 }
 
+// 任务栏线程弹出了菜单（托盘按钮右键、托盘溢出面板等）时，任务栏的 UIA 树会短暂读不到
+// 按钮；此时若照常发布会得到空快照，Dock 上的任务栏项和托盘项会一起消失。用 GUI 线程状态
+// 判断菜单模式，命中时保留上一次快照、跳过这一轮扫描。
+static bool TaskbarThreadInMenuMode(HWND tray) {
+    const DWORD tid = GetWindowThreadProcessId(tray, nullptr);
+    if (!tid) return false;
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (!GetGUIThreadInfo(tid, &gti)) return false;
+    return (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0;
+}
+
+// Win11 的托盘按钮菜单/溢出面板是 explorer 的 Xaml_WindowedPopupClass 顶层窗口；
+// 它们打开时任务栏的 UIA 子树会临时返回 0 个按钮（之前 08:42 的实测即如此），
+// 所以同样把“explorer 的 XAML 弹窗可见”当作暂不可信状态。
+static bool TaskbarPopupOpen(HWND tray) {
+    DWORD trayPid = 0;
+    GetWindowThreadProcessId(tray, &trayPid);
+    if (!trayPid) return false;
+    struct Ctx {
+        DWORD pid;
+        bool found;
+    } ctx{trayPid, false};
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (!IsWindowVisible(h)) return TRUE;
+            wchar_t cls[64]{};
+            if (GetClassNameW(h, cls, 64) == 0 || lstrcmpiW(cls, L"Xaml_WindowedPopupClass") != 0) return TRUE;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            if (pid != c->pid) return TRUE;
+            c->found = true;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
 void TaskbarMirror::Impl::Scan(bool force) {
     const ULONGLONG start = GetTickCount64();
     const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     const bool trayVisible = tray && IsWindowVisible(tray);
+
+    // 菜单打开期间 UIA 读到的按钮列表不可信，保留上一份快照；菜单关闭后的扫描自然恢复
+    if (trayVisible && (TaskbarThreadInMenuMode(tray) || TaskbarPopupOpen(tray))) {
+        if (!menuSkipLogged) {
+            menuSkipLogged = true;
+            log::Line(L"Mirror: taskbar menu open, deferring scan");
+        }
+        lastScanMsValue.store(GetTickCount64() - start);
+        return;
+    }
+    menuSkipLogged = false;
 
     std::vector<MirrorItem> items;
     std::vector<ComPtr<IUIAutomationElement>> elems;
@@ -383,17 +590,31 @@ void TaskbarMirror::Impl::Scan(bool force) {
         ScanWindows(items);
     }
 
+    // 系统托盘按钮（只在 UIA 模式且开关打开时扫描；EnumWindows 兜底模式没有托盘可镜像）
+    std::vector<TrayItem> trayItems;
+    std::vector<ComPtr<IUIAutomationElement>> trayElems;
+    std::vector<std::wstring> trayIds;
+    if (fromUia && trayEnabled.load(std::memory_order_relaxed)) {
+        if (!ScanTray(trayItems, trayElems, trayIds, start)) {
+            lastScanMsValue.store(GetTickCount64() - start);
+            return;  // 托盘扫描超预算：保留上一次快照
+        }
+    }
+
     const ULONGLONG elapsed = GetTickCount64() - start;
     lastScanMsValue.store(elapsed);
 
     // 需要持锁比较并发布；元素缓存只在镜像线程访问
     MirrorSnapshot published;
+    bool trayChanged = false;
     bool changed = force || !hasPublished;
     {
         std::lock_guard lk(mutex);
         if (!changed) changed = snapshot.fromUia != fromUia || !MirrorItemsEqual(snapshot.items, items);
-        if (changed) {
+        trayChanged = !MirrorTrayItemsEqual(snapshot.tray, trayItems);
+        if (changed || trayChanged) {
             snapshot.items = items;
+            snapshot.tray = trayItems;
             snapshot.fromUia = fromUia;
             snapshot.generation += 1;
         }
@@ -407,14 +628,27 @@ void TaskbarMirror::Impl::Scan(bool force) {
         elements.clear();
         elementIds.clear();
     }
+    trayElements = std::move(trayElems);
+    trayElementIds = std::move(trayIds);
 
-    if (!changed) {
+    if (!changed && !trayChanged) {
         hasPublished = true;
         return;
     }
     hasPublished = true;
-    log::Line(L"Mirror: %ls snapshot %zu items in %llu ms", fromUia ? L"UIA" : L"windows", published.items.size(),
-              elapsed);
+    if (changed) {
+        log::Line(L"Mirror: %ls snapshot %zu items in %llu ms", fromUia ? L"UIA" : L"windows", published.items.size(),
+                  elapsed);
+    }
+    if (trayChanged) {
+        log::Line(L"Mirror: tray %zu items", published.tray.size());
+        for (const auto& t : published.tray) {
+            wchar_t glyphHex[8] = L"----";
+            if (!t.glyph.empty()) swprintf_s(glyphHex, L"%04X", static_cast<unsigned>(t.glyph[0]));
+            log::Line(L"Tray: item '%ls' glyph=%ls class=%ls icon='%ls'", t.name.c_str(), glyphHex, t.className.c_str(),
+                      t.iconSource.c_str());
+        }
+    }
     if (notifyWnd && notifyMsg) {
         PostMessageW(notifyWnd, notifyMsg, static_cast<WPARAM>(published.generation), 0);
     }
@@ -550,6 +784,61 @@ static std::wstring WindowExePath(HWND h) {
     return out;
 }
 
+// 给固定在任务栏上的应用托盘图标（没有字形，只有 tooltip 名字）找图标来源：
+// 先按窗口标题匹配，再按进程映像名匹配（"WorkBuddy" ↔ WorkBuddy.exe）。
+static std::wstring ResolveTrayIconSource(const std::wstring& cleanName) {
+    if (cleanName.empty()) return {};
+    struct Ctx {
+        const std::wstring* name = nullptr;
+        std::wstring path;
+    } ctx;
+    ctx.name = &cleanName;
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            if (GetWindow(h, GW_OWNER) != nullptr) return TRUE;
+            wchar_t title[256]{};
+            const int n = GetWindowTextW(h, title, 256);
+            if (n <= 0) return TRUE;
+            const std::wstring t(title, static_cast<size_t>(n));
+            bool match = _wcsicmp(t.c_str(), c->name->c_str()) == 0;
+            if (!match && c->name->size() >= 2 && t.size() >= c->name->size()) {
+                match = CompareStringOrdinal(t.c_str(), static_cast<int>(c->name->size()), c->name->c_str(),
+                                             static_cast<int>(c->name->size()), TRUE) == CSTR_EQUAL;
+            }
+            if (!match) return TRUE;
+            std::wstring path = WindowExePath(h);
+            if (path.empty()) return TRUE;
+            c->path = std::move(path);
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    if (!ctx.path.empty()) return ctx.path;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return {};
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    std::wstring found;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            std::wstring exe = pe.szExeFile;
+            const size_t dot = exe.rfind(L'.');
+            if (dot != std::wstring::npos) exe.resize(dot);
+            if (_wcsicmp(exe.c_str(), cleanName.c_str()) != 0) continue;
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!proc) continue;
+            wchar_t buf[1024]{};
+            DWORD len = static_cast<DWORD>(std::size(buf));
+            if (QueryFullProcessImageNameW(proc, 0, buf, &len)) found.assign(buf, len);
+            CloseHandle(proc);
+            if (!found.empty()) break;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 // 打包应用：AUMID 形如 "<PackageFamilyName>!<AppId>"，家族名是 "<Name>_<PublisherId>"，
 // 而进程映像位于 WindowsApps\<Name>_<Version>_<Arch>_<ResourceId>_<PublisherId>\...
 // （目录名不等于家族名，需要按 Name 前缀与 PublisherId 后缀匹配）。
@@ -635,6 +924,82 @@ void TaskbarMirror::Impl::CloseOnThread(const std::wstring& id) {
     log::Line(L"Mirror: close '%ls' -> hwnd %p %ls", id.c_str(), static_cast<void*>(target), ok ? L"posted" : L"failed");
 }
 
+void TaskbarMirror::Impl::ActivateTrayOnThread(const std::wstring& id) {
+    size_t idx = trayElementIds.size();
+    for (size_t i = 0; i < trayElementIds.size(); ++i) {
+        if (trayElementIds[i] == id) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= trayElements.size() || !trayElements[idx]) {
+        log::Line(L"Tray: activate '%ls' failed, rescanning", id.c_str());
+        trayElements.clear();
+        trayElementIds.clear();
+        Scan(true);
+        return;
+    }
+    ComPtr<IUIAutomationElement> el = trayElements[idx];
+    BSTR bname = nullptr;
+    el->get_CurrentName(&bname);
+    std::wstring label = TrayCleanName(bname ? bname : L"");
+    if (bname) SysFreeString(bname);
+    if (label.empty()) label = id;
+
+    ComPtr<IUIAutomationInvokePattern> inv;
+    HRESULT hr = el->GetCurrentPattern(UIA_InvokePatternId, reinterpret_cast<IUnknown**>(inv.Put()));
+    if (SUCCEEDED(hr) && inv && SUCCEEDED(inv->Invoke())) {
+        log::Line(L"Tray: activate '%ls' -> ok", label.c_str());
+        return;
+    }
+    ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
+    hr = el->GetCurrentPattern(UIA_LegacyIAccessiblePatternId, reinterpret_cast<IUnknown**>(legacy.Put()));
+    if (SUCCEEDED(hr) && legacy && SUCCEEDED(legacy->DoDefaultAction())) {
+        log::Line(L"Tray: activate '%ls' (legacy) -> ok", label.c_str());
+        return;
+    }
+    log::Line(L"Tray: activate '%ls' failed, rescanning", label.c_str());
+    trayElements.clear();
+    trayElementIds.clear();
+    Scan(true);
+}
+
+void TaskbarMirror::Impl::TrayContextMenuOnThread(const std::wstring& id) {
+    size_t idx = trayElementIds.size();
+    for (size_t i = 0; i < trayElementIds.size(); ++i) {
+        if (trayElementIds[i] == id) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= trayElements.size() || !trayElements[idx]) {
+        log::Line(L"Tray: context menu '%ls' -> button gone", id.c_str());
+        return;
+    }
+    ComPtr<IUIAutomationElement> el = trayElements[idx];
+    BSTR bname = nullptr;
+    el->get_CurrentName(&bname);
+    std::wstring label = TrayCleanName(bname ? bname : L"");
+    if (bname) SysFreeString(bname);
+    if (label.empty()) label = id;
+
+    RECT rc{};
+    if (FAILED(el->get_CurrentBoundingRectangle(&rc)) || rc.right <= rc.left || rc.bottom <= rc.top) {
+        log::Line(L"Tray: context menu '%ls' -> no bounding rect", label.c_str());
+        return;
+    }
+    const int cx = (rc.left + rc.right) / 2;
+    const int cy = (rc.top + rc.bottom) / 2;
+    SetCursorPos(cx, cy);
+    INPUT in[2]{};
+    in[0].type = INPUT_MOUSE;
+    in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
+    in[1].type = INPUT_MOUSE;
+    in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    const UINT sent = SendInput(2, in, sizeof(INPUT));
+    log::Line(L"Tray: context menu '%ls' at %d,%d -> %ls", label.c_str(), cx, cy, sent == 2 ? L"ok" : L"failed");
+}
+
 LRESULT CALLBACK TaskbarMirror::Impl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Impl* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -666,10 +1031,36 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             rootTray = nullptr;
             elements.clear();
             elementIds.clear();
+            trayElements.clear();
+            trayElementIds.clear();
             uiaInitTried = false;
             hasPublished = false;  // 强制重新发布一次
             Scan(true);
             return 0;
+        case kMsgActivateTray: {
+            std::wstring id;
+            {
+                std::lock_guard lk(mutex);
+                if (!hasPendingTrayActivate) return 0;
+                id = std::move(pendingTrayActivate);
+                pendingTrayActivate.clear();
+                hasPendingTrayActivate = false;
+            }
+            ActivateTrayOnThread(id);
+            return 0;
+        }
+        case kMsgTrayMenu: {
+            std::wstring id;
+            {
+                std::lock_guard lk(mutex);
+                if (!hasPendingTrayMenu) return 0;
+                id = std::move(pendingTrayMenu);
+                pendingTrayMenu.clear();
+                hasPendingTrayMenu = false;
+            }
+            TrayContextMenuOnThread(id);
+            return 0;
+        }
         case kMsgActivate: {
             std::wstring id;
             {
@@ -725,6 +1116,8 @@ void TaskbarMirror::Impl::ThreadMain() {
     rootTray = nullptr;
     elements.clear();
     elementIds.clear();
+    trayElements.clear();
+    trayElementIds.clear();
     {
         wchar_t mode[32]{};
         if (GetEnvironmentVariableW(L"XIANER_MIRROR_MODE", mode, 32) > 0 && _wcsicmp(mode, L"windows") == 0) {
@@ -776,6 +1169,10 @@ void TaskbarMirror::Impl::ThreadMain() {
     root.Reset();
     elements.clear();
     elementIds.clear();
+    trayElements.clear();
+    trayElementIds.clear();
+    traySysCond.Reset();
+    trayAppCond.Reset();
     uia.Reset();
     if (SUCCEEDED(hrCom)) CoUninitialize();
 }
@@ -797,6 +1194,10 @@ bool TaskbarMirror::Start(HWND notifyWnd, UINT notifyMsg) {
         impl_->pendingActivate.clear();
         impl_->hasPendingClose = false;
         impl_->pendingClose.clear();
+        impl_->hasPendingTrayActivate = false;
+        impl_->pendingTrayActivate.clear();
+        impl_->hasPendingTrayMenu = false;
+        impl_->pendingTrayMenu.clear();
     }
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl]() { impl->ThreadMain(); });
@@ -850,6 +1251,36 @@ void TaskbarMirror::Close(const std::wstring& id) {
 
 unsigned long long TaskbarMirror::lastScanMs() const noexcept {
     return impl_ ? impl_->lastScanMsValue.load() : 0;
+}
+
+void TaskbarMirror::SetTrayEnabled(bool enabled) {
+    if (!impl_) return;
+    if (impl_->trayEnabled.exchange(enabled) == enabled) return;
+    // 线程在跑时立刻重扫发布新快照；未启动时等 Start 后的第一次扫描生效
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w && impl_->thread.joinable()) PostMessageW(w, kMsgRebuild, 0, 0);
+}
+
+void TaskbarMirror::ActivateTray(const std::wstring& id) {
+    if (!impl_ || id.empty()) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->pendingTrayActivate = id;
+        impl_->hasPendingTrayActivate = true;
+    }
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w) PostMessageW(w, kMsgActivateTray, 0, 0);
+}
+
+void TaskbarMirror::TrayContextMenu(const std::wstring& id) {
+    if (!impl_ || id.empty()) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->pendingTrayMenu = id;
+        impl_->hasPendingTrayMenu = true;
+    }
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w) PostMessageW(w, kMsgTrayMenu, 0, 0);
 }
 
 }  // namespace xs

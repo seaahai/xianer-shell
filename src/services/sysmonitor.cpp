@@ -4,10 +4,13 @@
 #include <ws2ipdef.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <pdh.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+
+#include "platform/log.h"
 
 namespace xs {
 
@@ -56,6 +59,54 @@ bool ReadNetTotals(uint64_t& inBytes, uint64_t& outBytes) {
 }
 
 }  // namespace
+
+struct SystemMonitor::PdhState {
+    PDH_HQUERY query = nullptr;
+    PDH_HCOUNTER read = nullptr;
+    PDH_HCOUNTER write = nullptr;
+    bool tried = false;
+    bool ok = false;
+};
+
+SystemMonitor::SystemMonitor() : pdh_(std::make_unique<PdhState>()) {}
+
+SystemMonitor::~SystemMonitor() {
+    if (!pdh_) return;
+    if (pdh_->query) PdhCloseQuery(pdh_->query);
+}
+
+void SystemMonitor::EnsurePdh() {
+    if (!pdh_ || pdh_->tried) return;
+    pdh_->tried = true;
+    const auto fail = [this](const wchar_t* what, PDH_STATUS st) {
+        log::Line(L"System: PDH %ls failed (0x%08lX), disk rates disabled", what, static_cast<unsigned long>(st));
+        if (pdh_->query) {
+            PdhCloseQuery(pdh_->query);
+            pdh_->query = nullptr;
+        }
+        pdh_->read = nullptr;
+        pdh_->write = nullptr;
+    };
+    PDH_STATUS st = PdhOpenQueryW(nullptr, 0, &pdh_->query);
+    if (st != ERROR_SUCCESS || !pdh_->query) {
+        fail(L"open query", st);
+        return;
+    }
+    // 英文计数器名：不受系统语言影响（本地化计数器名在非中文/英文系统上会找不到）
+    st = PdhAddEnglishCounterW(pdh_->query, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &pdh_->read);
+    if (st != ERROR_SUCCESS || !pdh_->read) {
+        fail(L"add read counter", st);
+        return;
+    }
+    st = PdhAddEnglishCounterW(pdh_->query, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &pdh_->write);
+    if (st != ERROR_SUCCESS || !pdh_->write) {
+        fail(L"add write counter", st);
+        return;
+    }
+    // 先采集一次：格式化计数器需要至少两个采样点才能算出速率
+    PdhCollectQueryData(pdh_->query);
+    pdh_->ok = true;
+}
 
 SystemStats SystemMonitor::Sample() {
     SystemStats s;
@@ -108,6 +159,22 @@ SystemStats SystemMonitor::Sample() {
     }
     prevTickMs_ = nowMs;
     hasPrev_ = true;
+
+    // 磁盘吞吐：PDH 的格式化计数器直接给出 Bytes/sec
+    EnsurePdh();
+    if (pdh_ && pdh_->ok) {
+        if (PdhCollectQueryData(pdh_->query) == ERROR_SUCCESS) {
+            const auto readRate = [](PDH_HCOUNTER counter) -> double {
+                PDH_FMT_COUNTERVALUE v{};
+                if (PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, nullptr, &v) != ERROR_SUCCESS) return 0.0;
+                // 0 = PDH_CSTATUS_VALID_DATA，1 = PDH_CSTATUS_NEW_DATA（不同 SDK 的头文件放置位置不同）
+                if (v.CStatus != 0u && v.CStatus != 1u) return 0.0;
+                return v.doubleValue > 0.0 ? v.doubleValue : 0.0;
+            };
+            s.diskReadBytesPerSec = readRate(pdh_->read);
+            s.diskWriteBytesPerSec = readRate(pdh_->write);
+        }
+    }
     return s;
 }
 

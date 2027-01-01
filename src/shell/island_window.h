@@ -89,6 +89,7 @@ private:
     std::wstring cpuText_;
     std::wstring ramText_;
     std::wstring netText_;
+    std::wstring diskText_;
     int lastHour_ = -1;
     int lastMinute_ = -1;
     int lastDay_ = -1;
@@ -119,6 +120,12 @@ inline std::wstring IslandFormatStatsLine(const SystemStats& stats) {
     swprintf_s(buf, L"CPU %d%%  内存 %d%%", static_cast<int>(lround(stats.cpuPercent)),
                static_cast<int>(lround(stats.memPercent)));
     return buf;
+}
+
+// 磁盘读写速率行："磁盘 读 0 B/s  写 0 B/s"、"磁盘 读 12.3 MB/s  写 1.5 MB/s"
+inline std::wstring IslandFormatDiskLine(const SystemStats& stats) {
+    return L"磁盘 读 " + FormatNetRate(stats.diskReadBytesPerSec) + L"  写 " +
+           FormatNetRate(stats.diskWriteBytesPerSec);
 }
 
 }  // namespace xs

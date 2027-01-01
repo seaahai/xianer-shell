@@ -16,6 +16,7 @@
 
 #include "core/renderer.h"
 #include "core/surface.h"
+#include "core/text.h"
 #include "platform/monitor.h"
 #include "platform/shell_icon.h"
 #include "services/settings.h"
@@ -27,6 +28,14 @@ struct DockRunningItem {
     std::wstring id;          // 交给 TaskbarMirror::Activate 的标识
     std::wstring name;        // 显示名（清理过后缀）
     std::wstring iconSource;  // 图标解析名（shell:AppsFolder\<aumid> 或 exe 路径）
+};
+
+// 系统托盘区镜像出来的一项：字形按钮（glyph 为单个 Segoe Fluent Icons 字符）或应用托盘图标（iconSource）。
+struct DockTrayItem {
+    std::wstring id;          // 交给 TaskbarMirror::ActivateTray / TrayContextMenu 的标识
+    std::wstring name;
+    std::wstring glyph;       // 空 = 应用图标
+    std::wstring iconSource;  // 仅应用图标
 };
 
 // Dock 上右键点击某一项时交给 App 的上下文信息。
@@ -57,8 +66,14 @@ public:
     void SetItems(std::vector<DockItem> items);
     // 更新镜像区；列表（含顺序、标题）完全一致时直接返回，不重建任何表面。
     void SetRunningItems(std::vector<DockRunningItem> items);
+    // 更新托盘区镜像（显示在 Dock 最右侧）；列表一致时不重建。
+    void SetTrayItems(std::vector<DockTrayItem> items);
     // 点击镜像项时的回调（App 转发给 TaskbarMirror::Activate）。
     void SetRunningActivateHandler(std::function<void(const std::wstring&)> handler);
+    // 点击托盘项时的回调（App 转发给 TaskbarMirror::ActivateTray）。
+    void SetTrayActivateHandler(std::function<void(const std::wstring&)> handler);
+    // 右键托盘项时的回调（App 转发给 TaskbarMirror::TrayContextMenu，在真实托盘按钮处弹菜单）。
+    void SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler);
     // 右键某一项时的回调（App 负责弹出菜单并执行动作）。
     void SetContextMenuHandler(std::function<void(const DockContextTarget&)> handler);
     // explorer 重启（TaskbarCreated）后重新注册 AppBar 并重新占位。
@@ -69,15 +84,18 @@ public:
     // 当前是否已注册为 AppBar（预留工作区），诊断/测试用。
     bool appBarActive() const noexcept { return appBarRegistered_; }
     bool visible() const noexcept { return visible_; }
-    // 当前显示项数（含镜像项），诊断/测试用。
+    // 当前显示项数（含镜像项与托盘项），诊断/测试用。
     size_t itemCount() const noexcept { return items_.size(); }
+    size_t trayItemCount() const noexcept { return trayItems_.size(); }
 
 private:
     struct Item {
         std::wstring name;
         std::wstring path;  // 固定项：启动目标；镜像项：图标解析名
         std::wstring id;    // 镜像项 id（固定项为空）
+        std::wstring glyph; // 托盘字形按钮的单个字形字符（否则为空）
         bool running = false;
+        bool tray = false;
         bool separatorBefore = false;
         float x = 0.0f;  // 逻辑 x（左边缘）
         Surface surface;
@@ -136,8 +154,14 @@ private:
     int iconPx_ = 0;                 // 图标线程最近一次按此像素尺寸提取
     std::vector<DockItem> configuredItems_;
     std::vector<DockRunningItem> runningItems_;
+    std::vector<DockTrayItem> trayItems_;
     std::function<void(const std::wstring&)> runningActivate_;
+    std::function<void(const std::wstring&)> trayActivate_;
+    std::function<void(const std::wstring&)> trayContextMenu_;
     std::function<void(const DockContextTarget&)> contextMenu_;
+    TextRenderer text_;          // 托盘字形（Segoe Fluent Icons / MDL2 Assets）
+    bool textReady_ = false;
+    std::wstring glyphFamily_;
     bool appBarRegistered_ = false;
     bool autoHidden_ = false;   // 全屏应用出现时临时隐藏
     bool inAppBarUpdate_ = false;

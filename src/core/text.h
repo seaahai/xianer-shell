@@ -17,8 +17,12 @@ public:
     bool Init();
 
     // 返回缓存的格式；weight 取 DWRITE_FONT_WEIGHT_*。单行格式带省略号截断。
+    // family 为空时用界面默认字体（微软雅黑 UI / Segoe UI）；给定时用该字体族（如符号字体）。
     IDWriteTextFormat* Format(float size, int weight, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
-                              bool wrap = false);
+                              bool wrap = false, const wchar_t* family = nullptr);
+
+    // 系统里是否装有该字体族（用于挑选 Segoe Fluent Icons / Segoe MDL2 Assets）。
+    bool HasFamily(const wchar_t* family);
 
     void Draw(ID2D1DeviceContext* dc, const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* format,
               const D2D1_COLOR_F& color);
@@ -29,6 +33,7 @@ private:
         int weight = 0;
         int align = 0;
         bool wrap = false;
+        std::wstring family;
         ComPtr<IDWriteTextFormat> format;
     };
 

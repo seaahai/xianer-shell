@@ -18,8 +18,20 @@ struct MirrorItem {
     std::wstring iconSource;  // 交给 ExtractShellIcon 的解析名：shell:AppsFolder\<aumid> 或 exe 路径
 };
 
+// 系统通知区域（托盘）镜像出来的一项：一个可见的托盘按钮。
+// 字形按钮（网络/音量/输入法/展开箭头…）用 glyph 单字符（Segoe Fluent Icons / Segoe MDL2 Assets）；
+// 固定在任务栏上的应用托盘图标没有字形，iconSource 为解析到的 exe 路径（解析不到则为空）。
+struct TrayItem {
+    std::wstring id;          // 稳定标识：字形按钮 "tray:<class>:<glyph>"；应用图标 "tray:app:<name>"
+    std::wstring name;        // 清理后的显示名（tooltip 第一行）
+    std::wstring glyph;       // 单个字形字符；空 = 应用图标
+    std::wstring iconSource;  // 图标解析名（仅应用图标）；空 = 用字形
+    std::wstring className;   // UIA ClassName（SystemTray.*），日志/诊断用
+};
+
 struct MirrorSnapshot {
     std::vector<MirrorItem> items;
+    std::vector<TrayItem> tray;
     bool fromUia = false;     // true = 读自系统任务栏（UIA）；false = EnumWindows 兜底
     unsigned long long generation = 0;
 };
@@ -41,6 +53,23 @@ std::wstring MirrorIconSourceForAumid(const std::wstring& aumid);
 
 // 两份镜像列表是否完全一致（id、标题、图标来源逐项相同，顺序敏感）。
 bool MirrorItemsEqual(const std::vector<MirrorItem>& a, const std::vector<MirrorItem>& b);
+
+// ---- 托盘镜像纯函数（单测覆盖）----
+
+// 托盘按钮 tooltip → 显示名：取第一行、去掉首尾空白。例如
+//   "网络 XSR\nInternet 访问" → "网络 XSR"；" 显示隐藏的图标" → "显示隐藏的图标"。
+std::wstring TrayCleanName(const std::wstring& tooltip);
+
+// 托盘按钮里的图标字形文本 → 单个字形字符；不是单个非空白字符时返回空串。
+std::wstring TrayGlyphFromText(const std::wstring& text);
+
+// 稳定的托盘项 id：有字形用 "tray:<ClassName 去掉 SystemTray. 前缀>:<字形>"；
+// 应用图标（无字形）用 "tray:app:<name>"，名字为空时退回 "tray:app:#<index>"。
+std::wstring TrayItemId(const std::wstring& className, const std::wstring& glyph, const std::wstring& name,
+                        size_t index);
+
+// 两份托盘镜像列表是否一致（id、名字、字形、图标来源、类名逐项相同，顺序敏感）。
+bool MirrorTrayItemsEqual(const std::vector<TrayItem>& a, const std::vector<TrayItem>& b);
 
 // 任务栏镜像：专用 STA 线程持有全部 UIA 对象，通过 WinEvent 钩子去抖触发扫描，
 // 低频兜底（≥2 秒）；每次 UIA 调用有超时预算；扫描结果与上一次快照做 diff，
@@ -68,6 +97,13 @@ public:
     void Activate(const std::wstring& id);
     // 关闭某个镜像项对应的窗口（Dock 右键菜单「关闭窗口」）：对其顶层窗口 PostMessage(WM_CLOSE)。
     void Close(const std::wstring& id);
+
+    // 托盘镜像开关（settings dock.tray）：关闭后不再扫描托盘按钮，快照里的 tray 清空。
+    void SetTrayEnabled(bool enabled);
+    // 激活某个托盘按钮（Dock 上左键点击）：走 UIA Invoke / DoDefaultAction（打开快速设置、输入法等）。
+    void ActivateTray(const std::wstring& id);
+    // 在真实托盘按钮的位置弹它的右键菜单（Dock 上右键点击）：移动指针并右键点击一次。
+    void TrayContextMenu(const std::wstring& id);
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。
     unsigned long long lastScanMs() const noexcept;

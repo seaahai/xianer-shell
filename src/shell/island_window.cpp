@@ -299,9 +299,11 @@ void IslandWindow::UpdateClockAndStats(bool force) {
         const std::wstring cpu = IslandFormatStatsLine(stats_);
         const std::wstring net = L"↓ " + FormatNetRate(stats_.netRecvBytesPerSec) + L"  ↑ " +
                                  FormatNetRate(stats_.netSendBytesPerSec);
-        if (cpu != cpuText_ || net != netText_) {
+        const std::wstring disk = IslandFormatDiskLine(stats_);
+        if (cpu != cpuText_ || net != netText_ || disk != diskText_) {
             cpuText_ = cpu;
             netText_ = net;
+            diskText_ = disk;
             changed = true;
         }
     }
@@ -425,9 +427,11 @@ void IslandWindow::Render() {
         // Expanded
         text(clockText_, 26.0f, 600, D2D1::RectF(20.0f, 10.0f, 180.0f, 48.0f), Rgba(0.96f, 0.97f, 1.0f, 0.97f));
         text(dateText_, 11.0f, 400, D2D1::RectF(20.0f, 47.0f, 190.0f, 66.0f), Rgba(1.0f, 1.0f, 1.0f, 0.70f));
-        text(cpuText_, 11.5f, 500, D2D1::RectF(W - 240.0f, 13.0f, W - 20.0f, 33.0f), Rgba(1.0f, 1.0f, 1.0f, 0.90f),
+        text(cpuText_, 11.5f, 500, D2D1::RectF(W - 250.0f, 10.0f, W - 20.0f, 27.0f), Rgba(1.0f, 1.0f, 1.0f, 0.90f),
              DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(netText_, 10.0f, 400, D2D1::RectF(W - 240.0f, 33.0f, W - 20.0f, 52.0f), Rgba(1.0f, 1.0f, 1.0f, 0.62f),
+        text(netText_, 10.0f, 400, D2D1::RectF(W - 250.0f, 27.0f, W - 20.0f, 43.0f), Rgba(1.0f, 1.0f, 1.0f, 0.62f),
+             DWRITE_TEXT_ALIGNMENT_TRAILING);
+        text(diskText_, 10.0f, 400, D2D1::RectF(W - 250.0f, 43.0f, W - 20.0f, 59.0f), Rgba(1.0f, 1.0f, 1.0f, 0.62f),
              DWRITE_TEXT_ALIGNMENT_TRAILING);
 
         if (mediaState_.present) {

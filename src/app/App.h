@@ -58,6 +58,7 @@ private:
     void SetIslandVisible(bool visible);
     void SetDockMonitor(const std::wstring& device);
     void SetIslandMonitor(const std::wstring& device);
+    void SetDockTrayVisible(bool visible);
     void SetDockItems(std::vector<DockItem> items);
     void AddDockApp();
     void Shutdown();

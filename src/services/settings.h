@@ -29,6 +29,7 @@ struct AccountSettings {
 
 struct Settings {
     bool dockVisible = true;
+    bool dockTray = true;             // 是否在 Dock 右侧镜像系统托盘区按钮
     bool islandVisible = true;        // 顶部灵动岛是否显示
     std::wstring dockMonitor;         // Dock 所在显示器设备名（空 = 主显示器）
     std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）

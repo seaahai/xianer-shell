@@ -664,6 +664,87 @@ void TestTaskbarMirrorHelpers() {
     CHECK(MirrorItemsEqual(b, {}));
 }
 
+void TestTrayMirrorHelpers() {
+    using xs::MirrorTrayItemsEqual;
+    using xs::TrayCleanName;
+    using xs::TrayGlyphFromText;
+    using xs::TrayItem;
+    using xs::TrayItemId;
+
+    // tooltip → 显示名：取第一行、去首尾空白
+    CHECK(TrayCleanName(L" 网络 XSR\nInternet 访问") == L"网络 XSR");
+    CHECK(TrayCleanName(L" 显示隐藏的图标") == L"显示隐藏的图标");
+    CHECK(TrayCleanName(L"音量 扬声器 (X6(D3:F4)): 100%") == L"音量 扬声器 (X6(D3:F4)): 100%");
+    CHECK(TrayCleanName(L" 标题 \r\n第二行") == L"标题");
+    CHECK(TrayCleanName(L"") == L"");
+    CHECK(TrayCleanName(L"   \n  ") == L"");
+
+    // 图标字形：只接受单个非空白字符
+    CHECK(TrayGlyphFromText(L"\uE839") == L"\uE839");
+    CHECK(TrayGlyphFromText(L"\uE995") == L"\uE995");
+    CHECK(TrayGlyphFromText(L"") == L"");
+    CHECK(TrayGlyphFromText(L" ") == L"");
+    CHECK(TrayGlyphFromText(L"ab") == L"");
+    CHECK(TrayGlyphFromText(L"上午8:29") == L"");
+
+    // 稳定 id：字形按钮用类名+字形，应用图标用名字
+    CHECK(TrayItemId(L"SystemTray.AccentButton", L"\uE839", L"网络 XSR", 0) == L"tray:AccentButton:\uE839");
+    CHECK(TrayItemId(L"SystemTray.OmniButtonRight", L"\uE995", L"音量", 1) == L"tray:OmniButtonRight:\uE995");
+    CHECK(TrayItemId(L"SystemTray.NormalButton", L"", L"WorkBuddy", 2) == L"tray:app:WorkBuddy");
+    CHECK(TrayItemId(L"SystemTray.NormalButton", L"", L"", 3) == L"tray:app:#3");
+
+    // 快照 diff：任一字段或顺序变化都算变化
+    std::vector<TrayItem> a = {
+        {L"tray:app:WorkBuddy", L"WorkBuddy", L"", L"C:\\Apps\\WorkBuddy.exe", L"SystemTray.NormalButton"},
+        {L"tray:AccentButton:\uE839", L"网络 XSR", L"\uE839", L"", L"SystemTray.AccentButton"},
+        {L"tray:OmniButtonRight:\uE995", L"音量", L"\uE995", L"", L"SystemTray.OmniButtonRight"},
+    };
+    CHECK(MirrorTrayItemsEqual(a, a));
+    std::vector<TrayItem> b = a;
+    b[1].name = L"网络";
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b = a;
+    b[2].glyph = L"\uE996";
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b = a;
+    b[0].iconSource.clear();
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b = a;
+    b[0].className = L"SystemTray.AccentButton";
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b = a;
+    std::swap(b[0], b[1]);
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b = a;
+    b.push_back({L"tray:NormalButton:\uE971", L"显示隐藏的图标", L"\uE971", L"", L"SystemTray.NormalButton"});
+    CHECK(!MirrorTrayItemsEqual(a, b));
+    b.clear();
+    CHECK(MirrorTrayItemsEqual(b, {}));
+}
+
+void TestSettingsDockTray() {
+    Settings s;
+    CHECK(s.dockTray);
+    s.dockTray = false;
+    const std::string json = SettingsStore::ToJson(s);
+    CHECK(json.find("\"tray\": false") != std::string::npos);
+    Settings back;
+    std::string err;
+    CHECK(SettingsStore::FromJson(json, back, &err));
+    CHECK(!back.dockTray);
+    // 旧文件没有 dock.tray 时默认开启
+    Settings old;
+    CHECK(SettingsStore::FromJson("{\"version\":1,\"dock\":{\"visible\":true,\"items\":[]}}", old, &err));
+    CHECK(old.dockTray);
+    // 类型不符时保留默认
+    Settings bad;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"tray\":\"no\"}}", bad, &err));
+    CHECK(bad.dockTray);
+    Settings bad2;
+    CHECK(SettingsStore::FromJson("{\"dock\":{\"tray\":1}}", bad2, &err));
+    CHECK(bad2.dockTray);
+}
+
 void TestAutoStartHelpers() {
     using xs::AutoStartCommandLine;
     using xs::AutoStartMatchesExe;
@@ -810,11 +891,14 @@ void TestSysMonitor() {
     CHECK(a.memPercent >= 0.0f && a.memPercent <= 100.0f);
     CHECK(a.cpuPercent >= 0.0f && a.cpuPercent <= 100.0f);
     CHECK(a.memUsedMB <= a.memTotalMB);
+    CHECK(a.diskReadBytesPerSec >= 0.0 && a.diskWriteBytesPerSec >= 0.0);
     ::Sleep(30);
     const auto b = mon.Sample();
     CHECK(b.memTotalMB == a.memTotalMB);
     CHECK(b.cpuPercent >= 0.0f && b.cpuPercent <= 100.0f);
     CHECK(b.netRecvBytesPerSec >= 0.0 && b.netSendBytesPerSec >= 0.0);
+    CHECK(b.diskReadBytesPerSec >= 0.0 && b.diskWriteBytesPerSec >= 0.0);
+    CHECK(std::isfinite(b.diskReadBytesPerSec) && std::isfinite(b.diskWriteBytesPerSec));
 }
 
 void TestIslandFormat() {
@@ -850,6 +934,16 @@ void TestIslandFormat() {
     stats.cpuPercent = 0.0f;
     stats.memPercent = 100.0f;
     CHECK(IslandFormatStatsLine(stats) == L"CPU 0%  内存 100%");
+
+    // 磁盘读写速率行
+    using xs::IslandFormatDiskLine;
+    CHECK(IslandFormatDiskLine(SystemStats{}) == L"磁盘 读 0 B/s  写 0 B/s");
+    stats.diskReadBytesPerSec = 12.3 * 1024.0 * 1024.0;
+    stats.diskWriteBytesPerSec = 1536.0;
+    CHECK(IslandFormatDiskLine(stats) == L"磁盘 读 12.3 MB/s  写 1.5 KB/s");
+    stats.diskReadBytesPerSec = 0.0;
+    stats.diskWriteBytesPerSec = 512.0;
+    CHECK(IslandFormatDiskLine(stats) == L"磁盘 读 0 B/s  写 512 B/s");
 }
 
 void TestSettingsIslandRoundTrip() {
@@ -1184,6 +1278,8 @@ int main() {
     TestAccountHelpers();
     TestAppIndex();
     TestTaskbarMirrorHelpers();
+    TestTrayMirrorHelpers();
+    TestSettingsDockTray();
     TestAutoStartHelpers();
     TestMediaTruncate();
     TestSpectrum();
