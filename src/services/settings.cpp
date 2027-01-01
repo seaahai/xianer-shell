@@ -180,6 +180,10 @@ std::string SettingsStore::ToJson(const Settings& s) {
 
     JsonValue widgets = JsonValue::MakeObject();
     widgets["spectrum"] = JsonValue(s.spectrumWidget);
+    widgets["spectrum_opacity"] = JsonValue(static_cast<double>(s.spectrum.opacity));
+    widgets["spectrum_offset_x"] = JsonValue(static_cast<double>(s.spectrum.offsetX));
+    widgets["spectrum_offset_y"] = JsonValue(static_cast<double>(s.spectrum.offsetY));
+    widgets["spectrum_scale"] = JsonValue(static_cast<double>(s.spectrum.scale));
     root["widgets"] = std::move(widgets);
 
     JsonValue taskbar = JsonValue::MakeObject();
@@ -313,6 +317,24 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
 
     if (const JsonValue* widgets = root.Find("widgets"); widgets && widgets->is_object()) {
         if (const JsonValue* v = widgets->Find("spectrum"); v && v->is_bool()) s.spectrumWidget = v->as_bool();
+        if (const JsonValue* v = widgets->Find("spectrum_opacity"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= 0.0 && d <= 100.0) s.spectrum.opacity = static_cast<int>(d + 0.5);
+        }
+        if (const JsonValue* v = widgets->Find("spectrum_offset_x"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= -4000.0 && d <= 4000.0) s.spectrum.offsetX = static_cast<int>(d);
+        }
+        if (const JsonValue* v = widgets->Find("spectrum_offset_y"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= -4000.0 && d <= 4000.0) s.spectrum.offsetY = static_cast<int>(d);
+        }
+        if (const JsonValue* v = widgets->Find("spectrum_scale"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= static_cast<double>(kSpectrumScaleMin) && d <= static_cast<double>(kSpectrumScaleMax)) {
+                s.spectrum.scale = static_cast<int>(d + 0.5);
+            }
+        }
     }
 
     if (const JsonValue* taskbar = root.Find("taskbar"); taskbar && taskbar->is_object()) {

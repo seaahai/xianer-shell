@@ -37,6 +37,7 @@ struct PanelActions {
     std::function<void(bool visible)> setDockTrayVisible;
     std::function<void(bool visible)> setIslandVisible;
     std::function<void(bool visible)> setSpectrumWidget;  // 桌面组件：音频频谱
+    std::function<void(const SpectrumWidgetSettings& style)> setSpectrumWidgetStyle;  // 频谱组件背景/位置/尺寸
     std::function<void(const SurfaceSettings& style)> setDockSurface;
     std::function<void(const SurfaceSettings& style)> setIslandSurface;
     std::function<void(std::vector<DockItem> items)> setDockItems;
@@ -114,7 +115,9 @@ private:
         ActToggleDockTray,
         ActToggleIsland,
         ActToggleSpectrumWidget,  // 桌面组件：音频频谱开关
-        ActOpacitySlider,      // param = item（0 Dock / 1 灵动岛）：拖动/点击透明度滑杆 0..100
+        ActSpectrumScaleStep,     // 频谱组件尺寸：param 0 = 缩小 / 1 = 放大
+        ActSpectrumScaleReset,    // 频谱组件尺寸归 100%
+        ActOpacitySlider,      // param = item（0 Dock / 1 灵动岛 / 2 音频频谱）：拖动/点击透明度滑杆 0..100
         ActSurfaceStep,        // param = item*100 + axis*10 + 方向（0 = −step / 1 = +step）
         ActSurfaceReset,       // param = item：位置归零
         ActToggleAutoStart,
@@ -237,6 +240,9 @@ private:
     void Execute(int action, int param);
     // 透明度滑杆：按鼠标逻辑 x 换算 0..100 并实时应用（拖动过程持续调用）
     void ApplyOpacitySlider(int item, float lx);
+    // 桌面元素（0 Dock / 1 灵动岛 / 2 音频频谱）的外观设置读写
+    SurfaceSettings GetSurfaceStyle(int item) const;
+    void ApplySurfaceStyle(int item, const SurfaceSettings& st);
 
     // 在线壁纸库
     void LoadPage(int page);
@@ -313,8 +319,8 @@ private:
     bool trackingMouse_ = false;
     // 透明度滑杆拖动：正在拖的项（-1 未拖）与上次渲染记录的轨道逻辑矩形
     int sliderDragItem_ = -1;
-    D2D1_RECT_F sliderTrack_[2]{};
-    bool sliderTrackValid_[2] = {false, false};
+    D2D1_RECT_F sliderTrack_[3]{};
+    bool sliderTrackValid_[3] = {false, false, false};
     bool userSized_ = false;      // 用户手动调整过尺寸/最大化：重开面板不再重置为默认尺寸
     int lastClientW_ = 0;
     int lastClientH_ = 0;

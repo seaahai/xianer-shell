@@ -1034,7 +1034,8 @@ void TestMediaTruncate() {
 void TestSpectrum() {
     using xs::kSpectrumBands;
     using xs::kSpectrumFftSize;
-    using xs::SpectrumComputeBands;
+    using xs::SpectrumBandCenterHz;
+    using xs::SpectrumComputeDb;
     using xs::SpectrumFft;
 
     // FFT 脉冲与单频旋转因子
@@ -1052,65 +1053,76 @@ void TestSpectrum() {
         CHECK(std::fabs(re2[3]) < 1e-5f && std::fabs(im2[3] - 1.0f) < 1e-5f);
     }
 
+    // 频段中心频率：对数分频、单调递增，末段受采样率 0.45 上限约束
+    {
+        float prev = 0.0f;
+        for (int b = 0; b < kSpectrumBands; ++b) {
+            const float fc = SpectrumBandCenterHz(b, kSpectrumBands, 48000.0f);
+            CHECK(fc > prev);
+            prev = fc;
+        }
+        CHECK(prev > 10000.0f && prev <= 13000.0f);
+        CHECK(SpectrumBandCenterHz(0, kSpectrumBands, 48000.0f) < 120.0f);
+        CHECK(SpectrumBandCenterHz(kSpectrumBands - 1, kSpectrumBands, 8000.0f) <= 3600.0f);
+        CHECK(SpectrumBandCenterHz(0, 0, 48000.0f) == 0.0f);
+        CHECK(SpectrumBandCenterHz(0, kSpectrumBands, 0.0f) == 0.0f);
+    }
+
     const float sr = 48000.0f;
     const int n = kSpectrumFftSize;
     std::vector<float> sig(static_cast<size_t>(n));
-    float bands[kSpectrumBands];
+    float db[kSpectrumBands];
+    auto peakOf = [&]() {
+        int peak = 0;
+        for (int b = 1; b < kSpectrumBands; ++b) {
+            if (db[b] > db[peak]) peak = b;
+        }
+        return peak;
+    };
 
-    // 静音 → 全 0
+    // 静音 → 全部 -140 dBFS
     std::fill(sig.begin(), sig.end(), 0.0f);
-    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
-    for (int b = 0; b < kSpectrumBands; ++b) CHECK(bands[b] == 0.0f);
+    SpectrumComputeDb(sig.data(), n, sr, db, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(db[b] < -120.0f);  // -140 + 最多 +12dB 倾斜
 
-    // 1 kHz 正弦（幅度 0.5）：能量应落在 1 kHz 所在频带，且明显高于其它频带
+    // 1 kHz 正弦（幅度 0.5）：能量落在 1 kHz 所在频段，峰值约 -6 dBFS，其它频段明显更低
     for (int i = 0; i < n; ++i) {
         sig[static_cast<size_t>(i)] = 0.5f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / sr);
     }
-    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
-    int peakBand = 0;
-    for (int b = 1; b < kSpectrumBands; ++b) {
-        if (bands[b] > bands[peakBand]) peakBand = b;
-    }
-    const float ratio = xs::kSpectrumMaxHz / xs::kSpectrumMinHz;
-    const float fPeak = xs::kSpectrumMinHz * std::pow(ratio, (static_cast<float>(peakBand) + 0.5f) / kSpectrumBands);
-    CHECK(fPeak > 700.0f && fPeak < 1500.0f);
-    CHECK(bands[peakBand] > 0.7f);
-    int loud = 0;
+    SpectrumComputeDb(sig.data(), n, sr, db, kSpectrumBands);
+    const int peak1k = peakOf();
+    const float fc1k = SpectrumBandCenterHz(peak1k, kSpectrumBands, sr);
+    CHECK(fc1k > 700.0f && fc1k < 1500.0f);
+    CHECK(db[peak1k] > -15.0f && db[peak1k] < 0.0f);
     for (int b = 0; b < kSpectrumBands; ++b) {
-        if (bands[b] > 0.5f) ++loud;
+        if (std::abs(b - peak1k) > 3) CHECK(db[b] < db[peak1k] - 20.0f);
     }
-    CHECK(loud >= 1 && loud <= 6);  // 频谱泄漏限制在相邻几个频带
-    CHECK(bands[0] < 0.3f && bands[kSpectrumBands - 1] < 0.3f);
 
-    // 4 kHz 正弦的峰值频带应高于 1 kHz 的峰值频带
+    // 4 kHz 正弦的峰值频段应高于 1 kHz 的峰值频段
     for (int i = 0; i < n; ++i) {
         sig[static_cast<size_t>(i)] = 0.5f * std::sin(2.0f * 3.14159265f * 4000.0f * static_cast<float>(i) / sr);
     }
-    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
-    int peak4k = 0;
-    for (int b = 1; b < kSpectrumBands; ++b) {
-        if (bands[b] > bands[peak4k]) peak4k = b;
-    }
-    CHECK(peak4k > peakBand);
-    CHECK(bands[peak4k] > 0.7f);
+    SpectrumComputeDb(sig.data(), n, sr, db, kSpectrumBands);
+    const int peak4k = peakOf();
+    CHECK(peak4k > peak1k);
+    CHECK(db[peak4k] > -18.0f && db[peak4k] < 0.0f);
 
-    // 极小幅度（-80 dB）→ 全部归零附近
+    // 极小幅度（0.0001 ≈ -80 dBFS）→ 峰值也远低于 -70 dBFS
     for (int i = 0; i < n; ++i) {
         sig[static_cast<size_t>(i)] = 0.0001f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / sr);
     }
-    SpectrumComputeBands(sig.data(), n, sr, bands, kSpectrumBands);
-    bool quiet = true;
-    for (int b = 0; b < kSpectrumBands; ++b) {
-        if (bands[b] > 0.35f) quiet = false;
-    }
-    CHECK(quiet);
+    SpectrumComputeDb(sig.data(), n, sr, db, kSpectrumBands);
+    const int peakQuiet = peakOf();
+    CHECK(db[peakQuiet] < -70.0f);
 
-    // 非法输入不崩溃、输出清零
-    float out[kSpectrumBands] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
-    SpectrumComputeBands(nullptr, n, sr, out, kSpectrumBands);
-    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] == 0.0f);
-    SpectrumComputeBands(sig.data(), 0, sr, out, kSpectrumBands);
-    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] == 0.0f);
+    // 非法输入不崩溃、输出填 -140
+    float out[kSpectrumBands];
+    for (int b = 0; b < kSpectrumBands; ++b) out[b] = 1.0f;
+    SpectrumComputeDb(nullptr, n, sr, out, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] <= -120.0f);
+    for (int b = 0; b < kSpectrumBands; ++b) out[b] = 1.0f;
+    SpectrumComputeDb(sig.data(), 0, sr, out, kSpectrumBands);
+    for (int b = 0; b < kSpectrumBands; ++b) CHECK(out[b] <= -120.0f);
 }
 
 void TestSysMonitor() {
@@ -1320,6 +1332,33 @@ void TestSettingsIslandRoundTrip() {
     Settings wbad;
     CHECK(SettingsStore::FromJson("{\"widgets\":{\"spectrum\":\"yes\"}}", wbad, &err));
     CHECK(!wbad.spectrumWidget);
+
+    // 频谱组件样式（背景不透明度 / 位置偏移 / 尺寸）默认值与往返
+    Settings spec;
+    CHECK(spec.spectrum.opacity == 0);
+    CHECK(spec.spectrum.offsetX == 0 && spec.spectrum.offsetY == 0);
+    CHECK(spec.spectrum.scale == 100);
+    spec.spectrum.opacity = 45;
+    spec.spectrum.offsetX = -120;
+    spec.spectrum.offsetY = 66;
+    spec.spectrum.scale = 140;
+    const std::string specJson = SettingsStore::ToJson(spec);
+    CHECK(specJson.find("\"spectrum_scale\"") != std::string::npos);
+    Settings specBack;
+    CHECK(SettingsStore::FromJson(specJson, specBack, &err));
+    CHECK(specBack.spectrum.opacity == 45);
+    CHECK(specBack.spectrum.offsetX == -120);
+    CHECK(specBack.spectrum.offsetY == 66);
+    CHECK(specBack.spectrum.scale == 140);
+    // 越界/类型不符保留默认
+    Settings specBad;
+    CHECK(SettingsStore::FromJson(
+        "{\"widgets\":{\"spectrum_opacity\":250,\"spectrum_scale\":10,\"spectrum_offset_x\":99999,"
+        "\"spectrum_offset_y\":\"far\"}}",
+        specBad, &err));
+    CHECK(specBad.spectrum.opacity == 0);
+    CHECK(specBad.spectrum.scale == 100);
+    CHECK(specBad.spectrum.offsetX == 0 && specBad.spectrum.offsetY == 0);
 }
 
 void TestLaunchpadAnim() {

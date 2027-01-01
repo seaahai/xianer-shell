@@ -122,7 +122,11 @@ public:
     void ContextMenuHiddenTray(size_t index, const std::wstring& name);
     // 打开/关闭 Windows 开始菜单（Dock「开始菜单」按钮）。dockBar 为 Dock 条带屏幕矩形（可空）：
     // 打开的菜单与 Dock 重叠时上移到 Dock 之上，避免盖住图标。
+    // 开始菜单已经打开时再调用 OpenStartMenu 会把它关掉（UIA Toggle）。
     void OpenStartMenu(const RECT* dockBar = nullptr);
+    // 主动收起开始菜单（若开着）：启动台 / 右侧上拉框等浮层打开前调用，避免和开始菜单叠在一起。
+    // 非阻塞，投递到镜像线程执行。
+    void CloseStartMenu();
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。
     unsigned long long lastScanMs() const noexcept;

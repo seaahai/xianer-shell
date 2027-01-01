@@ -69,6 +69,7 @@ private:
     void ShowLaunchpad();
     void OnMirrorSnapshot();
     void ShowDockContextMenu(const DockContextTarget& target);
+    void ShowSpectrumWidgetMenu(POINT pt);
     void RemovePinnedItem(const DockContextTarget& target);
     // Dock 悬停预览：找出该应用的全部窗口并弹出预览面板；托盘上拉框：展开/收起托盘功能列表
     void ShowDockPreview(const DockPreviewTarget& target, const RECT& anchor);
@@ -76,6 +77,7 @@ private:
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
     void SetSpectrumWidget(bool visible);
+    void SetSpectrumWidgetStyle(const SpectrumWidgetSettings& style);
     void SetDockSurface(const SurfaceSettings& style);
     void SetIslandSurface(const SurfaceSettings& style);
     void SetHideTaskbar(bool hide);

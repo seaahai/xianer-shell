@@ -46,6 +46,11 @@ constexpr UINT kCmdDockActivate = 1030;
 constexpr UINT kCmdDockClose = 1031;
 constexpr UINT kCmdDockOpen = 1032;
 constexpr UINT kCmdDockUnpin = 1033;
+constexpr UINT kCmdSpectrumZoomIn = 1040;
+constexpr UINT kCmdSpectrumZoomOut = 1041;
+constexpr UINT kCmdSpectrumReset = 1042;
+constexpr UINT kCmdSpectrumTransparent = 1043;
+constexpr UINT kCmdSpectrumHide = 1044;
 constexpr UINT kCmdDockMonitorBase = 1100;    // 1100..1119：Dock 所在显示器
 constexpr UINT kCmdIslandMonitorBase = 1140;  // 1140..1159：灵动岛所在显示器
 constexpr size_t kMaxMenuMonitors = 20;
@@ -252,6 +257,9 @@ int App::Run(int showCmd) {
             dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
             dock_->SetStartMenuHandler([this]() {
                 if (!mirror_) return;
+                // 浮层互斥：开始菜单 / 启动台 / 右侧上拉框同时只留一个，打开一个先收起另外两个
+                if (launchpad_ && launchpad_->visible()) launchpad_->Hide();
+                if (trayPanel_ && trayPanel_->visible()) trayPanel_->Hide();
                 RECT bar{};
                 const bool hasBar = dock_ && dock_->visible() && dock_->barScreenRect(&bar);
                 mirror_->OpenStartMenu(hasBar ? &bar : nullptr);
@@ -275,6 +283,11 @@ int App::Run(int showCmd) {
         spectrumWidget_ = std::make_unique<SpectrumWidget>(hinst_);
         if (spectrumWidget_->Create()) {
             spectrumWidget_->SetMonitor(settingsData_.islandMonitor);
+            spectrumWidget_->SetStyle(settingsData_.spectrum);
+            spectrumWidget_->SetStyleChangedHandler([this](const SpectrumWidgetSettings& style) {
+                SetSpectrumWidgetStyle(style);
+            });
+            spectrumWidget_->SetContextMenuHandler([this](POINT pt) { ShowSpectrumWidgetMenu(pt); });
             if (settingsData_.spectrumWidget) spectrumWidget_->Show();
         } else {
             log::Line(L"Spectrum widget unavailable; continuing without it.");
@@ -380,6 +393,9 @@ void App::InitPanel() {
     actions.setDockTrayVisible = [this](bool visible) { SetDockTrayVisible(visible); };
     actions.setIslandVisible = [this](bool visible) { SetIslandVisible(visible); };
     actions.setSpectrumWidget = [this](bool visible) { SetSpectrumWidget(visible); };
+    actions.setSpectrumWidgetStyle = [this](const SpectrumWidgetSettings& style) {
+        SetSpectrumWidgetStyle(style);
+    };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
     actions.setDockSurface = [this](const SurfaceSettings& style) { SetDockSurface(style); };
     actions.setIslandSurface = [this](const SurfaceSettings& style) { SetIslandSurface(style); };
@@ -404,6 +420,9 @@ void App::InitPanel() {
 
 void App::ShowLaunchpad() {
     if (!launchpad_) return;
+    // 浮层互斥：启动台与开始菜单 / 右侧上拉框同时只留一个，先收起另外两个
+    if (trayPanel_ && trayPanel_->visible()) trayPanel_->Hide();
+    if (mirror_) mirror_->CloseStartMenu();
     RECT bar{};
     const bool hasBar = dock_ && dock_->visible() && dock_->barScreenRect(&bar);
     launchpad_->Show(hasBar ? &bar : nullptr);
@@ -455,6 +474,9 @@ void App::ToggleTrayPanel(const RECT& anchor) {
         trayPanel_->Hide();
         return;
     }
+    // 浮层互斥：右侧上拉框与启动台 / 开始菜单同时只留一个，先收起另外两个
+    if (launchpad_ && launchpad_->visible()) launchpad_->Hide();
+    if (mirror_) mirror_->CloseStartMenu();
     // 打开前先刷新控件状态（隐藏托盘图标用后台缓存：在面板收起时抓取，打开时不抓，避免浮层抢前台）
     if (quick_) {
         quick_->RequestRefresh();
@@ -694,6 +716,59 @@ void App::SetSpectrumWidget(bool visible) {
     }
     log::Line(L"Spectrum: desktop widget %ls", visible ? L"on" : L"off");
     if (panel_) panel_->Refresh();
+}
+
+void App::SetSpectrumWidgetStyle(const SpectrumWidgetSettings& style) {
+    if (style.opacity == settingsData_.spectrum.opacity && style.offsetX == settingsData_.spectrum.offsetX &&
+        style.offsetY == settingsData_.spectrum.offsetY && style.scale == settingsData_.spectrum.scale) {
+        return;
+    }
+    settingsData_.spectrum = style;
+    MarkSettingsDirty();
+    if (spectrumWidget_) spectrumWidget_->SetStyle(style);
+    log::Line(L"Spectrum: style opacity %d offset %d,%d scale %d", style.opacity, style.offsetX, style.offsetY,
+              style.scale);
+    if (panel_) panel_->Refresh();
+}
+
+void App::ShowSpectrumWidgetMenu(POINT pt) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    SpectrumWidgetSettings st = settingsData_.spectrum;
+    AppendMenuW(menu, MF_STRING, kCmdSpectrumZoomIn, L"放大");
+    AppendMenuW(menu, MF_STRING, kCmdSpectrumZoomOut, L"缩小");
+    AppendMenuW(menu, MF_STRING, kCmdSpectrumReset, L"重置大小与位置");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (st.opacity == 0 ? MF_CHECKED : 0), kCmdSpectrumTransparent, L"透明背景");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开设置…");
+    AppendMenuW(menu, MF_STRING, kCmdSpectrumHide, L"隐藏频谱组件");
+
+    SetForegroundWindow(hwnd_);
+    const int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    log::Line(L"Spectrum: context menu -> cmd %d", cmd);
+
+    if (cmd == kCmdSpectrumZoomIn) {
+        st.scale = std::min(kSpectrumScaleMax, st.scale + 10);
+        SetSpectrumWidgetStyle(st);
+    } else if (cmd == kCmdSpectrumZoomOut) {
+        st.scale = std::max(kSpectrumScaleMin, st.scale - 10);
+        SetSpectrumWidgetStyle(st);
+    } else if (cmd == kCmdSpectrumReset) {
+        st.scale = 100;
+        st.offsetX = 0;
+        st.offsetY = 0;
+        SetSpectrumWidgetStyle(st);
+    } else if (cmd == kCmdSpectrumTransparent) {
+        st.opacity = st.opacity == 0 ? 60 : 0;
+        SetSpectrumWidgetStyle(st);
+    } else if (cmd == kCmdOpenSettings) {
+        ShowSettings();
+    } else if (cmd == kCmdSpectrumHide) {
+        SetSpectrumWidget(false);
+    }
 }
 
 void App::SetDockMonitor(const std::wstring& device) {

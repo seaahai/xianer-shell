@@ -47,6 +47,20 @@ struct SurfaceSettings {
 // 背景不透明度系数：percent / 100（clamp 到 0..1）
 float SurfaceOpacityFactor(int percent);
 
+// 桌面组件：音频频谱的样式与位置
+// opacity       背景不透明度 0..100（0 = 完全透明，只显示频谱与倒影；100 = 深色背景完全不透明）
+// offsetX/Y     相对默认位置（灵动岛下方居中）的偏移，逻辑像素
+// scale         尺寸百分比 kSpectrumScaleMin..kSpectrumScaleMax（100 = 640x128 逻辑像素）
+struct SpectrumWidgetSettings {
+    int opacity = 0;
+    int offsetX = 0;
+    int offsetY = 0;
+    int scale = 100;
+};
+
+inline constexpr int kSpectrumScaleMin = 40;
+inline constexpr int kSpectrumScaleMax = 300;
+
 struct Settings {
     bool dockVisible = true;
     bool dockTray = true;             // 是否在 Dock 右侧镜像系统托盘区按钮
@@ -54,6 +68,7 @@ struct Settings {
     bool dockFloating = false;        // 浮动显示：不注册 AppBar、不占用屏幕空间，最大化窗口可延伸到屏幕底部
     bool islandVisible = true;        // 顶部灵动岛是否显示
     bool spectrumWidget = false;      // 桌面组件：音频频谱（独立桌面小部件，默认关闭）
+    SpectrumWidgetSettings spectrum;  // 频谱组件的背景/位置/尺寸
     std::wstring dockMonitor;         // Dock 所在显示器设备名（空 = 主显示器）
     std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）
     SurfaceSettings dockSurface;      // Dock 透明度与位置偏移

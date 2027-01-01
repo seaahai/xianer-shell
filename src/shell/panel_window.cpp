@@ -49,6 +49,7 @@ constexpr int kOffsetStep = 8;            // 桌面美化：每次点击位置�
 constexpr int kOffsetLimit = 800;         // 位置偏移上限（逻辑像素，窗口自己再 clamp 到显示器内）
 constexpr int kSurfaceItemDock = 0;
 constexpr int kSurfaceItemIsland = 1;
+constexpr int kSurfaceItemSpectrum = 2;  // 桌面组件：音频频谱（背景透明度 / 位置）
 constexpr UINT kMsgWorker = WM_APP + 300;
 
 constexpr UINT_PTR kTimerLogin = 1;
@@ -617,7 +618,7 @@ void PanelWindow::Render() {
     dc->SetDpi(96.0f * s, 96.0f * s);
 
     hots_.clear();
-    sliderTrackValid_[0] = sliderTrackValid_[1] = false;
+    sliderTrackValid_[0] = sliderTrackValid_[1] = sliderTrackValid_[2] = false;
     FillRound(dc, D2D1::RectF(0.5f, 0.5f, uiW_ - 0.5f, uiH_ - 0.5f), kRadiusLg, ColBg());
     StrokeRound(dc, D2D1::RectF(0.5f, 0.5f, uiW_ - 0.5f, uiH_ - 0.5f), kRadiusLg, White(0.08f), 1.0f);
 
@@ -1659,7 +1660,39 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
         RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"音频频谱",
                      model_->spectrumWidget, ActToggleSpectrumWidget);
         y += 48.0f;
-        Label(dc, L"音频频谱：在桌面上显示实时音频频谱组件（跟随灵动岛所在显示器，显示在灵动岛下方）。",
+        Label(dc, L"音频频谱：实时音频频谱桌面组件（86 根彩虹渐变柱 + 暗缝格纹 + 倒影），默认透明背景；在桌面上按住拖动可移动、滚轮放大缩小、右下角拖动缩放、右键菜单可重置或隐藏。",
+              D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 44.0f), 11.5f, 400, White(0.45f),
+              DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        y += 52.0f;
+        // 尺寸（与位置行同款 − 值 + 控件，点数值归 100%）
+        Label(dc, L"尺寸", D2D1::RectF(L2 + 16.0f, y, L2 + 76.0f, y + 30.0f), 12.0f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        {
+            float cx = L2 + 86.0f;
+            const D2D1_RECT_F minus = D2D1::RectF(cx, y + 1.0f, cx + 26.0f, y + 29.0f);
+            int h = AddHot(minus, ActSpectrumScaleStep, 0, true);
+            FillRound(dc, minus, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
+            Label(dc, L"−", minus, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += 30.0f;
+            const D2D1_RECT_F value = D2D1::RectF(cx, y + 1.0f, cx + 60.0f, y + 29.0f);
+            h = AddHot(value, ActSpectrumScaleReset, 0, true);
+            FillRound(dc, value, 8.0f, h == hovered_ ? White(0.10f) : White(0.03f));
+            wchar_t buf[16]{};
+            swprintf_s(buf, L"%d%%", std::clamp(model_->spectrum.scale, kSpectrumScaleMin, kSpectrumScaleMax));
+            Label(dc, buf, value, 11.5f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += 64.0f;
+            const D2D1_RECT_F plus = D2D1::RectF(cx, y + 1.0f, cx + 26.0f, y + 29.0f);
+            h = AddHot(plus, ActSpectrumScaleStep, 1, true);
+            FillRound(dc, plus, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
+            Label(dc, L"+", plus, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        y += 40.0f;
+        const SurfaceSettings specStyle{model_->spectrum.opacity, model_->spectrum.offsetX, model_->spectrum.offsetY};
+        renderOpacityRow(L2, y, R2 - L2, kSurfaceItemSpectrum, specStyle);
+        y += 36.0f;
+        renderOffsetRow(L2, y, R2 - L2, kSurfaceItemSpectrum, specStyle);
+        y += 40.0f;
+        Label(dc, L"透明度 0% 为完全透明（只显示频谱与倒影，默认）；位置为相对默认位置（灵动岛下方居中）的偏移。",
               D2D1::RectF(L2 + 4.0f, y, R2 - 4.0f, y + 30.0f), 11.5f, 400, White(0.45f),
               DWRITE_TEXT_ALIGNMENT_LEADING, true);
     } else {  // 系统设置
@@ -1909,6 +1942,21 @@ void PanelWindow::Execute(int action, int param) {
         case ActToggleSpectrumWidget:
             if (actions_.setSpectrumWidget) actions_.setSpectrumWidget(!model_->spectrumWidget);
             break;
+        case ActSpectrumScaleStep: {
+            SpectrumWidgetSettings st = model_->spectrum;
+            const int next = std::clamp(st.scale + (param ? 10 : -10), kSpectrumScaleMin, kSpectrumScaleMax);
+            if (next == st.scale) break;
+            st.scale = next;
+            if (actions_.setSpectrumWidgetStyle) actions_.setSpectrumWidgetStyle(st);
+            break;
+        }
+        case ActSpectrumScaleReset: {
+            SpectrumWidgetSettings st = model_->spectrum;
+            if (st.scale == 100) break;
+            st.scale = 100;
+            if (actions_.setSpectrumWidgetStyle) actions_.setSpectrumWidgetStyle(st);
+            break;
+        }
         case ActOpacitySlider:
             // 透明度滑杆的点击/拖动在鼠标消息里按坐标实时处理
             break;
@@ -1916,28 +1964,20 @@ void PanelWindow::Execute(int action, int param) {
             const int item = param / 100;
             const int axis = (param / 10) % 10;
             const int dir = param % 10;  // 0 = 减一步 / 1 = 加一步
-            if (item < 0 || item > 1 || axis > 1) break;
-            SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+            if (item < 0 || item > kSurfaceItemSpectrum || axis > 1) break;
+            SurfaceSettings st = GetSurfaceStyle(item);
             int& v = axis == 0 ? st.offsetX : st.offsetY;
             v = std::max(-kOffsetLimit, std::min(kOffsetLimit, v + (dir ? kOffsetStep : -kOffsetStep)));
-            if (item == kSurfaceItemDock) {
-                if (actions_.setDockSurface) actions_.setDockSurface(st);
-            } else if (actions_.setIslandSurface) {
-                actions_.setIslandSurface(st);
-            }
+            ApplySurfaceStyle(item, st);
             break;
         }
         case ActSurfaceReset: {
-            if (param < 0 || param > 1) break;
-            SurfaceSettings st = param == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+            if (param < 0 || param > kSurfaceItemSpectrum) break;
+            SurfaceSettings st = GetSurfaceStyle(param);
             if (st.offsetX == 0 && st.offsetY == 0) break;
             st.offsetX = 0;
             st.offsetY = 0;
-            if (param == kSurfaceItemDock) {
-                if (actions_.setDockSurface) actions_.setDockSurface(st);
-            } else if (actions_.setIslandSurface) {
-                actions_.setIslandSurface(st);
-            }
+            ApplySurfaceStyle(param, st);
             break;
         }
         case ActToggleAutoStart: {
@@ -1956,20 +1996,38 @@ void PanelWindow::Execute(int action, int param) {
     }
 }
 
+SurfaceSettings PanelWindow::GetSurfaceStyle(int item) const {
+    if (!model_) return {};
+    if (item == kSurfaceItemDock) return model_->dockSurface;
+    if (item == kSurfaceItemIsland) return model_->islandSurface;
+    return SurfaceSettings{model_->spectrum.opacity, model_->spectrum.offsetX, model_->spectrum.offsetY};
+}
+
+void PanelWindow::ApplySurfaceStyle(int item, const SurfaceSettings& st) {
+    if (!model_) return;
+    if (item == kSurfaceItemDock) {
+        if (actions_.setDockSurface) actions_.setDockSurface(st);
+    } else if (item == kSurfaceItemIsland) {
+        if (actions_.setIslandSurface) actions_.setIslandSurface(st);
+    } else if (item == kSurfaceItemSpectrum) {
+        SpectrumWidgetSettings sw = model_->spectrum;
+        sw.opacity = st.opacity;
+        sw.offsetX = st.offsetX;
+        sw.offsetY = st.offsetY;
+        if (actions_.setSpectrumWidgetStyle) actions_.setSpectrumWidgetStyle(sw);
+    }
+}
+
 void PanelWindow::ApplyOpacitySlider(int item, float lx) {
-    if (!model_ || item < 0 || item > 1 || !sliderTrackValid_[item]) return;
+    if (!model_ || item < 0 || item > kSurfaceItemSpectrum || !sliderTrackValid_[item]) return;
     const D2D1_RECT_F& track = sliderTrack_[item];
     if (track.right <= track.left) return;
     const float frac = std::clamp((lx - track.left) / (track.right - track.left), 0.0f, 1.0f);
     const int pct = static_cast<int>(std::lround(frac * 100.0f));
-    SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+    SurfaceSettings st = GetSurfaceStyle(item);
     if (st.opacity == pct) return;
     st.opacity = pct;
-    if (item == kSurfaceItemDock) {
-        if (actions_.setDockSurface) actions_.setDockSurface(st);
-    } else if (actions_.setIslandSurface) {
-        actions_.setIslandSurface(st);
-    }
+    ApplySurfaceStyle(item, st);
 }
 
 LRESULT CALLBACK PanelWindow::EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

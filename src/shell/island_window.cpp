@@ -668,8 +668,8 @@ void IslandWindow::DrawExpanded(ID2D1DeviceContext* dc, float W, float H, ID2D1S
             D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), kPanelRadius, kPanelRadius);
         bool filled = false;
         const D2D1_GRADIENT_STOP stops[2] = {
-            {0.0f, Rgba(0.080f, 0.086f, 0.122f, 0.96f * bgFactor)},
-            {1.0f, Rgba(0.035f, 0.037f, 0.054f, 0.985f * bgFactor)},
+            {0.0f, Rgba(0.080f, 0.086f, 0.122f, bgFactor)},
+            {1.0f, Rgba(0.035f, 0.037f, 0.054f, bgFactor)},
         };
         ComPtr<ID2D1GradientStopCollection> stopColl;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, stopColl.Put())) && stopColl) {
@@ -683,7 +683,7 @@ void IslandWindow::DrawExpanded(ID2D1DeviceContext* dc, float W, float H, ID2D1S
             }
         }
         if (!filled) {
-            brush->SetColor(Rgba(0.045f, 0.048f, 0.065f, 0.96f * bgFactor));
+            brush->SetColor(Rgba(0.045f, 0.048f, 0.065f, bgFactor));
             dc->FillRoundedRectangle(&body, brush);
         }
         brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.12f * bgFactor));
@@ -926,12 +926,12 @@ void IslandWindow::Render() {
         return;
     }
 
-    // 胶囊背景（透明度由桌面美化逐项设置：完全透明时不画背景，只留内容）
+    // 胶囊背景（透明度由桌面美化逐项设置：0 不画背景只留内容，100 完全不透明）
     const float bgFactor = SurfaceOpacityFactor(style_.opacity);
     if (bgFactor > 0.0f) {
         const float radius = (H - 1.0f) * 0.5f;
         const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), radius, radius);
-        brush->SetColor(Rgba(0.07f, 0.08f, 0.11f, 0.82f * bgFactor));
+        brush->SetColor(Rgba(0.07f, 0.08f, 0.11f, bgFactor));
         dc->FillRoundedRectangle(&body, brush.Get());
         brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.16f * bgFactor));
         dc->DrawRoundedRectangle(&body, brush.Get(), 1.0f);

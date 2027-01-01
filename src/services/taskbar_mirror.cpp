@@ -39,6 +39,7 @@ constexpr UINT kMsgTrayMenu = WM_APP + 15;
 constexpr UINT kMsgStartMenu = WM_APP + 16;
 constexpr UINT kMsgActivateHidden = WM_APP + 17;
 constexpr UINT kMsgHiddenContext = WM_APP + 19;
+constexpr UINT kMsgStartMenuClose = WM_APP + 20;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -1798,6 +1799,11 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             OpenStartMenuOnThread(hasBar ? &bar : nullptr);
             return 0;
         }
+        case kMsgStartMenuClose: {
+            const bool closed = CloseStartMenuIfOpen();
+            log::Line(L"Start: close requested by overlay switch -> %ls", closed ? L"closed" : L"not open");
+            return 0;
+        }
         case kMsgActivateHidden: {
             size_t index = 0;
             std::wstring name;
@@ -2061,6 +2067,16 @@ void TaskbarMirror::OpenStartMenu(const RECT* dockBar) {
         return;
     }
     SendStartMenuKey();
+}
+
+void TaskbarMirror::CloseStartMenu() {
+    if (!impl_) return;
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w && impl_->thread.joinable()) {
+        PostMessageW(w, kMsgStartMenuClose, 0, 0);
+        return;
+    }
+    log::Line(L"Start: close requested but mirror thread is not running");
 }
 
 }  // namespace xs
