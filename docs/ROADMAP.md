@@ -271,3 +271,10 @@
 - [x] 无时长（网易云 SMTC 不上报 timeline）时展开态不再画空进度条/时间，避免看似卡在 0%
 - [x] 实测：启用后日志 `Media: sessions 1 [cloudmusic.exe:playing:红昭愿; ]`、`Media: playing '红昭愿' - '单循' (cloudmusic.exe) 0s/0s art=3258`，`Island: untuck (active)`；紧凑态截图 `m53_island_final.png`（左 20:23、右 5 根紫色跳动条）；展开态截图 `m53_island_expanded.png`（专辑封面 + 标题/歌手 + 三个纯白按钮，无空进度条）；网易云主窗口隐藏回托盘后重启 Xianer 仍能识别播放；`XianerSettingsTests` all passed
 - [x] 打包：`Xianer.exe` 1,243,136 B，`dist/Xianer-0.1.0-win64.zip` 605,649 B
+
+## M35 — 隐藏托盘图标右键：菜单窗口通用识别 + 迟到图标 tooltip 兜底隐藏
+
+- [x] 菜单窗口识别：`FindNewMenuProc` 原来只认 `#32768`，ChatGPT / WorkBuddy（Electron 的 `Chrome_WidgetWin_*`）、网易云（`MenuWnd`）、Qt 托盘应用（`Qt5QWindowPopup*`）的菜单窗口识别不到（日志 `menu 0,0 0x0`、白等 450 ms）。改为「右键后新出现的可见顶层窗口、尺寸 ≥ 80×75（排除溢出浮层自身、63 px 高的 Xaml tooltip 与约 12×14 的 XAML 碎片）」；等待上限 550 ms，检测到即停止等待。实测 10 个隐藏图标全部弹出菜单并记录 `menu x,y wxh`（Xianer `#32768` 381×459、ChatGPT `Chrome_WidgetWin_1` 366×484、网易云 `MenuWnd` 315×554、蓝牙 `#32768` 299×330 等），菜单出现 0.41–0.62 s（原 0.6–0.9 s）
+- [x] 图标 tooltip：右键后溢出浮层里被点图标会迟到（约 1.2–1.3 s）弹出 explorer 的图标名 tooltip（63 px 高 `Xaml_WindowedPopupClass`，在光标上方挂着不动，看起来像空菜单）。现在右键送达后 24 ms 就把溢出浮层重新缩回 1×1，并去掉多余的 `SetCursorPos`/睡眠把光标停在 3×3 上的时间压到 30 ms；若 tooltip 仍迟到，流程末尾 700 ms 内轮询同窗口特征（Xaml_WindowedPopupClass、40–100 px 高、距光标 420 px 内、新出现）→ `ShowWindow(SW_HIDE)` 并记日志 `HiddenTray: hid stray icon tooltip`。实测 10 个图标全部菜单正常、tooltip 出现即被藏掉（截图 `m60_chatgpt_menu.png` / `m60_chatgpt_late.png`：ChatGPT 菜单完整、无小框残留）
+- [x] 测试：`XianerSettingsTests` all passed；`m59_loop.py` 遍历 10 个隐藏图标右键全部出菜单；日志 `HiddenTray: context menu 'ChatGPT' [3] (name) at 2452,1889 -> ok (menu 2415,1460 366x484)`
+- [x] 打包：`Xianer.exe` 1,244,160 B，`dist/Xianer-0.1.0-win64.zip` 606,297 B

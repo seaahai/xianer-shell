@@ -1400,17 +1400,24 @@ struct NewMenuSearch {
     HWND menu = nullptr;
 };
 
+// 托盘图标的右键菜单不一定都是 Win32 的 #32768：Electron/Chromium 应用（ChatGPT、WorkBuddy 等）
+// 在自己的 Chrome_WidgetWin_* 窗口里画菜单，网易云是 MenuWnd，Qt 应用是 Qt5QWindowPopup*。
+// 所以按「右键后新冒出来的、足够大的顶层窗口」认菜单；尺寸过滤排除 explorer 的图标名 tooltip
+// （Xaml_WindowedPopupClass，63px 高）和 XAML 岛留下的小碎片（约 12×14）。
 BOOL CALLBACK FindNewMenuProc(HWND h, LPARAM lp) {
     auto* s = reinterpret_cast<NewMenuSearch*>(lp);
     if (!IsWindowVisible(h)) return TRUE;
     if (std::find(s->before->begin(), s->before->end(), h) != s->before->end()) return TRUE;
     wchar_t cls[64]{};
-    if (!GetClassNameW(h, cls, 64)) return TRUE;
-    if (wcscmp(cls, L"#32768") == 0) {
-        s->menu = h;
-        return FALSE;
-    }
-    return TRUE;
+    if (GetClassNameW(h, cls, 64) == 0) return TRUE;
+    if (wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0) return TRUE;  // 溢出浮层自身
+    RECT r{};
+    if (!GetWindowRect(h, &r)) return TRUE;
+    const int w = r.right - r.left;
+    const int hgt = r.bottom - r.top;
+    if (w < 80 || hgt < 75) return TRUE;
+    s->menu = h;
+    return FALSE;
 }
 
 void CollectVisibleWindows(std::vector<HWND>& out) {
@@ -1421,6 +1428,32 @@ void CollectVisibleWindows(std::vector<HWND>& out) {
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&out));
+}
+
+struct TooltipSearch {
+    const std::vector<HWND>* before = nullptr;
+    POINT around{};
+    HWND tip = nullptr;
+};
+
+// 溢出浮层里图标被悬停后，explorer 会弹图标名 tooltip（Xaml_WindowedPopupClass，约 63px 高）。
+// 它可能晚到：浮层都收起了才冒出来，在光标旁挂成一个像空菜单的小框 —— 找到就藏掉。
+BOOL CALLBACK FindNewTooltipProc(HWND h, LPARAM lp) {
+    auto* s = reinterpret_cast<TooltipSearch*>(lp);
+    if (!IsWindowVisible(h)) return TRUE;
+    if (std::find(s->before->begin(), s->before->end(), h) != s->before->end()) return TRUE;
+    wchar_t cls[64]{};
+    if (GetClassNameW(h, cls, 64) == 0 || wcscmp(cls, L"Xaml_WindowedPopupClass") != 0) return TRUE;
+    RECT r{};
+    if (!GetWindowRect(h, &r)) return TRUE;
+    const int w = r.right - r.left;
+    const int hgt = r.bottom - r.top;
+    if (w < 40 || hgt < 30 || hgt > 100) return TRUE;
+    const int cx = (r.left + r.right) / 2;
+    const int cy = (r.top + r.bottom) / 2;
+    if (cx < s->around.x - 420 || cx > s->around.x + 420 || cy < s->around.y - 420 || cy > s->around.y + 420) return TRUE;
+    s->tip = h;
+    return FALSE;
 }
 }  // namespace
 
@@ -1520,21 +1553,23 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
         const int cy = userPt.y - fr.top;
         if (HRGN spot = CreateRectRgn(cx - 1, cy - 1, cx + 2, cy + 2)) SetWindowRgn(fly, spot, TRUE);
     }
-    Sleep(90);
-    SetCursorPos(userPt.x, userPt.y);
-    Sleep(40);
-    SetCursorPos(userPt.x, userPt.y);
-    Sleep(30);
+    Sleep(30);  // 3×3 区域生效就右键；光标在图标上停留越短越不容易触发系统图标 tooltip
     INPUT in[2]{};
     in[0].type = INPUT_MOUSE;
     in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
     in[1].type = INPUT_MOUSE;
     in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
     const UINT sent = SendInput(2, in, sizeof(INPUT));
-    // 等真实菜单窗口（#32768）出现，记录其矩形；此时光标一直在用户点击处，没有跳走
+    // 右键已送达图标：立刻把溢出浮层重新缩回 1×1，别让它继续当悬停目标。
+    // 菜单由托盘图标应用/explorer 自己弹出，与浮层之后是否可见无关。
+    Sleep(24);
+    if (IsWindow(fly)) {
+        if (HRGN tiny = CreateRectRgn(0, 0, 1, 1)) SetWindowRgn(fly, tiny, TRUE);
+    }
+    // 等真实菜单窗口出现（#32768 / Chromium 的 Chrome_WidgetWin_* / Qt 的 MenuWnd 等），记录其矩形
     HWND menu = nullptr;
     const ULONGLONG waitStart = GetTickCount64();
-    while (GetTickCount64() - waitStart < 450) {
+    while (GetTickCount64() - waitStart < 550) {
         NewMenuSearch search;
         search.before = &windowsBefore;
         EnumWindows(FindNewMenuProc, reinterpret_cast<LPARAM>(&search));
@@ -1544,7 +1579,7 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
         }
         Sleep(25);
     }
-    Sleep(120);
+    Sleep(110);
     // 弹出菜单后收起溢出浮层（菜单属于托盘应用，是独立弹窗，不受影响）
     dismissFlyout();
     RECT mr{};
@@ -1553,6 +1588,20 @@ void TaskbarMirror::Impl::ContextMenuHiddenOnThread(size_t index, const std::wst
               index, matchedByName ? L"name" : L"index", userPt.x, userPt.y, sent == 2 ? L"ok" : L"failed",
               static_cast<long>(mr.left), static_cast<long>(mr.top), static_cast<long>(mr.right - mr.left),
               static_cast<long>(mr.bottom - mr.top));
+    // 兜底：已排队的图标 tooltip 可能还在路上（几百毫秒后才显示）；出现就立刻藏掉
+    const ULONGLONG tipStart = GetTickCount64();
+    while (GetTickCount64() - tipStart < 700) {
+        TooltipSearch ts;
+        ts.before = &windowsBefore;
+        ts.around = userPt;
+        EnumWindows(FindNewTooltipProc, reinterpret_cast<LPARAM>(&ts));
+        if (ts.tip) {
+            ShowWindow(ts.tip, SW_HIDE);
+            log::Line(L"HiddenTray: hid stray icon tooltip");
+            break;
+        }
+        Sleep(45);
+    }
 }
 
 void TaskbarMirror::Impl::OpenStartMenuOnThread(const RECT* dockBar) {
