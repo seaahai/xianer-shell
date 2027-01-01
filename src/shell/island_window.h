@@ -20,10 +20,10 @@
 namespace xs {
 
 // 顶部居中的灵动岛：
-//   Sliver   (168x36)  左侧时间 + 右侧音乐跳动条；有音乐播放或鼠标悬停时留在桌面上，
-//                      不活动时自动缩回屏幕上沿（只露一条细边），活动时滑出
+//   Sliver   (168x36)  左侧时间 + 右侧音乐跳动条；只在有音乐播放（活动）时显示，
+//                      不活动时直接缩回屏幕上沿（只露一条细边，不显示小岛）；鼠标碰到细边直接展开
 //   Capsule  (360x56)  旧版中间态（悬停已直接展开，不再进入）
-//   Expanded (940x232) 悬停展开的三栏面板（鼠标离开即收回 Sliver，不活动再缩回上沿）：
+//   Expanded (940x232) 悬停展开的三栏面板（鼠标离开：播放中收回 Sliver，否则直接缩回上沿细边）：
 //     左栏：日期 + 大号时钟（冒号紫色/分钟浅白）+ 今日/本周进度条 + 秒表/周几
 //     中栏：专辑封面 + 标题/歌手 + 播放进度条与时间 + 上一首/播放暂停/下一首
 //     右栏：今天 · 星期X + 大号日期 + 农历与 ISO 周数 + 今日节日标签 + 可翻页月历
@@ -79,6 +79,8 @@ private:
     void SetState(State next);
     void StartCollapse(UINT ms);
     void CancelCollapse();
+    void CollapseFromExpanded();
+    bool CursorInHoverZone() const;
     void ScheduleTuck(UINT delayMs);
     void CancelTuck();
     void StartSlide(bool tuck);

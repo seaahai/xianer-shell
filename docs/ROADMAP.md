@@ -295,3 +295,12 @@
 - [x] `res/app.png`（1024² RGBA）与 `res/app.ico`（256/128/64/48/32/24/16）由用户提供的 `icon_1024.png`（白风扇黑底）生成：内容缩到 912×912 居中贴 (56,56)，4× 超采样圆角矩形蒙版（圆角半径 190，与旧图标同几何），圆角外完全透明；资源 id `101` 随之重建进 `Xianer.exe`（提取 exe 图标截图 `m37_exe_icon.png` 确认为新图标）
 - [x] 说明：桌面快捷方式沿用 exe 内嵌图标，Windows 图标缓存刷新/重新固定快捷方式后更新
 - [x] 打包：`Xianer.exe` 1,247,744 B，`dist/Xianer-0.1.0-win64.zip` 600,607 B
+
+## M38 — 面板显示在任务栏 + 最小化收进托盘（去掉左下角黑条）；灵动岛不活动直销上沿、悬停直展、不显示小岛
+
+- [x] 面板进任务栏：`PanelWindow::EnsureWindow` 的扩展样式由 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW` 改为 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW`（工具窗口没有任务栏按钮，最小化会缩成屏幕左下角一条黑色标题条），打开面板后镜像日志 `Dock: running items 6 -> 11 dock items`、`Dock: icon ready 'Xianer.exe' (85x85)`，Dock 镜像任务栏里出现带新风扇图标的 Xianer 运行项（截图 `m38_dock_open.png` / 放大 `m38_dock_icon_zoom.png`）
+- [x] 最小化到托盘：`ActMinimize`（顶栏 – 按钮）与 `WM_SYSCOMMAND SC_MINIMIZE`（任务栏按钮/Alt+Space/Win+Down）统一调用 `PanelWindow::Hide()` 隐藏窗口并写日志 `Panel: minimized to hidden tray`；实测点击 – 后 `IsWindowVisible=false`、`Panel: hidden` + `Panel: minimized to hidden tray`，左下角无黑条（截图 `m38_bottomleft.png` / `m38_bottomleft2.png`），再次 `Xianer.exe --panel` 或点击托盘图标恢复窗口
+- [x] 镜像任务栏图标兜底：`MirrorIconSourceForAumid` 对「AUMID 本身就是存在的文件路径」（经典桌面应用的任务栏 AutomationId = exe 路径，如 Xianer 自己）直接返回该路径作为图标来源，不再拼 `shell:AppsFolder\` 导致 `Icon: SHCreateItemFromParsingName(...) failed (0x80070002)`；其他 AUMID 逻辑不变
+- [x] 灵动岛不显示小岛、细边悬停直展：`IslandWindow::Show` 启动即缩回上沿（`slide_=slideTarget_=1`，日志 `Island: shown (tucked to top edge)`），小岛只在有音乐播放（活动）时由 `kMsgMedia` 滑出；`CollapseFromExpanded()` 在鼠标离开展开面板后：播放中回 `Sliver`，不播放直接收成上沿细边（`slide_=1`，日志 `Island: state expanded -> sliver tucked (no sliver shown)`），不再先显示小岛再缩回；`CursorInHoverZone()` 把「屏幕顶 → 展开面板底」整条区域算作悬停区，`kTimerCollapse` 在指针仍处该区域时每 80 ms 复查并保持展开（避免从细边展开时指针还在面板上沿外被误判离开而大小岛来回跳）
+- [x] 实测（3840×2160@150%）：启动后 `Island` rect `(1794,-45,252,54)`（仅露细边、日志 `tucked to top edge`）；鼠标移到上沿细边 `(1920,4)` 立即变 `(1215,15,1410,348)`（日志 `untuck (hover)`、`state sliver -> expanded`），停留 2 s 不回缩；移入面板保持展开；移出后 220 ms 直接回 `(1794,-45,252,54)`（日志 `state expanded -> sliver tucked (no sliver shown)`），全程无 sliver 中间态；`XianerSettingsTests` all passed
+- [x] 打包：`Xianer.exe` 1,249,280 B，`dist/Xianer-0.1.0-win64.zip` 601,795 B

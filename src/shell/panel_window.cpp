@@ -207,8 +207,9 @@ bool PanelWindow::EnsureWindow() {
         return false;
     }
     // 不置顶：普通顶层窗口（WS_EX_TOPMOST 去掉），和网站一样的窗口层级；
-    // WS_EX_TOOLWINDOW 不进任务栏/Alt-Tab，WS_EX_NOREDIRECTIONBITMAP 走 DirectComposition。
-    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+    // WS_EX_APPWINDOW：打开时出现在任务栏 / Dock 任务栏镜像与 Alt-Tab 里；不再用 WS_EX_TOOLWINDOW
+    // （工具窗口最小化会缩成屏幕左下角一条黑框且没有任务栏按钮）；WS_EX_NOREDIRECTIONBITMAP 走 DirectComposition。
+    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW;
     // WS_OVERLAPPEDWINDOW 提供可缩放边框与最大化能力；标准边框由 WM_NCCALCSIZE 移除，
     // 边缘缩放靠 WM_NCHITTEST 返回 HT* 边缘码。
     const DWORD style = WS_OVERLAPPEDWINDOW;
@@ -1774,7 +1775,9 @@ void PanelWindow::Execute(int action, int param) {
             Hide();
             break;
         case ActMinimize:
-            if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
+            // 最小化 = 收进托盘（隐藏窗口，不产生最小化残影/黑条）；点击托盘图标或桌面快捷方式恢复
+            Hide();
+            log::Line(L"Panel: minimized to hidden tray");
             break;
         case ActToggleMax:
             if (hwnd_) {
@@ -2101,6 +2104,14 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SIZING:
             userSized_ = true;  // 用户拖边缩放：保留该尺寸
+            break;
+        case WM_SYSCOMMAND:
+            // 任务栏按钮点击 / Alt+Space 最小化 / Win+Down：同样收进托盘，不再缩成左下角黑条
+            if ((wp & 0xFFF0) == SC_MINIMIZE) {
+                Hide();
+                log::Line(L"Panel: minimized to hidden tray");
+                return 0;
+            }
             break;
         case WM_SIZE: {
             const int cw = LOWORD(lp);

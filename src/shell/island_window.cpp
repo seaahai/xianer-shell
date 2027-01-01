@@ -297,8 +297,9 @@ void IslandWindow::Show() {
     visible_ = true;
     trackingMouse_ = false;
     state_ = State::Sliver;
-    slide_ = 0.0f;
-    slideTarget_ = 0.0f;
+    // 启动即处于不活动状态：直接停在上沿细边（不显示小灵动岛）；有音乐播放时 kMsgMedia 再滑出
+    slide_ = 1.0f;
+    slideTarget_ = 1.0f;
     barsPhase_ = 0.0f;
     mediaState_ = MediaState{};
     coverSource_.reset();
@@ -315,9 +316,7 @@ void IslandWindow::Show() {
     UpdateClockAndStats(true);
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     Render();
-    // 没在播放音乐时，短暂停留后自动缩回上沿
-    ScheduleTuck(2200);
-    log::Line(L"Island: shown");
+    log::Line(L"Island: shown (tucked to top edge)");
 }
 
 void IslandWindow::Hide() {
@@ -361,6 +360,48 @@ void IslandWindow::StartCollapse(UINT ms) {
 void IslandWindow::CancelCollapse() {
     if (collapseTimer_ && hwnd_) KillTimer(hwnd_, collapseTimer_);
     collapseTimer_ = 0;
+}
+
+bool IslandWindow::CursorInHoverZone() const {
+    if (!hwnd_) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    RECT wr{};
+    if (!GetWindowRect(hwnd_, &wr)) return false;
+    RECT area{};
+    MonitorRect(&area);
+    // 展开面板本身 + 面板上方的细边区域（屏幕顶到面板底）都算悬停区：
+    // 鼠标停在细边上，或者刚从细边展开时指针还在面板上沿外，都不会被误判为离开
+    const LONG top = std::min<LONG>(area.top, wr.top);
+    return pt.x >= wr.left && pt.x < wr.right && pt.y >= top && pt.y < wr.bottom;
+}
+
+void IslandWindow::CollapseFromExpanded() {
+    if (!visible_ || !renderer_) return;
+    if (MediaPlaying()) {
+        // 播放中（活动态）：回到左侧时间 + 右侧跳动条的小岛
+        SetState(State::Sliver);
+        return;
+    }
+    // 不活动：直接从展开面板收成上沿细边，不再显示小灵动岛（避免大小灵动岛来回跳）
+    const State prev = state_;
+    CancelCollapse();
+    if (tuckTimer_) {
+        KillTimer(hwnd_, kTimerTuck);
+        tuckTimer_ = 0;
+    }
+    if (slideTimer_) {
+        KillTimer(hwnd_, kTimerSlide);
+        slideTimer_ = 0;
+    }
+    state_ = State::Sliver;
+    slide_ = 1.0f;
+    slideTarget_ = 1.0f;
+    trackingMouse_ = false;
+    ApplyGeometry();
+    UpdateBarsTimer();
+    Render();
+    log::Line(L"Island: state %ls -> sliver tucked (no sliver shown)", StateName(prev));
 }
 
 void IslandWindow::ScheduleTuck(UINT delayMs) {
@@ -1032,13 +1073,20 @@ LRESULT IslandWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == kTimerCollapse) {
                 collapseTimer_ = 0;
                 KillTimer(hwnd, kTimerCollapse);
-                if (state_ == State::Capsule || state_ == State::Expanded) SetState(State::Sliver);
+                if (state_ == State::Capsule || state_ == State::Expanded) {
+                    if (CursorInHoverZone()) {
+                        // 指针还在展开面板/上沿细边范围内：保持展开，稍后再查
+                        StartCollapse(80);
+                    } else {
+                        CollapseFromExpanded();
+                    }
+                }
                 return 0;
             }
             if (wp == kTimerTuck) {
                 tuckTimer_ = 0;
                 KillTimer(hwnd, kTimerTuck);
-                if (state_ == State::Sliver && !trackingMouse_ && !MediaPlaying()) StartSlide(true);
+                if (state_ == State::Sliver && !trackingMouse_ && !MediaPlaying() && slide_ < 0.999f) StartSlide(true);
                 return 0;
             }
             if (wp == kTimerSlide) {

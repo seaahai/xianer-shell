@@ -124,6 +124,9 @@ std::wstring MirrorAumidFromAutomationId(const std::wstring& automationId) {
 std::wstring MirrorIconSourceForAumid(const std::wstring& aumid) {
     const std::wstring s = TrimCopy(aumid);
     if (s.empty()) return {};
+    // 经典桌面应用的任务栏 AutomationId 就是 exe 路径（如 D://xianer-shell//...//Xianer.exe）：
+    // 直接按路径提取图标；只有真正的 AUMID（UWP/固定项）才走 shell:AppsFolder\<AUMID>。
+    if (GetFileAttributesW(s.c_str()) != INVALID_FILE_ATTRIBUTES) return s;
     return L"shell:AppsFolder\\" + s;
 }
 
