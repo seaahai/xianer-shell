@@ -44,6 +44,10 @@ constexpr int kCarouselPer = 12;          // 首页轮播固定 12 张（与网�
 constexpr int kHeroEdge = 1600;           // 轮播大图长边上限
 constexpr int kPreviewEdge = 2048;        // 本地壁纸预览长边上限
 constexpr int kMaxBigEntries = 4;         // 轮播/预览大图图集 LRU 上限
+constexpr int kOffsetStep = 8;            // 桌面美化：每次点击位置调整的逻辑像素步长
+constexpr int kOffsetLimit = 800;         // 位置偏移上限（逻辑像素，窗口自己再 clamp 到显示器内）
+constexpr int kSurfaceItemDock = 0;
+constexpr int kSurfaceItemIsland = 1;
 constexpr UINT kMsgWorker = WM_APP + 300;
 
 constexpr UINT_PTR kTimerLogin = 1;
@@ -1123,6 +1127,56 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
     // 左列：账号 + Dock + 灵动岛 + 系统
     RenderAccountBar(dc, L, R1, 84.0f);
 
+    // 每个桌面元素（Dock / 灵动岛）单独一组外观设置：透明度三档 + 位置调整（横/纵，步进 8 逻辑 px，
+    // 点数值归零）。布局固定列宽，与上方开关行对齐。
+    const wchar_t* const kOpacityLabels[3] = {L"不透明", L"半透明", L"完全透明"};
+    auto renderOpacityRow = [&](float rowX, float rowY, float rowW, int item, const SurfaceSettings& st) {
+        Label(dc, L"透明度", D2D1::RectF(rowX + 16.0f, rowY, rowX + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        const int cur = SurfaceOpacityIndex(st.opacity);
+        const float bx = rowX + 86.0f;
+        const float bw = (rowX + rowW - 8.0f - bx - 2.0f * 4.0f) / 3.0f;
+        for (int i = 0; i < 3; ++i) {
+            const D2D1_RECT_F chip =
+                D2D1::RectF(bx + i * (bw + 4.0f), rowY + 1.0f, bx + i * (bw + 4.0f) + bw, rowY + 29.0f);
+            const int h = AddHot(chip, ActSetSurfaceOpacity, item * 10 + i, true);
+            const bool sel = i == cur;
+            FillRound(dc, chip, 14.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.05f)));
+            Label(dc, kOpacityLabels[i], chip, 11.5f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
+                  DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    };
+    auto renderOffsetRow = [&](float rowX, float rowY, float rowW, int item, const SurfaceSettings& st) {
+        Label(dc, L"位置", D2D1::RectF(rowX + 16.0f, rowY, rowX + 76.0f, rowY + 30.0f), 12.0f, 400, ColMuted(),
+              DWRITE_TEXT_ALIGNMENT_LEADING);
+        float cx = rowX + 86.0f;
+        const wchar_t* const axisNames[2] = {L"横向", L"纵向"};
+        const int axisValues[2] = {st.offsetX, st.offsetY};
+        for (int axis = 0; axis < 2; ++axis) {
+            Label(dc, axisNames[axis], D2D1::RectF(cx, rowY, cx + 30.0f, rowY + 30.0f), 11.5f, 400, ColMuted(),
+                  DWRITE_TEXT_ALIGNMENT_LEADING);
+            cx += 30.0f;
+            const D2D1_RECT_F minus = D2D1::RectF(cx, rowY + 1.0f, cx + 26.0f, rowY + 29.0f);
+            int h = AddHot(minus, ActSurfaceStep, item * 100 + axis * 10 + 0, true);
+            FillRound(dc, minus, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
+            Label(dc, L"−", minus, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += 30.0f;
+            const D2D1_RECT_F value = D2D1::RectF(cx, rowY + 1.0f, cx + 44.0f, rowY + 29.0f);
+            h = AddHot(value, ActSurfaceReset, item, true);
+            FillRound(dc, value, 8.0f, h == hovered_ ? White(0.10f) : White(0.03f));
+            wchar_t buf[16]{};
+            swprintf_s(buf, L"%d", axisValues[axis]);
+            Label(dc, buf, value, 11.5f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += 48.0f;
+            const D2D1_RECT_F plus = D2D1::RectF(cx, rowY + 1.0f, cx + 26.0f, rowY + 29.0f);
+            h = AddHot(plus, ActSurfaceStep, item * 100 + axis * 10 + 1, true);
+            FillRound(dc, plus, 8.0f, h == hovered_ ? White(0.13f) : White(0.07f));
+            Label(dc, L"+", plus, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += 40.0f;
+        }
+        (void)rowW;
+    };
+
     float y = 156.0f;
     Label(dc, L"DOCK", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
           DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -1133,13 +1187,21 @@ void PanelWindow::RenderBeautify(ID2D1DeviceContext* dc) {
                  ActToggleHideTaskbar);
     y += 52.0f;
     RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"托盘区镜像", model_->dockTray, ActToggleDockTray);
-    y += 60.0f;
+    y += 54.0f;
+    renderOpacityRow(L, y, R1 - L, kSurfaceItemDock, model_->dockSurface);
+    y += 36.0f;
+    renderOffsetRow(L, y, R1 - L, kSurfaceItemDock, model_->dockSurface);
+    y += 46.0f;
 
     Label(dc, L"灵动岛", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
           DWRITE_TEXT_ALIGNMENT_LEADING);
     y += 22.0f;
     RenderToggle(dc, D2D1::RectF(L, y, R1, y + 48.0f), L"显示灵动岛", model_->islandVisible, ActToggleIsland);
-    y += 60.0f;
+    y += 54.0f;
+    renderOpacityRow(L, y, R1 - L, kSurfaceItemIsland, model_->islandSurface);
+    y += 36.0f;
+    renderOffsetRow(L, y, R1 - L, kSurfaceItemIsland, model_->islandSurface);
+    y += 46.0f;
 
     Label(dc, L"系统", D2D1::RectF(L + 4.0f, y, R1, y + 18.0f), 12.0f, 600, ColMuted(),
           DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -1409,6 +1471,47 @@ void PanelWindow::Execute(int action, int param) {
         case ActToggleIsland:
             if (actions_.setIslandVisible) actions_.setIslandVisible(!model_->islandVisible);
             break;
+        case ActSetSurfaceOpacity: {
+            const int item = param / 10;
+            const int idx = param % 10;
+            if (item < 0 || item > 1 || idx < 0 || idx >= SurfaceOpacityCount()) break;
+            SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+            st.opacity = SurfaceOpacityName(idx);
+            if (item == kSurfaceItemDock) {
+                if (actions_.setDockSurface) actions_.setDockSurface(st);
+            } else if (actions_.setIslandSurface) {
+                actions_.setIslandSurface(st);
+            }
+            break;
+        }
+        case ActSurfaceStep: {
+            const int item = param / 100;
+            const int axis = (param / 10) % 10;
+            const int dir = param % 10;  // 0 = 减一步 / 1 = 加一步
+            if (item < 0 || item > 1 || axis > 1) break;
+            SurfaceSettings st = item == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+            int& v = axis == 0 ? st.offsetX : st.offsetY;
+            v = std::max(-kOffsetLimit, std::min(kOffsetLimit, v + (dir ? kOffsetStep : -kOffsetStep)));
+            if (item == kSurfaceItemDock) {
+                if (actions_.setDockSurface) actions_.setDockSurface(st);
+            } else if (actions_.setIslandSurface) {
+                actions_.setIslandSurface(st);
+            }
+            break;
+        }
+        case ActSurfaceReset: {
+            if (param < 0 || param > 1) break;
+            SurfaceSettings st = param == kSurfaceItemDock ? model_->dockSurface : model_->islandSurface;
+            if (st.offsetX == 0 && st.offsetY == 0) break;
+            st.offsetX = 0;
+            st.offsetY = 0;
+            if (param == kSurfaceItemDock) {
+                if (actions_.setDockSurface) actions_.setDockSurface(st);
+            } else if (actions_.setIslandSurface) {
+                actions_.setIslandSurface(st);
+            }
+            break;
+        }
         case ActToggleAutoStart: {
             const std::wstring exe = CurrentExePath();
             const bool want = !IsAutoStartEnabled(exe);

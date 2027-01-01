@@ -27,6 +27,21 @@ struct AccountSettings {
     long long vipCheckedAt = 0;   // 最近一次向站点确认的时间（Unix 秒）
 };
 
+// 桌面元素（Dock / 灵动岛）各自的外观设置：
+// opacity  opaque 不透明 | semi 半透明 | clear 完全透明（只显示内容，不画背景）
+// offsetX/offsetY  相对默认位置的逻辑像素偏移（各窗口自己 clamp 到所在显示器内）
+struct SurfaceSettings {
+    std::wstring opacity = L"opaque";
+    int offsetX = 0;
+    int offsetY = 0;
+};
+
+// 透明度档位（面板分段控件 / 设置解析共用）
+int SurfaceOpacityCount();
+std::wstring SurfaceOpacityName(int index);          // 0..2 → opaque | semi | clear
+int SurfaceOpacityIndex(const std::wstring& opacity);
+float SurfaceOpacityFactor(const std::wstring& opacity);  // 背景不透明度系数：1.0 / 0.5 / 0.0
+
 struct Settings {
     bool dockVisible = true;
     bool dockTray = true;             // 是否在 Dock 右侧镜像系统托盘区按钮
@@ -34,6 +49,8 @@ struct Settings {
     bool islandVisible = true;        // 顶部灵动岛是否显示
     std::wstring dockMonitor;         // Dock 所在显示器设备名（空 = 主显示器）
     std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）
+    SurfaceSettings dockSurface;      // Dock 透明度与位置偏移
+    SurfaceSettings islandSurface;    // 灵动岛透明度与位置偏移
     std::vector<DockItem> dockItems;  // 空 = 使用内置默认项（DefaultDockItems）
     WallpaperSettings wallpaper;
     AccountSettings account;

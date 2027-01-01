@@ -186,6 +186,17 @@ void IslandWindow::ReleaseRenderer() {
     renderer_.reset();
 }
 
+void IslandWindow::SetSurfaceStyle(const SurfaceSettings& style) {
+    if (style.opacity == style_.opacity && style.offsetX == style_.offsetX && style.offsetY == style_.offsetY) {
+        return;
+    }
+    style_ = style;
+    if (!hwnd_ || !renderer_) return;
+    ApplyGeometry();
+    if (visible_) Render();
+    log::Line(L"Island: surface '%ls' offset %d,%d", style_.opacity.c_str(), style_.offsetX, style_.offsetY);
+}
+
 void IslandWindow::ApplyGeometry() {
     if (!hwnd_ || !renderer_) return;
     const float s = DpiScale();
@@ -196,8 +207,12 @@ void IslandWindow::ApplyGeometry() {
     int x = area.left + (RectWidth(area) - static_cast<int>(pw)) / 2;
     if (static_cast<int>(pw) > RectWidth(area)) x = area.left;
     int y = area.top + static_cast<int>(std::lround(kTopMargin * s));
+    // 桌面美化里的位置调整：逻辑像素偏移，并始终收拢在所在显示器内
+    x += static_cast<int>(std::lround(style_.offsetX * s));
+    y += static_cast<int>(std::lround(style_.offsetY * s));
     // 安全收拢：窗口始终留在目标显示器内（超高/超宽时贴左上角）
     x = std::max<int>(area.left, std::min<int>(x, area.right - static_cast<int>(pw)));
+    y = std::max<int>(area.top, std::min<int>(y, area.bottom - static_cast<int>(ph)));
     if (static_cast<int>(pw) >= RectWidth(area)) x = area.left;
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, static_cast<int>(pw), static_cast<int>(ph), SWP_NOACTIVATE);
 
@@ -390,14 +405,17 @@ void IslandWindow::Render() {
         return;
     }
 
-    // 胶囊背景
-    const float radius = (H - 1.0f) * 0.5f;
-    const D2D1_ROUNDED_RECT body =
-        D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), radius, radius);
-    brush->SetColor(Rgba(0.07f, 0.08f, 0.11f, 0.82f));
-    dc->FillRoundedRectangle(&body, brush.Get());
-    brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.16f));
-    dc->DrawRoundedRectangle(&body, brush.Get(), 1.0f);
+    // 胶囊背景（透明度由桌面美化逐项设置：完全透明时不画背景，只留内容）
+    const float bgFactor = SurfaceOpacityFactor(style_.opacity);
+    if (bgFactor > 0.0f) {
+        const float radius = (H - 1.0f) * 0.5f;
+        const D2D1_ROUNDED_RECT body =
+            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f), radius, radius);
+        brush->SetColor(Rgba(0.07f, 0.08f, 0.11f, 0.82f * bgFactor));
+        dc->FillRoundedRectangle(&body, brush.Get());
+        brush->SetColor(Rgba(1.0f, 1.0f, 1.0f, 0.16f * bgFactor));
+        dc->DrawRoundedRectangle(&body, brush.Get(), 1.0f);
+    }
 
     auto text = [&](const std::wstring& str, float size, int weight, const D2D1_RECT_F& rect, const D2D1_COLOR_F& color,
                     DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {

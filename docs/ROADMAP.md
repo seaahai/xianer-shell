@@ -71,3 +71,10 @@
 - [x] Search box is a subclassed `EDIT`: Enter submits (`VK_RETURN`), CR/LF swallowed, Esc hides the panel; searching from 首页 switches to the 在线壁纸 grid
 - [x] Tests: `wall-api` `featured` logic covered by an offline PHP stub (fallback, order, filtering, 12 cap, normal paging, `q`, sanitising); `settings_tests` asserts the `featured=1` and percent-encoded `q=` URLs; `panel_e2e.py` rewritten for 42 assertions (non-topmost style bit, default 首页, featured request, 12 dots, arrows, grid geometry, sort without re-download, search/clear, home→grid jump, Enter submit, local/beautify, maximize/restore, exit); `account_e2e.py`, `live_panel_e2e.py`, `display_e2e.py` updated for the new tab positions
 
+## M9 — Shortcut opens the panel + per-item Dock / island appearance
+
+- [x] Desktop shortcut runs `XianerShell.exe --panel`: the first instance opens the panel (首页) right after startup; a second launch (shortcut clicked while the shell is already in the tray) finds the running host window and posts `WM_APP+5` so the existing instance calls `ShowSettings()` instead of starting a second process
+- [x] 桌面美化: each desktop element (Dock, 灵动岛) now has its own appearance block — opacity 不透明 / 半透明 / 完全透明 (`dock.opacity` / `island.opacity`: 1.0 / 0.5 / 0.0; `clear` draws no background, icons and text stay) and 横向 / 纵向 position offsets (`dock.offset_x/offset_y`, `island.offset_x/offset_y`, 8 logical px per click, click the value to reset to 0, clamped to ±800 logical px and to the monitor by the window)
+- [x] Settings JSON keeps the new fields under `dock` and `island` (unknown values fall back to opaque / 0); the shortcuts/tray path is unchanged otherwise
+- [x] Local check: `XianerSettingsTests` passes; a click-through script on the Release build verifies Dock/island opacity chips, 横向/纵向 steppers and click-to-zero against `settings.json` and the live windows (`Dock: surface …`, `Island: surface …` in the log), `--panel` opens the panel at startup and a second launch logs `Another instance is running, asked … to open the panel (ok)`
+

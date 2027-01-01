@@ -33,6 +33,8 @@ struct PanelActions {
     std::function<void(bool hide)> setHideTaskbar;
     std::function<void(bool visible)> setDockTrayVisible;
     std::function<void(bool visible)> setIslandVisible;
+    std::function<void(const SurfaceSettings& style)> setDockSurface;
+    std::function<void(const SurfaceSettings& style)> setIslandSurface;
     std::function<void(std::vector<DockItem> items)> setDockItems;
     std::function<void()> addDockApp;
     std::function<void(WallpaperFit fit)> setWallpaperFit;
@@ -90,6 +92,9 @@ private:
         ActToggleHideTaskbar,
         ActToggleDockTray,
         ActToggleIsland,
+        ActSetSurfaceOpacity,  // param = item*10 + 档位（0 不透明 / 1 半透明 / 2 完全透明）
+        ActSurfaceStep,        // param = item*100 + axis*10 + 方向（0 = −step / 1 = +step）
+        ActSurfaceReset,       // param = item：位置归零
         ActToggleAutoStart,
         ActRemoveItem,
         ActAddItem,

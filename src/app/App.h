@@ -57,6 +57,8 @@ private:
     void RemovePinnedItem(const DockContextTarget& target);
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
+    void SetDockSurface(const SurfaceSettings& style);
+    void SetIslandSurface(const SurfaceSettings& style);
     void SetHideTaskbar(bool hide);
     void UpdateTaskbarHide();
     void ToggleShowDesktop();

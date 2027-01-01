@@ -339,6 +339,17 @@ void DockWindow::RebuildModel() {
     contentWidth_ = items_.empty() ? (kPadX * 2.0f + kTile) : (cursor - kGap + kPadX);
 }
 
+void DockWindow::SetSurfaceStyle(const SurfaceSettings& style) {
+    if (style.opacity == style_.opacity && style.offsetX == style_.offsetX && style.offsetY == style_.offsetY) {
+        return;
+    }
+    style_ = style;
+    if (!hwnd_ || !renderer_) return;
+    Layout();  // 位置偏移可能变了
+    if (background_.valid()) RenderBackground();  // 透明度变了：只重画背景这一块表面
+    log::Line(L"Dock: surface '%ls' offset %d,%d", style_.opacity.c_str(), style_.offsetX, style_.offsetY);
+}
+
 void DockWindow::Layout() {
     if (!hwnd_ || !renderer_) return;
 
@@ -359,6 +370,14 @@ void DockWindow::Layout() {
         WorkArea(&wa);
         x = wa.left + ((wa.right - wa.left) - static_cast<int>(winW)) / 2;
         y = wa.bottom - static_cast<int>(winH) - margin;
+    }
+    // 桌面美化里的位置调整：逻辑像素偏移，并保证窗口仍完整留在所在显示器内
+    x += static_cast<int>(std::lround(style_.offsetX * s));
+    y += static_cast<int>(std::lround(style_.offsetY * s));
+    const RECT& mb = monitor_.bounds;
+    if (mb.right > mb.left && mb.bottom > mb.top) {
+        x = std::max<int>(mb.left, std::min<int>(x, mb.right - static_cast<int>(winW)));
+        y = std::max<int>(mb.top, std::min<int>(y, mb.bottom - static_cast<int>(winH)));
     }
 
     RECT cur{};
@@ -495,21 +514,25 @@ bool DockWindow::RenderBackground() {
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f), brush.Put()))) return false;
 
-    const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(
-        D2D1::RectF(stroke * 0.5f, top + stroke * 0.5f, W - stroke * 0.5f, H - stroke * 0.5f), radius, radius);
-    brush->SetColor(D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.66f));
-    dc->FillRoundedRectangle(&body, brush.Get());
-    brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
-    dc->DrawRoundedRectangle(&body, brush.Get(), stroke);
+    // 桌面美化里的透明度：只作用于背景（图标与托盘字形保持不透明）；完全透明 = 只留图标
+    const float f = SurfaceOpacityFactor(style_.opacity);
+    if (f > 0.0f) {
+        const D2D1_ROUNDED_RECT body = D2D1::RoundedRect(
+            D2D1::RectF(stroke * 0.5f, top + stroke * 0.5f, W - stroke * 0.5f, H - stroke * 0.5f), radius, radius);
+        brush->SetColor(D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.66f * f));
+        dc->FillRoundedRectangle(&body, brush.Get());
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f * f));
+        dc->DrawRoundedRectangle(&body, brush.Get(), stroke);
 
-    // 固定区与镜像区之间的细竖线
-    const float tileTop = top + (barH - kTile * s) * 0.5f;
-    for (const auto& it : items_) {
-        if (!it.separatorBefore) continue;
-        const float lineX = (it.x - kSepWidth * 0.5f) * s;
-        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
-        dc->DrawLine(D2D1::Point2F(lineX, tileTop + 8.0f * s),
-                     D2D1::Point2F(lineX, tileTop + (kTile - 8.0f) * s), brush.Get(), kSepLine * s);
+        // 固定区与镜像区之间的细竖线
+        const float tileTop = top + (barH - kTile * s) * 0.5f;
+        for (const auto& it : items_) {
+            if (!it.separatorBefore) continue;
+            const float lineX = (it.x - kSepWidth * 0.5f) * s;
+            brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f * f));
+            dc->DrawLine(D2D1::Point2F(lineX, tileTop + 8.0f * s),
+                         D2D1::Point2F(lineX, tileTop + (kTile - 8.0f) * s), brush.Get(), kSepLine * s);
+        }
     }
 
     return background_.EndDraw();
@@ -589,7 +612,11 @@ bool DockWindow::RenderItemTile(size_t index) {
 }
 
 void DockWindow::ApplyTransforms() {
-    if (!renderer_ || items_.empty()) return;
+    if (!renderer_) return;
+    if (items_.empty()) {
+        renderer_->Commit();
+        return;
+    }
 
     const float s = DpiScale();
     const float H = LogicalHeight() * s;

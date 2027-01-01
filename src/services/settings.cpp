@@ -95,6 +95,31 @@ std::wstring SettingsStore::DefaultPath() {
     return dir + L"\\" + kFileName;
 }
 
+int SurfaceOpacityCount() { return 3; }
+
+std::wstring SurfaceOpacityName(int index) {
+    switch (index) {
+        case 1:
+            return L"semi";
+        case 2:
+            return L"clear";
+        default:
+            return L"opaque";
+    }
+}
+
+int SurfaceOpacityIndex(const std::wstring& opacity) {
+    if (opacity == L"semi") return 1;
+    if (opacity == L"clear") return 2;
+    return 0;
+}
+
+float SurfaceOpacityFactor(const std::wstring& opacity) {
+    if (opacity == L"clear") return 0.0f;
+    if (opacity == L"semi") return 0.5f;
+    return 1.0f;
+}
+
 std::string SettingsStore::ToJson(const Settings& s) {
     JsonValue root = JsonValue::MakeObject();
     root["version"] = JsonValue(static_cast<double>(kSchemaVersion));
@@ -104,6 +129,9 @@ std::string SettingsStore::ToJson(const Settings& s) {
     dock["tray"] = JsonValue(s.dockTray);
     dock["hide_taskbar"] = JsonValue(s.dockHideTaskbar);
     dock["monitor"] = JsonValue(Utf8FromWide(s.dockMonitor));
+    dock["opacity"] = JsonValue(Utf8FromWide(s.dockSurface.opacity));
+    dock["offset_x"] = JsonValue(static_cast<double>(s.dockSurface.offsetX));
+    dock["offset_y"] = JsonValue(static_cast<double>(s.dockSurface.offsetY));
     JsonValue items = JsonValue::MakeArray();
     for (const auto& it : s.dockItems) {
         JsonValue entry = JsonValue::MakeObject();
@@ -123,6 +151,9 @@ std::string SettingsStore::ToJson(const Settings& s) {
     JsonValue island = JsonValue::MakeObject();
     island["visible"] = JsonValue(s.islandVisible);
     island["monitor"] = JsonValue(Utf8FromWide(s.islandMonitor));
+    island["opacity"] = JsonValue(Utf8FromWide(s.islandSurface.opacity));
+    island["offset_x"] = JsonValue(static_cast<double>(s.islandSurface.offsetX));
+    island["offset_y"] = JsonValue(static_cast<double>(s.islandSurface.offsetY));
     root["island"] = std::move(island);
 
     JsonValue account = JsonValue::MakeObject();
@@ -147,6 +178,22 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
     // 任何字段缺失、类型不符或取值未知时保留默认值，不让一份坏数据拖垮整个外壳
     Settings s;
 
+    // Dock / 灵动岛共用的外观字段：opacity + offset_x/offset_y（超出范围的值直接丢弃）
+    auto readSurface = [](const JsonValue& obj, SurfaceSettings& out) {
+        if (const JsonValue* v = obj.Find("opacity"); v && v->is_string()) {
+            const std::wstring w = WideFromUtf8(v->as_string());
+            if (w == L"opaque" || w == L"semi" || w == L"clear") out.opacity = w;
+        }
+        if (const JsonValue* v = obj.Find("offset_x"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= -4000.0 && d <= 4000.0) out.offsetX = static_cast<int>(d);
+        }
+        if (const JsonValue* v = obj.Find("offset_y"); v && v->is_number()) {
+            const double d = v->as_number();
+            if (d >= -4000.0 && d <= 4000.0) out.offsetY = static_cast<int>(d);
+        }
+    };
+
     if (const JsonValue* dock = root.Find("dock"); dock && dock->is_object()) {
         if (const JsonValue* vis = dock->Find("visible"); vis && vis->is_bool()) {
             s.dockVisible = vis->as_bool();
@@ -162,6 +209,7 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
             if (w.size() > 128) w.resize(128);
             s.dockMonitor = std::move(w);
         }
+        readSurface(*dock, s.dockSurface);
         if (const JsonValue* items = dock->Find("items"); items && items->is_array()) {
             for (const JsonValue& entry : items->items()) {
                 if (s.dockItems.size() >= kMaxDockItems) break;
@@ -201,6 +249,7 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
             if (w.size() > 128) w.resize(128);
             s.islandMonitor = std::move(w);
         }
+        readSurface(*island, s.islandSurface);
     }
 
     if (const JsonValue* acct = root.Find("account"); acct && acct->is_object()) {

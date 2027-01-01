@@ -86,6 +86,8 @@ public:
     void OnTaskbarCreated();
     // 指定 Dock 所在显示器（设备名，空串 = 主显示器）；跨显示器时 AppBar 与 DPI 一起迁移。
     void SetMonitor(const std::wstring& device);
+    // 透明度（不透明/半透明/完全透明）与位置偏移（逻辑像素，相对底部居中位置）。
+    void SetSurfaceStyle(const SurfaceSettings& style);
     const std::wstring& monitorDevice() const noexcept { return monitorDevice_; }
     // 当前是否已注册为 AppBar（预留工作区），诊断/测试用。
     bool appBarActive() const noexcept { return appBarRegistered_; }
@@ -164,6 +166,7 @@ private:
     HWND hwnd_ = nullptr;
     MonitorInfo monitor_;            // 当前所在显示器
     std::wstring monitorDevice_;     // 期望的显示器设备名（空 = 主显示器）
+    SurfaceSettings style_;          // 背景透明度与位置偏移（桌面美化里逐项设置）
     UINT dpi_ = 96;                  // 当前布局 DPI（来自所在显示器或 WM_DPICHANGED）
     int iconPx_ = 0;                 // 图标线程最近一次按此像素尺寸提取
     std::vector<DockItem> configuredItems_;

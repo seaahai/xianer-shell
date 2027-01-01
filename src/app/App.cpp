@@ -26,6 +26,7 @@ constexpr wchar_t kMutexName[] = L"Local\\XianerShell.SingleInstance.v1";
 constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kMsgWallpaperDone = WM_APP + 2;
 constexpr UINT kMsgMirrorSnap = WM_APP + 4;
+constexpr UINT kMsgOpenPanel = WM_APP + 5;  // 第二个实例（如点击桌面快捷方式）请求已有实例打开面板
 constexpr UINT kCmdExit = 1001;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
@@ -58,6 +59,22 @@ constexpr UINT kSaveDelayMs = 300;
 constexpr WallpaperFit kFitOrder[] = {WallpaperFit::Fill, WallpaperFit::Fit, WallpaperFit::Stretch,
                                       WallpaperFit::Center, WallpaperFit::Tile};
 
+// 命令行是否带某个开关（桌面快捷方式用 --panel 启动：开机首启也打开主界面）
+bool CommandLineHasArg(const wchar_t* arg) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return false;
+    bool found = false;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], arg) == 0) {
+            found = true;
+            break;
+        }
+    }
+    LocalFree(argv);
+    return found;
+}
+
 }  // namespace
 
 App::App(HINSTANCE hinst) : hinst_(hinst) {}
@@ -67,13 +84,18 @@ App::~App() = default;
 int App::Run(int showCmd) {
     (void)showCmd;
 
+    const bool wantPanel = CommandLineHasArg(L"--panel");
+
     HANDLE mutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (!mutex) {
         log::Line(L"CreateMutex failed: %lu", GetLastError());
         return 1;
     }
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        log::Line(L"Another instance is running, exiting.");
+        // 已有实例在跑（通常是从托盘/自启启动的）：把「打开面板」通知投递给它，自己退出
+        const HWND host = FindWindowW(kWindowClass, nullptr);
+        const BOOL posted = host ? PostMessageW(host, kMsgOpenPanel, 0, 0) : FALSE;
+        log::Line(L"Another instance is running, asked %p to open the panel (%ls).", host, posted ? L"ok" : L"failed");
         CloseHandle(mutex);
         return 0;
     }
@@ -97,6 +119,7 @@ int App::Run(int showCmd) {
         dock_ = std::make_unique<DockWindow>(hinst_, settingsData_.dockItems);
         if (dock_->Create()) {
             dock_->SetMonitor(settingsData_.dockMonitor);
+            dock_->SetSurfaceStyle(settingsData_.dockSurface);
             if (settingsData_.dockVisible) dock_->Show();
             mirror_ = std::make_unique<TaskbarMirror>();
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
@@ -121,6 +144,7 @@ int App::Run(int showCmd) {
         island_ = std::make_unique<IslandWindow>(hinst_);
         if (island_->Create()) {
             island_->SetMonitor(settingsData_.islandMonitor);
+            island_->SetSurfaceStyle(settingsData_.islandSurface);
             if (settingsData_.islandVisible) island_->Show();
         } else {
             log::Line(L"Island window unavailable; continuing without it.");
@@ -131,6 +155,7 @@ int App::Run(int showCmd) {
         // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外任务栏，再按设置与 Dock 状态应用
         taskbarHide_.RecoverIfNeeded();
         UpdateTaskbarHide();
+        if (wantPanel) ShowSettings();  // 桌面快捷方式带 --panel 启动：直接打开主界面
 
         MSG msg{};
         while (true) {
@@ -211,6 +236,8 @@ void App::InitPanel() {
     actions.setDockTrayVisible = [this](bool visible) { SetDockTrayVisible(visible); };
     actions.setIslandVisible = [this](bool visible) { SetIslandVisible(visible); };
     actions.setDockItems = [this](std::vector<DockItem> items) { SetDockItems(std::move(items)); };
+    actions.setDockSurface = [this](const SurfaceSettings& style) { SetDockSurface(style); };
+    actions.setIslandSurface = [this](const SurfaceSettings& style) { SetIslandSurface(style); };
     actions.addDockApp = [this]() { AddDockApp(); };
     actions.setWallpaperFit = [this](WallpaperFit fit) { SetWallpaperFit(fit); };
     actions.pickLocalWallpaper = [this]() { PickLocalWallpaper(); };
@@ -379,6 +406,20 @@ void App::SetIslandVisible(bool visible) {
         settingsData_.islandVisible = visible;
     }
     MarkSettingsDirty();
+}
+
+void App::SetDockSurface(const SurfaceSettings& style) {
+    settingsData_.dockSurface = style;
+    MarkSettingsDirty();
+    if (dock_) dock_->SetSurfaceStyle(style);
+    if (panel_) panel_->Refresh();
+}
+
+void App::SetIslandSurface(const SurfaceSettings& style) {
+    settingsData_.islandSurface = style;
+    MarkSettingsDirty();
+    if (island_) island_->SetSurfaceStyle(style);
+    if (panel_) panel_->Refresh();
 }
 
 void App::SetDockMonitor(const std::wstring& device) {
@@ -612,6 +653,10 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == kMsgMirrorSnap) {
         OnMirrorSnapshot();
+        return 0;
+    }
+    if (msg == kMsgOpenPanel) {
+        ShowSettings();
         return 0;
     }
     if (msg == kMsgTestDpi && testHooks_) {

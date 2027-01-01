@@ -10,6 +10,7 @@
 #include "core/text.h"
 #include "platform/monitor.h"
 #include "services/media_session.h"
+#include "services/settings.h"
 #include "services/spectrum.h"
 #include "services/sysmonitor.h"
 
@@ -37,6 +38,8 @@ public:
     bool Create();
     // 指定灵动岛所在显示器（设备名，空串 = 主显示器）。
     void SetMonitor(const std::wstring& device);
+    // 透明度（不透明/半透明/完全透明）与位置偏移（逻辑像素，相对顶部居中位置）。
+    void SetSurfaceStyle(const SurfaceSettings& style);
     void Show();
     void Hide();
     void Toggle();
@@ -69,6 +72,7 @@ private:
     HWND hwnd_ = nullptr;
     MonitorInfo monitor_;         // 当前所在显示器
     std::wstring monitorDevice_;  // 期望的显示器设备名（空 = 主显示器）
+    SurfaceSettings style_;       // 背景透明度与位置偏移（桌面美化里逐项设置）
     UINT dpi_ = 96;               // 当前布局 DPI
     std::unique_ptr<Renderer> renderer_;
     Surface surface_;
