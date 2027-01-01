@@ -4,6 +4,8 @@
 #include <windowsx.h>
 
 #include <shellapi.h>
+#include <knownfolders.h>
+#include <shlobj.h>
 
 #include <d2d1_1helper.h>
 
@@ -109,6 +111,36 @@ bool FileNonEmpty(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) && data.nFileSizeHigh == 0 &&
            data.nFileSizeLow > 0;
+}
+
+// 「下载 4K 原图」的目标目录：下载\Xianer壁纸（不存在则创建）；失败返回空串
+std::wstring WallpaperSaveDir() {
+    PWSTR raw = nullptr;
+    std::wstring base;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &raw)) && raw) {
+        base = raw;
+        CoTaskMemFree(raw);
+    }
+    if (base.empty()) return {};
+    const std::wstring dir = base + L"\\Xianer壁纸";
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    return dir;
+}
+
+// 文件名里去掉 Windows 不允许的字符，裁剪长度，避免空名
+std::wstring SafeFileStem(const std::wstring& title, long long id) {
+    std::wstring out;
+    for (wchar_t ch : title) {
+        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' || ch == L'<' ||
+            ch == L'>' || ch == L'|' || ch < 0x20) {
+            continue;
+        }
+        out.push_back(ch);
+        if (out.size() >= 48) break;
+    }
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    if (out.empty()) out = L"xianer";
+    return out + L"_" + std::to_wstring(id);
 }
 
 long long NowUnixSec() {
@@ -384,6 +416,15 @@ void PanelWindow::ShowLibrary() { ShowView(View::Online); }
 
 void PanelWindow::ShowView(View view) {
     view_ = view;
+    if (detailOpen_) {
+        detailOpen_ = false;
+        detailIndex_ = -1;
+        detailId_ = 0;
+        detailSavedPath_.clear();
+        detailNotice_.clear();
+        detailNoticeErr_ = false;
+        detailBusy_ = 0;
+    }
     if (!EnsureWindow()) return;
     EnsureEditFont();
     // 在鼠标所在显示器上打开（多显示器下符合「在哪块屏幕点就在哪块屏幕弹」的直觉）
@@ -743,7 +784,7 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
         Label(dc, buf, D2D1::RectF(g.gx + 292.0f, 60.0f, g.gx + 712.0f, 92.0f), 13.0f, 500, ColInk(),
               DWRITE_TEXT_ALIGNMENT_LEADING);
         const D2D1_RECT_F clear = D2D1::RectF(g.gx + 724.0f, 62.0f, g.gx + 804.0f, 90.0f);
-        const int h = AddHot(clear, ActSearchClear, 0, true);
+        const int h = detailOpen_ ? -1 : AddHot(clear, ActSearchClear, 0, true);
         FillRound(dc, clear, 14.0f, h == hovered_ ? White(0.14f) : White(0.07f));
         Label(dc, L"清除", clear, 12.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
@@ -755,7 +796,7 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
         Label(dc, libraryError_, D2D1::RectF(g.gx, g.gy, uiW_ - g.gx, g.gy + 60.0f), 14.0f, 500, ColErr(),
               DWRITE_TEXT_ALIGNMENT_CENTER);
         const D2D1_RECT_F retry = D2D1::RectF(uiW_ * 0.5f - 52.0f, g.gy + 80.0f, uiW_ * 0.5f + 52.0f, g.gy + 116.0f);
-        const int h = AddHot(retry, ActReload, 0, true);
+        const int h = detailOpen_ ? -1 : AddHot(retry, ActReload, 0, true);
         FillRound(dc, retry, 10.0f, h == hovered_ ? White(0.14f) : White(0.07f));
         Label(dc, L"重试", retry, 13.0f, 500, ColInk(), DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (page_.items.empty()) {
@@ -773,8 +814,6 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
                 cardClipH_ = g.ch;
             }
         }
-        ComPtr<ID2D1SolidColorBrush> scrim;
-        dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), scrim.Put());
         const int n = std::min<int>(static_cast<int>(page_.items.size()), g.capacity());
         for (int i = 0; i < n; ++i) {
             const int col = i % g.cols;
@@ -782,10 +821,10 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
             const float x = g.gx + static_cast<float>(col) * (g.cw + g.gapX);
             const float y = g.gy + static_cast<float>(row) * (g.ch + g.gapY);
             const D2D1_RECT_F card = D2D1::RectF(x, y, x + g.cw, y + g.ch);
-            const int h = AddHot(card, ActPickCard, i, !pageLoading_ && downloadingId_ == 0);
-            const bool active = i == downloadingIndex_;
+            const int h = detailOpen_ ? -1 : AddHot(card, ActPickCard, i, !pageLoading_);
 
-            FillRound(dc, card, kRadius, active ? White(0.10f) : ColCard());
+            // 纯封面卡片：不叠标题、不加底部渐变层；悬停时描一圈细边
+            FillRound(dc, card, kRadius, ColCard());
             if (i < static_cast<int>(cardSprites_.size()) && EnsureCardSprite(static_cast<size_t>(i))) {
                 const AtlasSprite& sp = cardSprites_[static_cast<size_t>(i)];
                 const float bw = static_cast<float>(sp.w);
@@ -798,23 +837,12 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
                 }
                 const D2D1_RECT_F src = D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f,
                                                     (bh + srcH) * 0.5f);
-                // 封面 + 底部渐变浮层一起按卡片圆角裁切，避免直角图片顶破圆角卡片
                 if (cardClip_) {
                     const D2D1_LAYER_PARAMETERS1 layer = D2D1::LayerParameters1(
                         D2D1::InfiniteRect(), cardClip_.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         D2D1::Matrix3x2F::Translation(x, y));
                     dc->PushLayer(layer, nullptr);
                     atlas_.Draw(dc, sp, card, 1.0f, &src);
-                    if (scrim) {
-                        // 底部渐变：从透明到 82% 黑，对应网站 .wallpaper-card.has-cap 的 --cap-scrim
-                        const float bandH = g.ch * 0.11f;
-                        for (int k = 0; k < 5; ++k) {
-                            const float alpha = 0.06f + 0.15f * static_cast<float>(k);
-                            scrim->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, alpha));
-                            const float top = y + g.ch - bandH * static_cast<float>(5 - k);
-                            dc->FillRectangle(D2D1::RectF(x, top, x + g.cw, top + bandH), scrim.Get());
-                        }
-                    }
                     dc->PopLayer();
                 } else {
                     atlas_.Draw(dc, sp, card, 1.0f, &src);
@@ -822,21 +850,7 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
             } else {
                 Label(dc, L"加载中…", card, 11.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
             }
-            // 底部浮层第一行：标题（与网站卡片底条一致：取标题第一个词，白色 600，压在图左下角）
-            const OnlineWallpaper& w = page_.items[static_cast<size_t>(i)];
-            std::wstring title = w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title;
-            const size_t sp = title.find_first_of(L" \t");
-            if (sp != std::wstring::npos && sp > 0) title.resize(sp);
-            Label(dc, FitText(title, g.cw - 20.0f, 12.0f),
-                  D2D1::RectF(x + 10.0f, y + g.ch - 30.0f, x + g.cw - 10.0f, y + g.ch - 8.0f), 12.0f, 600,
-                  White(0.96f), DWRITE_TEXT_ALIGNMENT_LEADING);
-            if (active) {
-                const D2D1_RECT_F badge = D2D1::RectF(x + g.cw - 74.0f, y + g.ch - 34.0f, x + g.cw - 10.0f,
-                                                      y + g.ch - 8.0f);
-                FillRound(dc, badge, 12.0f, Rgba(0.069f, 0.069f, 0.086f, 0.86f));
-                Label(dc, L"下载中…", badge, 10.0f, 500, ColGoldBright(), DWRITE_TEXT_ALIGNMENT_CENTER);
-            }
-            if (active || h == hovered_) StrokeRound(dc, card, kRadius, ColGoldBright(), 1.5f);
+            if (h == hovered_) StrokeRound(dc, card, kRadius, ColGoldBright(), 1.5f);
         }
     }
 
@@ -848,7 +862,7 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
             st = L"正在加载…";
             err = false;
         }
-        if (st.empty()) st = L"点击卡片下载原图并设为壁纸";
+        if (st.empty()) st = L"点击卡片查看壁纸详情";
         const D2D1_COLOR_F color =
             statusText_.empty() ? ColMuted() : (err ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f));
         Label(dc, st, D2D1::RectF(g.gx, uiH_ - 78.0f, uiW_ - g.gx, uiH_ - 54.0f), 12.0f, 400, color,
@@ -860,7 +874,7 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
     const bool canNext = page_.page < page_.pages && !pageLoading_;
     {
         const D2D1_RECT_F prev = D2D1::RectF(g.gx, uiH_ - 50.0f, g.gx + 104.0f, uiH_ - 20.0f);
-        const int h = AddHot(prev, ActPrevPage, 0, canPrev);
+        const int h = detailOpen_ ? -1 : AddHot(prev, ActPrevPage, 0, canPrev);
         FillRound(dc, prev, 15.0f, (h == hovered_ && canPrev) ? White(0.13f) : White(0.06f));
         Label(dc, L"上一页", prev, 12.0f, 400, canPrev ? ColInk() : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
 
@@ -871,10 +885,127 @@ void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
               ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
 
         const D2D1_RECT_F next = D2D1::RectF(uiW_ - g.gx - 104.0f, uiH_ - 50.0f, uiW_ - g.gx, uiH_ - 20.0f);
-        const int h2 = AddHot(next, ActNextPage, 0, canNext);
+        const int h2 = detailOpen_ ? -1 : AddHot(next, ActNextPage, 0, canNext);
         FillRound(dc, next, 15.0f, (h2 == hovered_ && canNext) ? White(0.13f) : White(0.06f));
         Label(dc, L"下一页", next, 12.0f, 400, canNext ? ColInk() : White(0.28f), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
+
+    if (detailOpen_) RenderDetail(dc);
+}
+
+// 壁纸详情弹层：大图预览 + 「设为壁纸」+「下载 4K 原图」（下载过之后变成「打开文件夹」）
+void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
+    // 遮罩（全窗变暗；顶栏在视图之后绘制，保持可用）
+    FillRound(dc, D2D1::RectF(0.0f, 0.0f, uiW_, uiH_), kRadiusLg, Rgba(0.0f, 0.0f, 0.0f, 0.58f));
+
+    const float mw = std::clamp(uiW_ * 0.70f, 540.0f, 1000.0f);
+    const float maxH = std::clamp(uiH_ * 0.80f, 380.0f, 640.0f);
+    const float top = 84.0f;
+    const float avail = std::max(200.0f, uiH_ - top - 20.0f);
+    const float mh = std::min(maxH, avail);
+    const float mx = (uiW_ - mw) * 0.5f;
+    const float my = top + (avail - mh) * 0.5f;
+    const D2D1_RECT_F modal = D2D1::RectF(mx, my, mx + mw, my + mh);
+
+    FillRound(dc, modal, 18.0f, ColSoft());
+    StrokeRound(dc, modal, 18.0f, White(0.10f), 1.0f);
+
+    const float barH = 78.0f;
+    const D2D1_RECT_F img = D2D1::RectF(mx + 16.0f, my + 16.0f, mx + mw - 16.0f, my + mh - barH);
+
+    // 大图：原图（hero:<id>）→ 缩略图撑场 → 占位；没有原图就排队下载
+    const std::wstring key = L"hero:" + std::to_wstring(detailId_);
+    const auto bigIt = bigs_.find(key);
+    const bool haveBig = (bigIt != bigs_.end() && bigAtlas_.Alive(bigIt->second.sprite));
+    bool drew = false;
+    if (haveBig) {
+        bigIt->second.lastUse = ++useClock_;
+        bigAtlas_.Touch(key);
+        DrawSpriteCover(dc, bigIt->second.sprite, img);
+        drew = true;
+    } else if (detailIndex_ >= 0 && detailIndex_ < static_cast<int>(cardSprites_.size()) &&
+               EnsureCardSprite(static_cast<size_t>(detailIndex_))) {
+        const AtlasSprite& sp = cardSprites_[static_cast<size_t>(detailIndex_)];
+        const float bw = static_cast<float>(sp.w);
+        const float bh = static_cast<float>(sp.h);
+        const float dw = img.right - img.left;
+        const float dh = img.bottom - img.top;
+        float srcW = bw;
+        float srcH = bw * dh / dw;
+        if (srcH > bh) {
+            srcH = bh;
+            srcW = bh * dw / dh;
+        }
+        const D2D1_RECT_F src =
+            D2D1::RectF((bw - srcW) * 0.5f, (bh - srcH) * 0.5f, (bw + srcW) * 0.5f, (bh + srcH) * 0.5f);
+        atlas_.Draw(dc, sp, img, 1.0f, &src);
+        drew = true;
+    }
+    if (!drew) {
+        FillRound(dc, img, 8.0f, ColCard());
+        Label(dc, L"高清图加载中…", img, 13.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    if (!haveBig && !detailFullUrl_.empty() && heroPending_.insert(detailId_).second) {
+        WorkerJob job;
+        job.kind = JobKind::FetchHero;
+        job.gen = pageGen_;
+        job.index = detailIndex_;
+        job.id = detailId_;
+        job.url = detailFullUrl_;
+        PushJob(std::move(job));
+    }
+
+    // 关闭按钮（弹层右上角，压在图上）
+    {
+        const D2D1_RECT_F close =
+            D2D1::RectF(modal.right - 48.0f, modal.top + 26.0f, modal.right - 16.0f, modal.top + 58.0f);
+        const int h = AddHot(close, ActDetailClose, 0, true);
+        FillRound(dc, close, 16.0f, h == hovered_ ? Rgba(0.0f, 0.0f, 0.0f, 0.72f) : Rgba(0.0f, 0.0f, 0.0f, 0.48f));
+        Label(dc, L"×", close, 18.0f, 400, White(0.95f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    // 底部信息：标题 + #id · 分辨率 · 状态
+    const float infoRight = mx + mw - 18.0f - 132.0f - 10.0f - 108.0f - 14.0f;
+    const float infoW = std::max(100.0f, infoRight - (mx + 18.0f));
+    const std::wstring title = detailTitle_.empty() ? (L"#" + std::to_wstring(detailId_)) : detailTitle_;
+    Label(dc, FitText(title, infoW, 13.0f),
+          D2D1::RectF(mx + 18.0f, my + mh - barH + 14.0f, infoRight, my + mh - barH + 38.0f), 13.0f, 600,
+          White(0.95f), DWRITE_TEXT_ALIGNMENT_LEADING);
+    std::wstring sub = L"#" + std::to_wstring(detailId_);
+    if (detailW_ > 0 && detailH_ > 0) {
+        sub += L" · " + std::to_wstring(detailW_) + L" × " + std::to_wstring(detailH_);
+    }
+    const bool hasNotice = !detailNotice_.empty();
+    if (hasNotice) sub += L" · " + detailNotice_;
+    Label(dc, FitText(sub, infoW, 11.0f),
+          D2D1::RectF(mx + 18.0f, my + mh - barH + 40.0f, infoRight, my + mh - barH + 62.0f), 11.0f, 400,
+          hasNotice ? (detailNoticeErr_ ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f)) : White(0.55f),
+          DWRITE_TEXT_ALIGNMENT_LEADING);
+
+    // 按钮：设为壁纸 / 下载 4K 原图（保存过之后变成「打开文件夹」）
+    const float by = my + mh - barH + (barH - 38.0f) * 0.5f;
+    const D2D1_RECT_F dl = D2D1::RectF(mx + mw - 18.0f - 132.0f, by, mx + mw - 18.0f, by + 38.0f);
+    const D2D1_RECT_F set = D2D1::RectF(dl.left - 10.0f - 108.0f, by, dl.left - 10.0f, by + 38.0f);
+    {
+        const bool saved = !detailSavedPath_.empty() && FileNonEmpty(detailSavedPath_);
+        const std::wstring dlLabel =
+            detailBusy_ == 2 ? L"下载中…" : (saved ? L"打开文件夹" : L"下载 4K 原图");
+        const int h1 = AddHot(dl, ActDownloadDetail, 0, detailBusy_ == 0);
+        FillRound(dc, dl, 12.0f, h1 == hovered_ ? White(0.18f) : White(0.10f));
+        StrokeRound(dc, dl, 12.0f, White(0.14f), 1.0f);
+        Label(dc, dlLabel, dl, 12.0f, 500, detailBusy_ == 2 ? White(0.55f) : White(0.92f),
+              DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const int h2 = AddHot(set, ActApplyDetail, 0, detailBusy_ == 0);
+        FillRound(dc, set, 12.0f, h2 == hovered_ ? White(0.26f) : White(0.16f));
+        StrokeRound(dc, set, 12.0f, White(0.18f), 1.0f);
+        Label(dc, detailBusy_ == 1 ? L"设置中…" : L"设为壁纸", set, 12.0f, 600,
+              detailBusy_ == 1 ? White(0.55f) : White(0.96f), DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    // 弹层本体吞掉点击（点在图/空白处不关闭），弹层外点遮罩关闭（顶栏区域除外）
+    AddHot(modal, ActNone, 0, true);
+    AddHot(D2D1::RectF(0.0f, kTopBar, uiW_, uiH_), ActDetailClose, 0, true);
 }
 
 void PanelWindow::RenderSortPills(ID2D1DeviceContext* dc, float y) {
@@ -882,7 +1013,7 @@ void PanelWindow::RenderSortPills(ID2D1DeviceContext* dc, float y) {
     for (int i = 0; i < 3; ++i) {
         const float x = gx + static_cast<float>(i) * 92.0f;
         const D2D1_RECT_F tab = D2D1::RectF(x, y, x + 84.0f, y + 32.0f);
-        const int h = AddHot(tab, ActSetSort, i, true);
+        const int h = detailOpen_ ? -1 : AddHot(tab, ActSetSort, i, true);
         const bool sel = i == sortIndex_;
         FillRound(dc, tab, 16.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
         Label(dc, kSortLabels[i], tab, 13.0f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
@@ -1450,6 +1581,15 @@ void PanelWindow::Execute(int action, int param) {
         case ActPickCard:
             PickCard(param);
             break;
+        case ActDetailClose:
+            if (detailOpen_) CloseDetail();
+            break;
+        case ActApplyDetail:
+            ApplyDetail();
+            break;
+        case ActDownloadDetail:
+            DownloadDetail();
+            break;
         case ActApplyHero:
             ApplyHero();
             break;
@@ -1700,7 +1840,11 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) {
-                Hide();
+                if (detailOpen_) {
+                    CloseDetail();
+                } else {
+                    Hide();
+                }
                 return 0;
             }
             break;
@@ -1775,6 +1919,15 @@ void PanelWindow::LoadPage(int page) {
     if (home || page < 1) page = 1;
     requestedPage_ = page;
     ++pageGen_;
+    if (detailOpen_) {
+        detailOpen_ = false;
+        detailIndex_ = -1;
+        detailId_ = 0;
+        detailSavedPath_.clear();
+        detailNotice_.clear();
+        detailNoticeErr_ = false;
+        detailBusy_ = 0;
+    }
     pageLoading_ = true;
     libraryError_.clear();
     statusText_.clear();
@@ -1788,7 +1941,8 @@ void PanelWindow::LoadPage(int page) {
         std::lock_guard lk(workerMutex_);
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                    [](const WorkerJob& j) {
-                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero;
+                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero &&
+                                              j.kind != JobKind::SaveOriginal;
                                    }),
                     jobs_.end());
     }
@@ -1804,23 +1958,84 @@ void PanelWindow::LoadPage(int page) {
 }
 
 void PanelWindow::PickCard(int index) {
+    // 点击卡片：打开详情弹层（不直接下载/设为壁纸）
     if (pageLoading_ || !libraryError_.empty()) return;
-    if (downloadingId_ != 0) return;
     if (index < 0 || index >= static_cast<int>(page_.items.size())) return;
-
     const OnlineWallpaper& w = page_.items[static_cast<size_t>(index)];
-    downloadingIndex_ = index;
-    downloadingId_ = w.id;
-    statusText_ = L"正在下载：" + (w.title.empty() ? (L"#" + std::to_wstring(w.id)) : w.title);
+    detailOpen_ = true;
+    detailIndex_ = index;
+    detailId_ = w.id;
+    detailTitle_ = w.title;
+    detailFullUrl_ = w.fullUrl;
+    detailW_ = w.width;
+    detailH_ = w.height;
+    detailBusy_ = 0;
+    detailSavedPath_.clear();
+    detailNotice_.clear();
+    detailNoticeErr_ = false;
+    statusText_.clear();
     statusError_ = false;
+    Render();
+}
 
+void PanelWindow::CloseDetail() {
+    detailOpen_ = false;
+    detailIndex_ = -1;
+    detailId_ = 0;
+    detailSavedPath_.clear();
+    detailNotice_.clear();
+    detailNoticeErr_ = false;
+    detailBusy_ = 0;
+    Render();
+}
+
+void PanelWindow::ApplyDetail() {
+    if (!detailOpen_ || detailBusy_ != 0 || detailId_ == 0) return;
+    const std::wstring label = detailTitle_.empty() ? (L"#" + std::to_wstring(detailId_)) : detailTitle_;
+    // 原图已经下载过（预览/轮播预取）：直接应用，不用再下
+    const auto it = heroPaths_.find(detailId_);
+    if (it != heroPaths_.end() && FileNonEmpty(it->second)) {
+        detailNotice_ = L"正在设置壁纸：" + label;
+        detailNoticeErr_ = false;
+        if (actions_.applyOnlineWallpaper) actions_.applyOnlineWallpaper(it->second, detailTitle_);
+        Render();
+        return;
+    }
+    if (downloadingId_ != 0) return;
+    detailBusy_ = 1;
+    downloadingIndex_ = -1;
+    downloadingId_ = detailId_;
+    detailNotice_ = L"正在下载原图并设为壁纸…";
+    detailNoticeErr_ = false;
     WorkerJob job;
     job.kind = JobKind::DownloadFull;
     job.gen = pageGen_;
-    job.index = index;
-    job.id = w.id;
-    job.title = w.title;
-    job.url = w.fullUrl;
+    job.index = -1;
+    job.id = detailId_;
+    job.title = detailTitle_;
+    job.url = detailFullUrl_;
+    PushJob(std::move(job));
+    Render();
+}
+
+void PanelWindow::DownloadDetail() {
+    if (!detailOpen_ || detailBusy_ != 0 || detailId_ == 0) return;
+    if (!detailSavedPath_.empty() && FileNonEmpty(detailSavedPath_)) {
+        // 已经保存过：打开所在文件夹并选中该文件
+        const std::wstring args = L"/select,\"" + detailSavedPath_ + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    detailBusy_ = 2;
+    detailNotice_ = L"正在下载 4K 原图…";
+    detailNoticeErr_ = false;
+    WorkerJob job;
+    job.kind = JobKind::SaveOriginal;
+    job.gen = pageGen_;
+    job.index = -1;
+    job.id = detailId_;
+    job.title = detailTitle_;
+    job.url = detailFullUrl_;
     PushJob(std::move(job));
     Render();
 }
@@ -1964,6 +2179,9 @@ void PanelWindow::WorkerMain() {
                 break;
             case JobKind::FetchHero:
                 r = FetchHeroJob(job);
+                break;
+            case JobKind::SaveOriginal:
+                r = SaveOriginalJob(job);
                 break;
             case JobKind::FetchFile:
                 r = FetchFileJob(job);
@@ -2158,6 +2376,29 @@ PanelWindow::WorkerResult PanelWindow::FetchHeroJob(const WorkerJob& job) const 
         return r;
     }
     r.image = std::move(px);
+    return r;
+}
+
+PanelWindow::WorkerResult PanelWindow::SaveOriginalJob(const WorkerJob& job) const {
+    // 先下载到缓存（与设为壁纸/预览共用同一份原图），再复制到「下载 / Xianer壁纸」目录
+    WorkerResult r = DownloadJob(job);
+    if (!r.error.empty()) return r;
+    const std::wstring dir = WallpaperSaveDir();
+    if (dir.empty()) {
+        r.error = L"找不到下载目录";
+        return r;
+    }
+    std::wstring ext = L".jpg";
+    const size_t dot = r.path.find_last_of(L'.');
+    const size_t slash = r.path.find_last_of(L"\\/");
+    if (dot != std::wstring::npos && slash != std::wstring::npos && dot > slash) ext = r.path.substr(dot);
+    const std::wstring dest = dir + L"\\" + SafeFileStem(job.title, job.id) + ext;
+    if (!CopyFileW(r.path.c_str(), dest.c_str(), FALSE)) {
+        r.error = L"无法保存到下载目录";
+        return r;
+    }
+    r.path = dest;
+    log::Line(L"Library: saved original %lld -> '%ls'", job.id, dest.c_str());
     return r;
 }
 
@@ -2376,6 +2617,13 @@ void PanelWindow::OnWorkerResults() {
                     statusError_ = true;
                     statusText_ = r.error;
                 }
+                if (detailOpen_ && detailBusy_ == 1 && r.id == detailId_) {
+                    detailBusy_ = 0;
+                    detailNoticeErr_ = !r.error.empty();
+                    detailNotice_ = r.error.empty()
+                                        ? (L"已设为壁纸" + (r.title.empty() ? std::wstring() : L"：" + r.title))
+                                        : r.error;
+                }
                 break;
             }
             case JobKind::FetchHero: {
@@ -2392,6 +2640,22 @@ void PanelWindow::OnWorkerResults() {
                                                                                        page_.items.size()) - 1))]
                                          .id == r.id;
                 if (current) needRender = true;
+                if (detailOpen_ && r.id == detailId_) needRender = true;
+                break;
+            }
+            case JobKind::SaveOriginal: {
+                if (detailOpen_ && detailBusy_ == 2 && r.id == detailId_) {
+                    detailBusy_ = 0;
+                    needRender = true;
+                    if (r.error.empty()) {
+                        detailSavedPath_ = r.path;
+                        detailNotice_ = L"已保存：" + r.path;
+                        detailNoticeErr_ = false;
+                    } else {
+                        detailNotice_ = r.error;
+                        detailNoticeErr_ = true;
+                    }
+                }
                 break;
             }
             case JobKind::FetchFile: {

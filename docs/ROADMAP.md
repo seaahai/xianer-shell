@@ -86,3 +86,10 @@
 - [x] Window buttons: minimize / maximize / close at the top right; minimize suspends the hero timer and a tray click / second `--panel` launch restores the window
 - [x] Home view: hero title removed, bottom keeps only the small `#id-xianer.vip` caption; 「设为壁纸」 switched from gold to a dark translucent pill with a hairline border
 
+## M11 — Pure cover cards + wallpaper detail modal
+
+- [x] Online grid cards are pure 16:10 covers: bottom scrim, title overlay, download badge and the click-to-download behaviour are gone; hovering only draws the thin gold outline
+- [x] Clicking a card opens an in-panel wallpaper detail modal: large original preview (shared `FetchHero` cache with the home carousel, thumbnail fallback while the original downloads), title, `#id · W × H`, a status line, and two buttons — 「设为壁纸」 (applies the cached original or downloads it first) and 「下载 4K 原图」 (downloads the original to `下载\Xianer壁纸\`, then turns into 「打开文件夹」)
+- [x] The modal closes via its × button, Esc, or a click on the dimmed backdrop; switching views / paging / searching closes it; grid, sort, paging and search-clear hit targets are disabled while it is open
+- [x] Home carousel bottom gradient scrim removed (wallpaper runs edge to edge behind the small `#id-xianer.vip` caption)
+
