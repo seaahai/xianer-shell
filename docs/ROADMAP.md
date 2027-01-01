@@ -304,3 +304,10 @@
 - [x] 灵动岛不显示小岛、细边悬停直展：`IslandWindow::Show` 启动即缩回上沿（`slide_=slideTarget_=1`，日志 `Island: shown (tucked to top edge)`），小岛只在有音乐播放（活动）时由 `kMsgMedia` 滑出；`CollapseFromExpanded()` 在鼠标离开展开面板后：播放中回 `Sliver`，不播放直接收成上沿细边（`slide_=1`，日志 `Island: state expanded -> sliver tucked (no sliver shown)`），不再先显示小岛再缩回；`CursorInHoverZone()` 把「屏幕顶 → 展开面板底」整条区域算作悬停区，`kTimerCollapse` 在指针仍处该区域时每 80 ms 复查并保持展开（避免从细边展开时指针还在面板上沿外被误判离开而大小岛来回跳）
 - [x] 实测（3840×2160@150%）：启动后 `Island` rect `(1794,-45,252,54)`（仅露细边、日志 `tucked to top edge`）；鼠标移到上沿细边 `(1920,4)` 立即变 `(1215,15,1410,348)`（日志 `untuck (hover)`、`state sliver -> expanded`），停留 2 s 不回缩；移入面板保持展开；移出后 220 ms 直接回 `(1794,-45,252,54)`（日志 `state expanded -> sliver tucked (no sliver shown)`），全程无 sliver 中间态；`XianerSettingsTests` all passed
 - [x] 打包：`Xianer.exe` 1,249,280 B，`dist/Xianer-0.1.0-win64.zip` 601,795 B
+
+## M39 — 面板最小化到任务栏、任务栏项点击切换、关闭收进隐藏托盘
+
+- [x] 按用户澄清调整面板行为：`ActMinimize` 恢复为正常 `ShowWindow(SW_MINIMIZE)`（日志 `Panel: minimized to taskbar`），移除 `WM_SYSCOMMAND SC_MINIMIZE` 拦截——窗口已是 `WS_EX_APPWINDOW`，最小化后任务栏/Dock 镜像项保留；`ActClose` 与 `WM_CLOSE`（× / Alt+F4）调用 `Hide()` 收进隐藏托盘（日志 `Panel: closed to hidden tray`）；恢复由托盘图标左键、桌面快捷方式或点击任务栏项完成
+- [x] 任务栏/Dock 项点击切换：`TaskbarMirror::Impl::ActivateOnThread` 对「id 是存在的 exe 路径」补 `FindTopLevelWindowForExe(id)`，并在自己进程（`GetModuleFileNameW == id`）时显式取 `XianerShell.Panel`（它被 `IsAppWindow` 跳过名单排除）；找到窗口后走 `ActivateTopLevelWindow`：最小化 → 还原置前，已在最前 → 最小化，否则切过去
+- [x] 实测（3840×2160@150%）：面板最小化日志 `Panel: minimized to taskbar`、`IsIconic=true`、左下角无黑条（`m39_bottomleft_min.png`）；Dock 点击 Xianer 项日志 `Mirror: activate '<exe path>' -> hwnd ... ok` → 还原且前台（`iconic=false`、前台窗口为面板）→ 再点 → 最小化（`iconic=true`）→ 再点 → 还原；点 × 关闭日志 `Panel: hidden` + `Panel: closed to hidden tray`、`IsWindowVisible=false`，Dock 镜像稍后刷新为 5 running items（`Dock: running items 5 -> 10 dock items`）；`XianerSettingsTests` all passed
+- [x] 打包：`Xianer.exe` 1,249,792 B，`dist/Xianer-0.1.0-win64.zip` 601,981 B

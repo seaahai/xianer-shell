@@ -794,6 +794,21 @@ void TaskbarMirror::Impl::ActivateOnThread(const std::wstring& id) {
     // 直接按 AUMID / 打包应用找到真实顶层窗口再激活（任务栏隐藏时同样可用）。
     HWND target = FindWindowForAumid(id);
     if (!target) target = FindWindowForPackagedApp(id);
+    if (!target && GetFileAttributesW(id.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // 经典桌面应用：任务栏 AutomationId 就是 exe 路径（例如 Xianer 自己的面板窗口），
+        // 窗口没有显式 AppUserModelID，按进程映像找主窗口；随后 ActivateTopLevelWindow 做任务栏语义切换
+        // （已最小化 → 还原；已在最前 → 最小化；否则切过去）
+        target = FindTopLevelWindowForExe(id);
+        if (!target) {
+            // IsAppWindow 的跳过名单把 XianerShell.Panel 排除了，自己进程的面板窗口要显式补上
+            wchar_t self[MAX_PATH]{};
+            const DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+            if (n > 0 && n < MAX_PATH && _wcsicmp(self, id.c_str()) == 0) {
+                const HWND panel = FindWindowW(L"XianerShell.Panel", nullptr);
+                if (panel && IsWindowVisible(panel)) target = panel;
+            }
+        }
+    }
     if (!target && _wcsicmp(id.c_str(), L"Microsoft.Windows.Explorer") == 0) {
         wchar_t windir[MAX_PATH]{};
         if (GetWindowsDirectoryW(windir, MAX_PATH)) {

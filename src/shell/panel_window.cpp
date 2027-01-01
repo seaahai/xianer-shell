@@ -1772,12 +1772,14 @@ void PanelWindow::Execute(int action, int param) {
     hovered_ = -1;
     switch (action) {
         case ActClose:
+            // 关闭 = 收进隐藏托盘（窗口隐藏，任务栏按钮随之消失）；点击托盘图标或桌面快捷方式重新打开
             Hide();
+            log::Line(L"Panel: closed to hidden tray");
             break;
         case ActMinimize:
-            // 最小化 = 收进托盘（隐藏窗口，不产生最小化残影/黑条）；点击托盘图标或桌面快捷方式恢复
-            Hide();
-            log::Line(L"Panel: minimized to hidden tray");
+            // 最小化 = 正常最小化到任务栏（窗口是 WS_EX_APPWINDOW，任务栏/Dock 里保留按钮，点击可还原/再最小化）
+            if (hwnd_) ShowWindow(hwnd_, SW_MINIMIZE);
+            log::Line(L"Panel: minimized to taskbar");
             break;
         case ActToggleMax:
             if (hwnd_) {
@@ -2105,14 +2107,6 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZING:
             userSized_ = true;  // 用户拖边缩放：保留该尺寸
             break;
-        case WM_SYSCOMMAND:
-            // 任务栏按钮点击 / Alt+Space 最小化 / Win+Down：同样收进托盘，不再缩成左下角黑条
-            if ((wp & 0xFFF0) == SC_MINIMIZE) {
-                Hide();
-                log::Line(L"Panel: minimized to hidden tray");
-                return 0;
-            }
-            break;
         case WM_SIZE: {
             const int cw = LOWORD(lp);
             const int ch = HIWORD(lp);
@@ -2266,7 +2260,9 @@ LRESULT PanelWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HandleDisplayChange();
             return 0;
         case WM_CLOSE:
+            // Alt+F4 / 任务栏右键关闭：收进隐藏托盘
             Hide();
+            log::Line(L"Panel: closed to hidden tray");
             return 0;
         default:
             break;
