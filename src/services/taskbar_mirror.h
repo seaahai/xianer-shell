@@ -29,12 +29,24 @@ struct TrayItem {
     std::wstring className;   // UIA ClassName（SystemTray.*），日志/诊断用
 };
 
+// 「显示隐藏的图标」浮层里的一个隐藏托盘图标：名字 + 屏幕抓取的单元位图（BGRA，0x00RRGGBB）。
+struct HiddenTrayIcon {
+    std::wstring name;          // 清理后的名字（可能为空）
+    int w = 0;
+    int h = 0;
+    std::vector<uint32_t> bgra; // w*h 像素
+};
+
 struct MirrorSnapshot {
     std::vector<MirrorItem> items;
     std::vector<TrayItem> tray;
-    bool fromUia = false;     // true = 读自系统任务栏（UIA）；false = EnumWindows 兜底
+    std::vector<HiddenTrayIcon> hidden;  // 溢出浮层里的隐藏托盘图标（仅在读到托盘按钮后抓取）
+    bool fromUia = false;                // true = 读自系统任务栏（UIA）；false = EnumWindows 兜底
     unsigned long long generation = 0;
 };
+
+// 两个隐藏托盘图标列表是否一致（按数量与名字逐项比较）。
+bool MirrorHiddenIconsEqual(const std::vector<HiddenTrayIcon>& a, const std::vector<HiddenTrayIcon>& b);
 
 // ---- 纯函数（单测覆盖）----
 
@@ -104,7 +116,11 @@ public:
     void ActivateTray(const std::wstring& id);
     // 在真实托盘按钮的位置弹它的右键菜单（Dock 上右键点击）：移动指针并右键点击一次。
     void TrayContextMenu(const std::wstring& id);
-    // 打开/关闭 Windows 开始菜单（Dock 最左「开始」磁贴）。
+    // 左键激活「显示隐藏的图标」浮层里的第 index 个隐藏托盘图标：打开浮层 → 触发对应按钮 → 关闭浮层。
+    void ActivateHiddenTray(size_t index, const std::wstring& name);
+    // 立即刷新隐藏托盘图标抓取（打开面板时若还没有缓存就请求一次）。
+    void RequestHiddenIcons();
+    // 打开/关闭 Windows 开始菜单（Dock「开始菜单」按钮）。
     void OpenStartMenu();
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。

@@ -94,6 +94,8 @@ public:
     void SetTrayPanelOpen(bool open);
     // 点击最左 9 宫格按钮时的回调（App 打开/关闭启动台）。
     void SetStartHandler(std::function<void()> handler);
+    // 点击「开始菜单」按钮（九宫格右侧 Windows logo）时的回调（App 打开系统开始菜单）。
+    void SetStartMenuHandler(std::function<void()> handler);
     // 点击「显示桌面」热区时的回调（App 切换显示桌面）。
     void SetShowDesktopHandler(std::function<void()> handler);
     // 右键托盘项时的回调（App 转发给 TaskbarMirror::TrayContextMenu，在真实托盘按钮处弹菜单）。
@@ -125,6 +127,7 @@ private:
         bool running = false;
         bool tray = false;
         bool start = false;        // 最左 9 宫格按钮（打开/关闭启动台）
+        bool startMenu = false;    // 「开始菜单」按钮（Windows logo，打开系统开始菜单）
         bool trayToggle = false;   // 托盘「上拉框」按钮
         bool showDesktop = false;  // 「显示桌面」窄条热区（Dock 最右端）
         bool separatorBefore = false;
@@ -205,6 +208,7 @@ private:
     std::function<void(const DockContextTarget&)> contextMenu_;
     std::function<void(std::vector<std::wstring>)> dropHandler_;
     std::function<void()> startHandler_;
+    std::function<void()> startMenuHandler_;
     std::function<void()> showDesktopHandler_;
     TextRenderer text_;          // 托盘字形（Segoe Fluent Icons / MDL2 Assets）
     bool textReady_ = false;

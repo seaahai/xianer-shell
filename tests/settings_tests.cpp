@@ -855,6 +855,34 @@ void TestTrayMirrorHelpers() {
     CHECK(MirrorTrayItemsEqual(b, {}));
 }
 
+void TestHiddenIconsEqual() {
+    using xs::HiddenTrayIcon;
+    using xs::MirrorHiddenIconsEqual;
+
+    std::vector<HiddenTrayIcon> a = {
+        {L"WorkBuddy", 40, 39, std::vector<uint32_t>(40 * 39, 0)},
+        {L"", 40, 39, std::vector<uint32_t>(40 * 39, 0)},
+    };
+    CHECK(MirrorHiddenIconsEqual(a, a));
+    std::vector<HiddenTrayIcon> b = a;
+    b[0].name = L"Xianer";
+    CHECK(!MirrorHiddenIconsEqual(a, b));
+    b = a;
+    b[1].w = 41;
+    CHECK(!MirrorHiddenIconsEqual(a, b));
+    b = a;
+    b.pop_back();
+    CHECK(!MirrorHiddenIconsEqual(a, b));
+    b = a;
+    std::swap(b[0], b[1]);
+    CHECK(!MirrorHiddenIconsEqual(a, b));
+    // 像素内容不同但名字/尺寸相同不算变化（避免每次抓图都触发重新发布）
+    b = a;
+    b[0].bgra[0] = 0x00123456;
+    CHECK(MirrorHiddenIconsEqual(a, b));
+    CHECK(MirrorHiddenIconsEqual({}, {}));
+}
+
 void TestSettingsDockTray() {
     Settings s;
     CHECK(s.dockTray);
@@ -1759,6 +1787,7 @@ int main() {
     TestAppIndex();
     TestTaskbarMirrorHelpers();
     TestTrayMirrorHelpers();
+    TestHiddenIconsEqual();
     TestSettingsDockTray();
     TestSettingsHideTaskbar();
     TestAutoStartHelpers();

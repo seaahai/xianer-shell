@@ -37,6 +37,8 @@ constexpr UINT kMsgClose = WM_APP + 13;
 constexpr UINT kMsgActivateTray = WM_APP + 14;
 constexpr UINT kMsgTrayMenu = WM_APP + 15;
 constexpr UINT kMsgStartMenu = WM_APP + 16;
+constexpr UINT kMsgActivateHidden = WM_APP + 17;
+constexpr UINT kMsgHiddenRefresh = WM_APP + 18;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -169,6 +171,57 @@ bool MirrorTrayItemsEqual(const std::vector<TrayItem>& a, const std::vector<Tray
     return true;
 }
 
+bool MirrorHiddenIconsEqual(const std::vector<HiddenTrayIcon>& a, const std::vector<HiddenTrayIcon>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].name != b[i].name || a[i].w != b[i].w || a[i].h != b[i].h) return false;
+    }
+    return true;
+}
+
+namespace {
+
+// 抓取屏幕上一块矩形（物理像素，32bpp BGRA，每像素 0x00RRGGBB）。
+bool CaptureScreenRect(const RECT& rc, std::vector<uint32_t>* out, int* outW, int* outH) {
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || w > 2400 || h > 1600) return false;
+    HDC screen = GetDC(nullptr);
+    if (!screen) return false;
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!mem || !bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(mem, bmp);
+    const BOOL okBlt = BitBlt(mem, 0, 0, w, h, screen, rc.left, rc.top, SRCCOPY);
+    SelectObject(mem, old);
+    bool ok = false;
+    if (okBlt) {
+        out->assign(static_cast<const uint32_t*>(bits), static_cast<const uint32_t*>(bits) + static_cast<size_t>(w) * h);
+        *outW = w;
+        *outH = h;
+        ok = true;
+    }
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return ok;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 
 struct TaskbarMirror::Impl {
@@ -191,6 +244,9 @@ struct TaskbarMirror::Impl {
     bool hasPendingTrayActivate = false;
     std::wstring pendingTrayMenu;
     bool hasPendingTrayMenu = false;
+    size_t pendingHiddenIndex = 0;
+    std::wstring pendingHiddenName;
+    bool hasPendingHidden = false;
 
     // 以下只在镜像线程（STA）访问
     ComPtr<IUIAutomation> uia;
@@ -206,6 +262,10 @@ struct TaskbarMirror::Impl {
     bool hasPublished = false;
     bool menuSkipLogged = false;
     bool forceWindows = false;  // XIANER_MIRROR_MODE=windows：跳过 UIA，强制走 EnumWindows（诊断/测试用）
+    std::vector<HiddenTrayIcon> hiddenIcons_;  // 溢出浮层里隐藏托盘图标缓存（镜像线程）
+    std::wstring hiddenTrayKey_;               // 抓取时的托盘项指纹，托盘变了就重新抓
+    ULONGLONG lastHiddenCapture_ = 0;
+    bool hiddenWanted_ = false;  // 打开控制中心时置位：只按需抓取（抓取会短暂弹出系统溢出浮层，别自动/每次开面板都做）
 
     enum class ScanResult { Ok, Unavailable, Aborted };
 
@@ -222,6 +282,13 @@ struct TaskbarMirror::Impl {
     void TrayContextMenuOnThread(const std::wstring& id);
     void OpenStartMenuOnThread();
     bool CloseStartMenuIfOpen();
+    ComPtr<IUIAutomationCondition> MakeCond(PROPERTYID prop, const wchar_t* value);
+    ComPtr<IUIAutomationElement> FindOverflowElement();
+    HWND FindOverflowFlyout(DWORD timeoutMs);
+    bool InvokeUia(IUIAutomationElement* el);
+    void CloseOverflowFlyout(HWND fly, IUIAutomationElement* flyEl, IUIAutomationElement* overflow);
+    bool CaptureHiddenIcons(std::vector<HiddenTrayIcon>& out);
+    void ActivateHiddenOnThread(size_t index, const std::wstring& name);
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -548,6 +615,9 @@ static bool TaskbarPopupOpen(HWND tray) {
         [](HWND h, LPARAM lp) -> BOOL {
             auto* c = reinterpret_cast<Ctx*>(lp);
             if (!IsWindowVisible(h)) return TRUE;
+            // 系统浮层弹出的辅助宿主窗口 style 为 0、没有实际内容（溢出浮层/输入法收起后会残留一会），
+            // 不能把它们当菜单打开，否则会长时间推迟扫描
+            if ((GetWindowLongW(h, GWL_STYLE) & (WS_POPUP | WS_VISIBLE)) != (WS_POPUP | WS_VISIBLE)) return TRUE;
             wchar_t cls[64]{};
             if (GetClassNameW(h, cls, 64) == 0 || lstrcmpiW(cls, L"Xaml_WindowedPopupClass") != 0) return TRUE;
             DWORD pid = 0;
@@ -604,6 +674,47 @@ void TaskbarMirror::Impl::Scan(bool force) {
             return;  // 托盘扫描超预算：保留上一次快照
         }
     }
+    // 本次扫描的托盘元素立刻生效：下面的隐藏图标抓取（FindOverflowElement）要用最新元素
+    trayElements = std::move(trayElems);
+    trayElementIds = std::move(trayIds);
+
+    // 隐藏托盘图标：托盘按钮里存在「显示隐藏的图标」时，打开溢出浮层抓一次屏（首次 / 托盘按钮变化后）
+    if (fromUia && trayEnabled.load(std::memory_order_relaxed)) {
+        std::wstring trayKey;
+        bool hasOverflow = false;
+        for (const auto& t : trayItems) {
+            // 指纹只用应用托盘图标（无字形）：输入法/网络/音量等字形会频繁切换，不该触发重抓
+            if (t.glyph.empty()) {
+                trayKey += t.id;
+                trayKey += L'|';
+            }
+            if (t.className == L"SystemTray.NormalButton" && t.name.find(L"隐藏") != std::wstring::npos) hasOverflow = true;
+        }
+        if (hasOverflow) {
+            const ULONGLONG nowCap = GetTickCount64();
+            const bool stale = trayKey != hiddenTrayKey_ && nowCap - lastHiddenCapture_ > 2000;
+            // 启动后首次扫描自动抓一次；之后仅在控制中心收起后按需（RequestHiddenIcons）重抓，
+            // 避免在面板打开/用户操作期间弹出系统溢出浮层抢走前台
+            if ((hiddenWanted_ || lastHiddenCapture_ == 0) && nowCap - lastHiddenCapture_ > 1000 &&
+                (hiddenIcons_.empty() || stale)) {
+                std::vector<HiddenTrayIcon> captured;
+                if (CaptureHiddenIcons(captured)) {
+                    hiddenIcons_ = std::move(captured);
+                    hiddenTrayKey_ = trayKey;
+                }
+                lastHiddenCapture_ = GetTickCount64();
+                hiddenWanted_ = false;
+            }
+        } else if (!hiddenIcons_.empty()) {
+            hiddenIcons_.clear();
+            hiddenTrayKey_.clear();
+            hiddenWanted_ = false;
+        }
+    } else if (!trayEnabled.load(std::memory_order_relaxed)) {
+        hiddenIcons_.clear();
+        hiddenTrayKey_.clear();
+        hiddenWanted_ = false;
+    }
 
     const ULONGLONG elapsed = GetTickCount64() - start;
     lastScanMsValue.store(elapsed);
@@ -611,14 +722,17 @@ void TaskbarMirror::Impl::Scan(bool force) {
     // 需要持锁比较并发布；元素缓存只在镜像线程访问
     MirrorSnapshot published;
     bool trayChanged = false;
+    bool hiddenChanged = false;
     bool changed = force || !hasPublished;
     {
         std::lock_guard lk(mutex);
         if (!changed) changed = snapshot.fromUia != fromUia || !MirrorItemsEqual(snapshot.items, items);
         trayChanged = !MirrorTrayItemsEqual(snapshot.tray, trayItems);
-        if (changed || trayChanged) {
+        hiddenChanged = !MirrorHiddenIconsEqual(snapshot.hidden, hiddenIcons_);
+        if (changed || trayChanged || hiddenChanged) {
             snapshot.items = items;
             snapshot.tray = trayItems;
+            snapshot.hidden = hiddenIcons_;
             snapshot.fromUia = fromUia;
             snapshot.generation += 1;
         }
@@ -632,8 +746,6 @@ void TaskbarMirror::Impl::Scan(bool force) {
         elements.clear();
         elementIds.clear();
     }
-    trayElements = std::move(trayElems);
-    trayElementIds = std::move(trayIds);
 
     if (!changed && !trayChanged) {
         hasPublished = true;
@@ -643,6 +755,9 @@ void TaskbarMirror::Impl::Scan(bool force) {
     if (changed) {
         log::Line(L"Mirror: %ls snapshot %zu items in %llu ms", fromUia ? L"UIA" : L"windows", published.items.size(),
                   elapsed);
+    }
+    if (hiddenChanged) {
+        log::Line(L"Mirror: hidden %zu icons", published.hidden.size());
     }
     if (trayChanged) {
         log::Line(L"Mirror: tray %zu items", published.tray.size());
@@ -1090,6 +1205,206 @@ bool TaskbarMirror::Impl::CloseStartMenuIfOpen() {
     return true;
 }
 
+ComPtr<IUIAutomationCondition> TaskbarMirror::Impl::MakeCond(PROPERTYID prop, const wchar_t* value) {
+    ComPtr<IUIAutomationCondition> cond;
+    if (!uia) return cond;
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(value);
+    uia->CreatePropertyCondition(prop, v, cond.Put());
+    VariantClear(&v);
+    return cond;
+}
+
+ComPtr<IUIAutomationElement> TaskbarMirror::Impl::FindOverflowElement() {
+    for (auto& el : trayElements) {
+        if (!el) continue;
+        BSTR nm = nullptr;
+        el->get_CurrentName(&nm);
+        const std::wstring name = nm ? nm : L"";
+        if (nm) SysFreeString(nm);
+        if (name.find(L"隐藏") != std::wstring::npos) return el;
+    }
+    return ComPtr<IUIAutomationElement>{};
+}
+
+HWND TaskbarMirror::Impl::FindOverflowFlyout(DWORD timeoutMs) {
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        HWND found = nullptr;
+        EnumWindows(
+            [](HWND h, LPARAM lp) -> BOOL {
+                if (!IsWindowVisible(h)) return TRUE;
+                wchar_t cls[128]{};
+                if (!GetClassNameW(h, cls, 128)) return TRUE;
+                if (wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0) {
+                    *reinterpret_cast<HWND*>(lp) = h;
+                    return FALSE;
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&found));
+        if (found) return found;
+        if (GetTickCount64() - start >= timeoutMs) break;
+        Sleep(20);
+    }
+    return nullptr;
+}
+
+bool TaskbarMirror::Impl::InvokeUia(IUIAutomationElement* el) {
+    if (!el) return false;
+    ComPtr<IUIAutomationInvokePattern> inv;
+    if (SUCCEEDED(el->GetCurrentPattern(UIA_InvokePatternId, reinterpret_cast<IUnknown**>(inv.Put()))) && inv &&
+        SUCCEEDED(inv->Invoke())) {
+        return true;
+    }
+    ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
+    if (SUCCEEDED(el->GetCurrentPattern(UIA_LegacyIAccessiblePatternId, reinterpret_cast<IUnknown**>(legacy.Put()))) &&
+        legacy && SUCCEEDED(legacy->DoDefaultAction())) {
+        return true;
+    }
+    return false;
+}
+
+void TaskbarMirror::Impl::CloseOverflowFlyout(HWND fly, IUIAutomationElement* flyEl, IUIAutomationElement* overflow) {
+    if (overflow) InvokeUia(overflow);  // 再按一次溢出按钮 = 切换关闭
+    Sleep(140);
+    if (fly && IsWindow(fly) && IsWindowVisible(fly) && flyEl) {
+        ComPtr<IUIAutomationWindowPattern> wp;
+        if (SUCCEEDED(flyEl->GetCurrentPattern(UIA_WindowPatternId, reinterpret_cast<IUnknown**>(wp.Put()))) && wp) {
+            wp->Close();
+        }
+        Sleep(80);
+    }
+    if (fly && IsWindow(fly) && IsWindowVisible(fly)) PostMessageW(fly, WM_CLOSE, 0, 0);
+}
+
+bool TaskbarMirror::Impl::CaptureHiddenIcons(std::vector<HiddenTrayIcon>& out) {
+    out.clear();
+    if (!EnsureUia()) return false;
+    ComPtr<IUIAutomationElement> overflow = FindOverflowElement();
+    if (!overflow) return false;
+    if (HWND stale = FindOverflowFlyout(0)) {
+        // 之前遗留的溢出浮层：先关掉再打开，保证抓到的是完整内容
+        ComPtr<IUIAutomationElement> staleEl;
+        uia->ElementFromHandle(stale, staleEl.Put());
+        CloseOverflowFlyout(stale, staleEl.Get(), overflow.Get());
+        Sleep(120);
+    }
+    // 打开溢出浮层会把前台从之前的窗口抢走（浮层/taskbar 激活）：先记下原前台，抓完还回去
+    const HWND prevFg = GetForegroundWindow();
+    if (!InvokeUia(overflow.Get())) return false;
+    const HWND fly = FindOverflowFlyout(900);
+    if (!fly) {
+        log::Line(L"HiddenTray: overflow flyout did not open");
+        return false;
+    }
+    Sleep(280);  // 等淡入动画结束
+    RECT fr{};
+    ComPtr<IUIAutomationElement> flyEl;
+    if (SUCCEEDED(uia->ElementFromHandle(fly, flyEl.Put())) && flyEl) flyEl->get_CurrentBoundingRectangle(&fr);
+    if (fr.right - fr.left < 30 || fr.bottom - fr.top < 30) {
+        CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+        return false;
+    }
+    std::vector<uint32_t> pixels;
+    int sw = 0;
+    int sh = 0;
+    const bool grabbed = CaptureScreenRect(fr, &pixels, &sw, &sh);
+    bool ok = false;
+    if (grabbed && flyEl) {
+        ComPtr<IUIAutomationCondition> cond = MakeCond(UIA_AutomationIdPropertyId, L"NotifyItemIcon");
+        ComPtr<IUIAutomationElementArray> arr;
+        if (cond && SUCCEEDED(flyEl->FindAll(TreeScope_Descendants, cond.Get(), arr.Put())) && arr) {
+            int len = 0;
+            arr->get_Length(&len);
+            for (int i = 0; i < len; ++i) {
+                ComPtr<IUIAutomationElement> el;
+                if (FAILED(arr->GetElement(i, el.Put())) || !el) continue;
+                RECT br{};
+                if (FAILED(el->get_CurrentBoundingRectangle(&br))) continue;
+                const int cw = br.right - br.left;
+                const int ch = br.bottom - br.top;
+                const int x0 = br.left - fr.left;
+                const int y0 = br.top - fr.top;
+                if (cw <= 0 || ch <= 0 || x0 < 0 || y0 < 0 || x0 + cw > sw || y0 + ch > sh) continue;
+                BSTR nm = nullptr;
+                el->get_CurrentName(&nm);
+                HiddenTrayIcon icon;
+                icon.name = TrimCopy(nm ? nm : L"");
+                if (nm) SysFreeString(nm);
+                icon.w = cw;
+                icon.h = ch;
+                icon.bgra.resize(static_cast<size_t>(cw) * ch);
+                for (int y = 0; y < ch; ++y) {
+                    memcpy(icon.bgra.data() + static_cast<size_t>(y) * cw,
+                           pixels.data() + static_cast<size_t>(y0 + y) * sw + x0, static_cast<size_t>(cw) * 4);
+                }
+                out.push_back(std::move(icon));
+            }
+            ok = !out.empty();
+        }
+    }
+    CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+    // 浮层关闭后前台通常落回任务栏：把焦点还给抓取前的窗口，避免用户正在用的窗口失焦
+    if (prevFg && IsWindow(prevFg) && GetForegroundWindow() != prevFg) {
+        Sleep(40);
+        SetForegroundWindow(prevFg);
+    }
+    log::Line(L"HiddenTray: captured %zu icon(s) from %dx%d flyout", out.size(), sw, sh);
+    return ok;
+}
+
+void TaskbarMirror::Impl::ActivateHiddenOnThread(size_t index, const std::wstring& name) {
+    if (!EnsureUia()) return;
+    ComPtr<IUIAutomationElement> overflow = FindOverflowElement();
+    if (!overflow) {
+        log::Line(L"HiddenTray: activate '%ls' -> overflow button gone", name.c_str());
+        return;
+    }
+    if (!InvokeUia(overflow.Get())) return;
+    const HWND fly = FindOverflowFlyout(900);
+    if (!fly) {
+        log::Line(L"HiddenTray: activate '%ls' -> flyout did not open", name.c_str());
+        return;
+    }
+    Sleep(240);
+    ComPtr<IUIAutomationElement> flyEl;
+    ComPtr<IUIAutomationElement> chosen;
+    bool matchedByName = false;
+    if (SUCCEEDED(uia->ElementFromHandle(fly, flyEl.Put())) && flyEl) {
+        ComPtr<IUIAutomationCondition> cond = MakeCond(UIA_AutomationIdPropertyId, L"NotifyItemIcon");
+        ComPtr<IUIAutomationElementArray> arr;
+        if (cond && SUCCEEDED(flyEl->FindAll(TreeScope_Descendants, cond.Get(), arr.Put())) && arr) {
+            int len = 0;
+            arr->get_Length(&len);
+            ComPtr<IUIAutomationElement> atIndex;
+            for (int i = 0; i < len; ++i) {
+                ComPtr<IUIAutomationElement> el;
+                if (FAILED(arr->GetElement(i, el.Put())) || !el) continue;
+                if (static_cast<size_t>(i) == index) atIndex = el;
+                if (!name.empty() && !matchedByName) {
+                    BSTR nm = nullptr;
+                    el->get_CurrentName(&nm);
+                    const std::wstring nmTrim = TrimCopy(nm ? nm : L"");
+                    if (nm) SysFreeString(nm);
+                    if (nmTrim == name) {
+                        chosen = el;
+                        matchedByName = true;
+                    }
+                }
+            }
+            if (!chosen) chosen = atIndex;
+        }
+    }
+    const bool ok = chosen && InvokeUia(chosen.Get());
+    Sleep(160);
+    if (IsWindow(fly) && IsWindowVisible(fly)) CloseOverflowFlyout(fly, flyEl.Get(), overflow.Get());
+    log::Line(L"HiddenTray: activate '%ls' [%zu] (%ls) -> %ls", name.c_str(), index,
+              matchedByName ? L"name" : L"index", ok ? L"ok" : L"failed");
+}
+
 void TaskbarMirror::Impl::OpenStartMenuOnThread() {
     const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (tray && EnsureUia()) {
@@ -1214,6 +1529,31 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case kMsgStartMenu:
             OpenStartMenuOnThread();
+            return 0;
+        case kMsgActivateHidden: {
+            size_t index = 0;
+            std::wstring name;
+            {
+                std::lock_guard lk(mutex);
+                if (!hasPendingHidden) return 0;
+                hiddenWanted_ = false;  // 激活优先：不要先抓一遍再开浮层
+                index = pendingHiddenIndex;
+                name = std::move(pendingHiddenName);
+                pendingHiddenName.clear();
+                hasPendingHidden = false;
+            }
+            ActivateHiddenOnThread(index, name);
+            return 0;
+        }
+        case kMsgHiddenRefresh:
+            // 控制中心收起后请求：缓存超过 60 秒（或托盘应用图标指纹变了）才在后台重抓一次
+            // （抓取会短暂弹出系统溢出浮层并抢占前台，所以只在面板关闭时做，且别太频繁）
+            hiddenWanted_ = true;
+            if (lastHiddenCapture_ == 0 || GetTickCount64() - lastHiddenCapture_ > 60000) {
+                hiddenTrayKey_ = L"\x01";  // 哨兵：与真实指纹必不相同，强制本次重抓
+            }
+            Scan(false);
+            hiddenWanted_ = false;  // 只在这一刻决定要不要抓，避免之后托盘变化时突然抓（可能面板正开着）
             return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
@@ -1411,6 +1751,24 @@ void TaskbarMirror::TrayContextMenu(const std::wstring& id) {
     }
     const HWND w = impl_->threadWndAtomic.load();
     if (w) PostMessageW(w, kMsgTrayMenu, 0, 0);
+}
+
+void TaskbarMirror::ActivateHiddenTray(size_t index, const std::wstring& name) {
+    if (!impl_) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->pendingHiddenIndex = index;
+        impl_->pendingHiddenName = name;
+        impl_->hasPendingHidden = true;
+    }
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w) PostMessageW(w, kMsgActivateHidden, 0, 0);
+}
+
+void TaskbarMirror::RequestHiddenIcons() {
+    if (!impl_) return;
+    const HWND w = impl_->threadWndAtomic.load();
+    if (w && impl_->thread.joinable()) PostMessageW(w, kMsgHiddenRefresh, 0, 0);
 }
 
 void TaskbarMirror::OpenStartMenu() {

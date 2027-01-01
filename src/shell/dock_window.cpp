@@ -321,6 +321,14 @@ void DockWindow::RebuildModel() {
     start.separatorBefore = false;
     start.w = kTile;
 
+    // 九宫格右侧：Windows「开始菜单」按钮（系统开始菜单 + 启动台两者都要）
+    Item startMenu;
+    startMenu.name = L"开始菜单";
+    startMenu.startMenu = true;
+    startMenu.trayToggle = false;
+    startMenu.separatorBefore = false;
+    startMenu.w = kTile;
+
     // 「显示桌面」窄条（替代任务栏右下角 peek）：固定放最右
     Item peek;
     peek.name = L"显示桌面";
@@ -328,8 +336,9 @@ void DockWindow::RebuildModel() {
     peek.separatorBefore = false;
     peek.w = kShowDesktopW;
 
-    items_.reserve(pinned.size() + running.size() + (hasTrayToggle ? 1 : 0) + 2);
+    items_.reserve(pinned.size() + running.size() + (hasTrayToggle ? 1 : 0) + 3);
     items_.push_back(std::move(start));
+    items_.push_back(std::move(startMenu));
     for (auto& it : pinned) items_.push_back(std::move(it));
     for (auto& it : running) items_.push_back(std::move(it));
     if (hasTrayToggle) items_.push_back(std::move(trayToggle));
@@ -589,6 +598,29 @@ bool DockWindow::RenderItemTile(size_t index) {
         return it.surface.EndDraw();
     }
 
+    // 「开始菜单」按钮：Windows 四格蓝色 logo（矢量绘制）
+    if (it.startMenu) {
+        const float H = static_cast<float>(it.surface.height());
+        const float unit = std::min(C, H) * 0.155f;
+        const float gap = unit * 0.16f;
+        const float total = unit * 2.0f + gap;
+        const float ox = (C - total) * 0.5f;
+        const float oy = (H - total) * 0.5f;
+        const bool hot = static_cast<int>(index) == hovered_;
+        brush->SetColor(D2D1::ColorF(0.0f, 0.47f, 0.83f, hot ? 1.0f : 0.94f));
+        for (int gy = 0; gy < 2; ++gy) {
+            for (int gx = 0; gx < 2; ++gx) {
+                const float r = unit * 0.10f;
+                D2D1_ROUNDED_RECT q = D2D1::RoundedRect(
+                    D2D1::RectF(ox + gx * (unit + gap), oy + gy * (unit + gap), ox + gx * (unit + gap) + unit,
+                                oy + gy * (unit + gap) + unit),
+                    r, r);
+                dc->FillRoundedRectangle(&q, brush.Get());
+            }
+        }
+        return it.surface.EndDraw();
+    }
+
     // 托盘「上拉框」按钮：向上尖角（chevron-up），展开时高亮
     if (it.trayToggle) {
         const float H = static_cast<float>(it.surface.height());
@@ -716,7 +748,8 @@ void DockWindow::SetHover(int index) {
         previewIdx_ = -1;
     } else if (index >= 0 && index < static_cast<int>(items_.size())) {
         const Item& it = items_[static_cast<size_t>(index)];
-        const bool previewable = it.running || (!it.tray && !it.start && !it.showDesktop && !it.trayToggle);
+        const bool previewable =
+            it.running || (!it.tray && !it.start && !it.startMenu && !it.showDesktop && !it.trayToggle);
         if (previewable) {
             if (previewShownIdx_ != index) {
                 if (previewShownIdx_ != -1) HidePreviewNow();
@@ -835,6 +868,11 @@ void DockWindow::LaunchItem(size_t index) {
     if (it.start) {
         log::Line(L"Dock: launchpad button");
         if (startHandler_) startHandler_();
+        return;
+    }
+    if (it.startMenu) {
+        log::Line(L"Dock: start menu button");
+        if (startMenuHandler_) startMenuHandler_();
         return;
     }
     if (it.showDesktop) {
@@ -1102,6 +1140,8 @@ void DockWindow::SetTrayPanelOpen(bool open) {
 
 void DockWindow::SetStartHandler(std::function<void()> handler) { startHandler_ = std::move(handler); }
 
+void DockWindow::SetStartMenuHandler(std::function<void()> handler) { startMenuHandler_ = std::move(handler); }
+
 void DockWindow::SetShowDesktopHandler(std::function<void()> handler) { showDesktopHandler_ = std::move(handler); }
 
 void DockWindow::SetTrayContextMenuHandler(std::function<void(const std::wstring&)> handler) {
@@ -1217,8 +1257,8 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HidePreviewNow();
             if (idx >= 0 && idx < static_cast<int>(items_.size())) {
                 const Item& it = items_[static_cast<size_t>(idx)];
-                if (it.start || it.showDesktop || it.trayToggle) {
-                    // 启动台/托盘按钮/显示桌面没有右键菜单
+                if (it.start || it.startMenu || it.showDesktop || it.trayToggle) {
+                    // 启动台/开始菜单/托盘按钮/显示桌面没有右键菜单
                     return 0;
                 }
                 if (it.tray) {

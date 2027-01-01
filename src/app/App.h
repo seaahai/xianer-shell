@@ -9,6 +9,7 @@
 #include "platform/monitor.h"
 #include "platform/tray.h"
 #include "services/desktop_icons.h"
+#include "services/quick_controls.h"
 #include "services/settings.h"
 #include "services/taskbar_hide.h"
 #include "services/wallpaper.h"
@@ -102,12 +103,14 @@ private:
     std::unique_ptr<DockWindow> dock_;
     std::unique_ptr<DockPreviewWindow> preview_;
     std::unique_ptr<TrayPanelWindow> trayPanel_;
+    std::unique_ptr<QuickControls> quick_;  // 控制中心后台控件（Wi-Fi/蓝牙/音量/亮度）
     std::unique_ptr<PanelWindow> panel_;
     std::unique_ptr<LaunchpadWindow> launchpad_;
     std::unique_ptr<TaskbarMirror> mirror_;
     std::unique_ptr<IslandWindow> island_;
     UINT taskbarCreatedMsg_ = 0;
     bool testHooks_ = false;                 // 仅当环境变量 XIANER_TEST_HOOKS=1 时开启合成 DPI 测试消息
+    bool suppressHiddenRefresh_ = false;     // 点隐藏图标收起面板时不要触发后台重抓（马上要激活该图标）
     std::vector<MonitorInfo> menuMonitors_;  // 托盘菜单构建时的显示器快照，供命令下标查找
 
     WallpaperWorker wallpaperWorker_;

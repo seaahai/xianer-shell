@@ -15,8 +15,34 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(XIANER_BUILD_TESTS "Build console test executables" ON)
 
+# WinRT（蓝牙开关用 Windows.Devices.Radios）：SDK 自带 cppwinrt 头不在默认搜索路径里，
+# 在 Windows Kits 的 Include\<版本>\cppwinrt 里找（VS 生成器用目标版本，Ninja/CI 用环境变量或枚举）
+if(MSVC)
+  set(XIANER_CPPWINRT_INCLUDE "")
+  set(_cppwinrt_candidates "")
+  if(DEFINED ENV{WindowsSdkDir} AND NOT "$ENV{WindowsSdkDir}" STREQUAL "")
+    file(GLOB _found "$ENV{WindowsSdkDir}Include/*/cppwinrt/winrt/base.h")
+    list(APPEND _cppwinrt_candidates ${_found})
+  endif()
+  file(GLOB _found "C:/Program Files (x86)/Windows Kits/10/Include/*/cppwinrt/winrt/base.h")
+  list(APPEND _cppwinrt_candidates ${_found})
+  if(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+    list(APPEND _cppwinrt_candidates
+      "C:/Program Files (x86)/Windows Kits/10/Include/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/cppwinrt/winrt/base.h")
+  endif()
+  if(_cppwinrt_candidates)
+    list(SORT _cppwinrt_candidates)
+    list(GET _cppwinrt_candidates -1 _cppwinrt_best)
+    get_filename_component(_cppwinrt_dir "${_cppwinrt_best}" DIRECTORY)
+    get_filename_component(XIANER_CPPWINRT_INCLUDE "${_cppwinrt_dir}" DIRECTORY)
+  endif()
+endif()
+
 function(xianer_configure_target target)
   target_include_directories(${target} PRIVATE src res)
+  if(MSVC AND EXISTS "${XIANER_CPPWINRT_INCLUDE}/winrt/base.h")
+    target_include_directories(${target} PRIVATE "${XIANER_CPPWINRT_INCLUDE}")
+  endif()
   target_compile_definitions(${target} PRIVATE
     UNICODE
     _UNICODE
@@ -54,6 +80,7 @@ set(XIANER_CORE_SOURCES
   src/services/asset_cache.cpp
   src/services/media_session.cpp
   src/services/online_library.cpp
+  src/services/quick_controls.cpp
   src/services/settings.cpp
   src/services/spectrum.cpp
   src/services/sysmonitor.cpp
@@ -109,6 +136,9 @@ target_link_libraries(XianerShell PRIVATE
   iphlpapi
   shcore
   pdh
+  dxva2
+  wlanapi
+  msimg32
 )
 set_target_properties(XianerShell PROPERTIES
   OUTPUT_NAME "Xianer"
@@ -121,6 +151,6 @@ if(XIANER_BUILD_TESTS)
     ${XIANER_CORE_SOURCES}
   )
   xianer_configure_target(XianerSettingsTests)
-  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi windowsapp iphlpapi shcore pdh)
+  target_link_libraries(XianerSettingsTests PRIVATE shell32 ole32 advapi32 winhttp oleaut32 dwmapi windowsapp iphlpapi shcore pdh dxva2 wlanapi)
   add_test(NAME settings COMMAND XianerSettingsTests)
 endif()

@@ -30,6 +30,7 @@ constexpr UINT kMsgTray = WM_APP + 1;
 constexpr UINT kMsgWallpaperDone = WM_APP + 2;
 constexpr UINT kMsgMirrorSnap = WM_APP + 4;
 constexpr UINT kMsgOpenPanel = WM_APP + 5;  // 第二个实例（如点击桌面快捷方式）请求已有实例打开面板
+constexpr UINT kMsgQuickState = WM_APP + 6;  // 控制中心后台控件状态变化（Wi-Fi/蓝牙/音量/亮度）
 constexpr UINT kCmdExit = 1001;
 constexpr UINT kCmdToggleDock = 1002;
 constexpr UINT kCmdOpenSettings = 1011;
@@ -64,6 +65,15 @@ constexpr size_t kMaxImportNameTries = 99;
 std::wstring BaseNameOf(const std::wstring& path) {
     const size_t pos = path.find_last_of(L"\\/");
     return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
+// 控制中心已内嵌 Wi-Fi / 蓝牙 / 音量开关与隐藏图标网格：系统托盘里这几种旧按钮不再重复列进上拉框底部
+bool IsControlCenterReplacedTrayButton(const TrayItem& it) {
+    if (it.name.find(L"隐藏") != std::wstring::npos) return true;  // 显示隐藏的图标
+    auto starts = [&](const wchar_t* p) { return it.name.rfind(p, 0) == 0; };
+    if (starts(L"网络") || starts(L"Network") || starts(L"Wi-Fi") || starts(L"WLAN")) return true;
+    if (starts(L"音量") || starts(L"Volume") || starts(L"扬声器") || starts(L"Speakers")) return true;
+    return false;
 }
 
 bool PathEquals(const std::wstring& a, const std::wstring& b) { return _wcsicmp(a.c_str(), b.c_str()) == 0; }
@@ -185,6 +195,40 @@ int App::Run(int showCmd) {
             });
             trayPanel_->SetHiddenHandler([this]() {
                 if (dock_) dock_->SetTrayPanelOpen(false);
+                // 面板收起后在后台刷新隐藏托盘图标（抓取会临时打开系统溢出浮层，不能在面板打开时做，
+                // 否则浮层抢走前台会让面板自动收起；点隐藏图标触发激活时跳过，避免连续开关两次浮层）
+                if (!suppressHiddenRefresh_ && mirror_) mirror_->RequestHiddenIcons();
+            });
+            // 控制中心内嵌控件：Wi-Fi/蓝牙/静音开关、音量/亮度滑杆、隐藏托盘图标
+            quick_ = std::make_unique<QuickControls>();
+            quick_->Start(hwnd_, kMsgQuickState);
+            trayPanel_->SetQuickState(QuickState{});
+            trayPanel_->SetToggleHandler([this](int ctl, bool on) {
+                if (!quick_) return;
+                if (ctl == 0) {
+                    quick_->SetWifiEnabled(on);
+                } else if (ctl == 1) {
+                    quick_->SetBluetoothEnabled(on);
+                } else if (ctl == 2) {
+                    quick_->SetMuted(on);
+                }
+            });
+            trayPanel_->SetSliderHandler([this](int ctl, int pct) {
+                if (!quick_) return;
+                QuickState st;
+                if (!quick_->Snapshot(&st)) return;
+                if (ctl == 0) {
+                    quick_->SetVolume(std::clamp(pct, 0, 100) / 100.0f);
+                } else if (ctl == 1) {
+                    quick_->SetBrightness(pct * std::max(1, st.brightnessMax) / 100);
+                }
+            });
+            trayPanel_->SetHiddenIconHandler([this](size_t index, const std::wstring& name) {
+                log::Line(L"App: hidden tray icon '%ls' [%zu]", name.c_str(), index);
+                suppressHiddenRefresh_ = true;
+                if (trayPanel_) trayPanel_->Hide();
+                suppressHiddenRefresh_ = false;
+                if (mirror_) mirror_->ActivateHiddenTray(index, name);
             });
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
@@ -198,8 +242,11 @@ int App::Run(int showCmd) {
             dock_->SetTrayToggleHandler([this](const RECT& anchor) { ToggleTrayPanel(anchor); });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
             dock_->SetDropHandler([this](std::vector<std::wstring> paths) { AddPinnedPaths(paths); });
-            // 最左 9 宫格按钮：打开/关闭启动台
+            // 最左 9 宫格按钮：打开/关闭启动台；右侧 Windows logo 按钮：打开系统开始菜单
             dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
+            dock_->SetStartMenuHandler([this]() {
+                if (mirror_) mirror_->OpenStartMenu();
+            });
             dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
@@ -386,6 +433,12 @@ void App::ToggleTrayPanel(const RECT& anchor) {
         trayPanel_->Hide();
         return;
     }
+    // 打开前先刷新控件状态（隐藏托盘图标用后台缓存：在面板收起时抓取，打开时不抓，避免浮层抢前台）
+    if (quick_) {
+        quick_->RequestRefresh();
+        QuickState st;
+        if (quick_->Snapshot(&st)) trayPanel_->SetQuickState(st);
+    }
     trayPanel_->ShowAnchored(anchor);
     if (dock_) dock_->SetTrayPanelOpen(trayPanel_->visible());
 }
@@ -430,6 +483,7 @@ void App::OnMirrorSnapshot() {
         std::vector<TrayPanelItem> panelItems;
         panelItems.reserve(snap.tray.size());
         for (const auto& it : snap.tray) {
+            if (IsControlCenterReplacedTrayButton(it)) continue;  // 已由内嵌控件/隐藏图标网格替代
             TrayPanelItem p;
             p.id = it.id;
             p.name = it.name;
@@ -438,6 +492,17 @@ void App::OnMirrorSnapshot() {
             panelItems.push_back(std::move(p));
         }
         trayPanel_->SetItems(std::move(panelItems));
+        std::vector<TrayHiddenIcon> hidden;
+        hidden.reserve(snap.hidden.size());
+        for (const auto& it : snap.hidden) {
+            TrayHiddenIcon h;
+            h.name = it.name;
+            h.w = it.w;
+            h.h = it.h;
+            h.pixels = it.bgra;
+            hidden.push_back(std::move(h));
+        }
+        trayPanel_->SetHiddenIcons(std::move(hidden));
     }
     log::Line(L"Mirror: applied generation %llu (%ls, %zu items)", snap.generation,
               snap.fromUia ? L"UIA" : L"windows", snap.items.size());
@@ -961,6 +1026,10 @@ void App::Shutdown() {
     panel_.reset();
     launchpad_.reset();
     island_.reset();
+    if (quick_) {
+        quick_->Stop();
+        quick_.reset();
+    }
     if (mirror_) {
         mirror_->Stop();
         mirror_.reset();
@@ -1022,6 +1091,13 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == kMsgOpenPanel) {
         ShowSettings();
+        return 0;
+    }
+    if (msg == kMsgQuickState) {
+        if (quick_ && trayPanel_) {
+            QuickState st;
+            if (quick_->Snapshot(&st)) trayPanel_->SetQuickState(st);
+        }
         return 0;
     }
     if (msg == kMsgTestDpi && testHooks_) {
