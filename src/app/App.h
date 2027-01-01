@@ -111,7 +111,6 @@ private:
     std::unique_ptr<IslandWindow> island_;
     UINT taskbarCreatedMsg_ = 0;
     bool testHooks_ = false;                 // 仅当环境变量 XIANER_TEST_HOOKS=1 时开启合成 DPI 测试消息
-    bool suppressHiddenRefresh_ = false;     // 点隐藏图标收起面板时不要触发后台重抓（马上要激活该图标）
     std::vector<MonitorInfo> menuMonitors_;  // 托盘菜单构建时的显示器快照，供命令下标查找
 
     WallpaperWorker wallpaperWorker_;

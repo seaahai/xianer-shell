@@ -199,9 +199,7 @@ int App::Run(int showCmd) {
             });
             trayPanel_->SetHiddenHandler([this]() {
                 if (dock_) dock_->SetTrayPanelOpen(false);
-                // 面板收起后在后台刷新隐藏托盘图标（抓取会临时打开系统溢出浮层，不能在面板打开时做，
-                // 否则浮层抢走前台会让面板自动收起；点隐藏图标触发激活时跳过，避免连续开关两次浮层）
-                if (!suppressHiddenRefresh_ && mirror_) mirror_->RequestHiddenIcons();
+                // 不再在面板收起后触发隐藏图标重抓：抓取要临时打开系统溢出浮层，会在右下角突然弹出东西
             });
             // 控制中心内嵌控件：Wi-Fi/蓝牙/静音开关、音量/亮度滑杆、隐藏托盘图标
             quick_ = std::make_unique<QuickControls>();
@@ -229,9 +227,7 @@ int App::Run(int showCmd) {
             });
             trayPanel_->SetHiddenIconHandler([this](size_t index, const std::wstring& name) {
                 log::Line(L"App: hidden tray icon '%ls' [%zu]", name.c_str(), index);
-                suppressHiddenRefresh_ = true;
                 if (trayPanel_) trayPanel_->Hide();
-                suppressHiddenRefresh_ = false;
                 if (mirror_) mirror_->ActivateHiddenTray(index, name);
             });
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
@@ -249,7 +245,10 @@ int App::Run(int showCmd) {
             // 最左 9 宫格按钮：打开/关闭启动台；右侧 Windows logo 按钮：打开系统开始菜单
             dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
             dock_->SetStartMenuHandler([this]() {
-                if (mirror_) mirror_->OpenStartMenu();
+                if (!mirror_) return;
+                RECT bar{};
+                const bool hasBar = dock_ && dock_->visible() && dock_->barScreenRect(&bar);
+                mirror_->OpenStartMenu(hasBar ? &bar : nullptr);
             });
             dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);

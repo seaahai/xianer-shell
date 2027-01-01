@@ -118,10 +118,9 @@ public:
     void TrayContextMenu(const std::wstring& id);
     // 左键激活「显示隐藏的图标」浮层里的第 index 个隐藏托盘图标：打开浮层 → 触发对应按钮 → 关闭浮层。
     void ActivateHiddenTray(size_t index, const std::wstring& name);
-    // 立即刷新隐藏托盘图标抓取（打开面板时若还没有缓存就请求一次）。
-    void RequestHiddenIcons();
-    // 打开/关闭 Windows 开始菜单（Dock「开始菜单」按钮）。
-    void OpenStartMenu();
+    // 打开/关闭 Windows 开始菜单（Dock「开始菜单」按钮）。dockBar 为 Dock 条带屏幕矩形（可空）：
+    // 打开的菜单与 Dock 重叠时上移到 Dock 之上，避免盖住图标。
+    void OpenStartMenu(const RECT* dockBar = nullptr);
 
     // 上次扫描耗时（毫秒），诊断/日志用；0 表示尚未扫描。
     unsigned long long lastScanMs() const noexcept;

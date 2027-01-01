@@ -38,7 +38,6 @@ constexpr UINT kMsgActivateTray = WM_APP + 14;
 constexpr UINT kMsgTrayMenu = WM_APP + 15;
 constexpr UINT kMsgStartMenu = WM_APP + 16;
 constexpr UINT kMsgActivateHidden = WM_APP + 17;
-constexpr UINT kMsgHiddenRefresh = WM_APP + 18;
 constexpr UINT_PTR kDebounceTimer = 1;
 constexpr UINT_PTR kFallbackTimer = 2;
 constexpr UINT kDebounceMs = 180;      // WinEvent 突发事件的去抖窗口
@@ -263,9 +262,9 @@ struct TaskbarMirror::Impl {
     bool menuSkipLogged = false;
     bool forceWindows = false;  // XIANER_MIRROR_MODE=windows：跳过 UIA，强制走 EnumWindows（诊断/测试用）
     std::vector<HiddenTrayIcon> hiddenIcons_;  // 溢出浮层里隐藏托盘图标缓存（镜像线程）
-    std::wstring hiddenTrayKey_;               // 抓取时的托盘项指纹，托盘变了就重新抓
-    ULONGLONG lastHiddenCapture_ = 0;
-    bool hiddenWanted_ = false;  // 打开控制中心时置位：只按需抓取（抓取会短暂弹出系统溢出浮层，别自动/每次开面板都做）
+    ULONGLONG lastHiddenCapture_ = 0;          // 上次抓取时刻（只用于失败重试节流）
+    RECT startMenuDockBar{};                   // 最近一次打开开始菜单时的 Dock 条带矩形（mutex 保护）
+    bool hasStartMenuDockBar = false;
 
     enum class ScanResult { Ok, Unavailable, Aborted };
 
@@ -280,7 +279,8 @@ struct TaskbarMirror::Impl {
     void CloseOnThread(const std::wstring& id);
     void ActivateTrayOnThread(const std::wstring& id);
     void TrayContextMenuOnThread(const std::wstring& id);
-    void OpenStartMenuOnThread();
+    void OpenStartMenuOnThread(const RECT* dockBar);
+    void RepositionStartMenuAboveDock(const RECT& dockBar);
     bool CloseStartMenuIfOpen();
     ComPtr<IUIAutomationCondition> MakeCond(PROPERTYID prop, const wchar_t* value);
     ComPtr<IUIAutomationElement> FindOverflowElement();
@@ -678,42 +678,26 @@ void TaskbarMirror::Impl::Scan(bool force) {
     trayElements = std::move(trayElems);
     trayElementIds = std::move(trayIds);
 
-    // 隐藏托盘图标：托盘按钮里存在「显示隐藏的图标」时，打开溢出浮层抓一次屏（首次 / 托盘按钮变化后）
+    // 隐藏托盘图标：托盘按钮里存在「显示隐藏的图标」时，启动后打开溢出浮层抓一次屏（之后不再自动/按需重抓）
     if (fromUia && trayEnabled.load(std::memory_order_relaxed)) {
-        std::wstring trayKey;
         bool hasOverflow = false;
         for (const auto& t : trayItems) {
-            // 指纹只用应用托盘图标（无字形）：输入法/网络/音量等字形会频繁切换，不该触发重抓
-            if (t.glyph.empty()) {
-                trayKey += t.id;
-                trayKey += L'|';
-            }
             if (t.className == L"SystemTray.NormalButton" && t.name.find(L"隐藏") != std::wstring::npos) hasOverflow = true;
         }
         if (hasOverflow) {
+            // 隐藏托盘图标只在启动后抓一次（抓取需要临时打开系统溢出浮层，面板打开/收起后重抓会让
+            // 右下角突然弹出系统浮层）；抓取失败（explorer 尚未就绪等）时最多每 60 秒重试一次。
             const ULONGLONG nowCap = GetTickCount64();
-            const bool stale = trayKey != hiddenTrayKey_ && nowCap - lastHiddenCapture_ > 2000;
-            // 启动后首次扫描自动抓一次；之后仅在控制中心收起后按需（RequestHiddenIcons）重抓，
-            // 避免在面板打开/用户操作期间弹出系统溢出浮层抢走前台
-            if ((hiddenWanted_ || lastHiddenCapture_ == 0) && nowCap - lastHiddenCapture_ > 1000 &&
-                (hiddenIcons_.empty() || stale)) {
+            if (hiddenIcons_.empty() && (lastHiddenCapture_ == 0 || nowCap - lastHiddenCapture_ > 60000)) {
                 std::vector<HiddenTrayIcon> captured;
-                if (CaptureHiddenIcons(captured)) {
-                    hiddenIcons_ = std::move(captured);
-                    hiddenTrayKey_ = trayKey;
-                }
+                if (CaptureHiddenIcons(captured)) hiddenIcons_ = std::move(captured);
                 lastHiddenCapture_ = GetTickCount64();
-                hiddenWanted_ = false;
             }
         } else if (!hiddenIcons_.empty()) {
             hiddenIcons_.clear();
-            hiddenTrayKey_.clear();
-            hiddenWanted_ = false;
         }
     } else if (!trayEnabled.load(std::memory_order_relaxed)) {
         hiddenIcons_.clear();
-        hiddenTrayKey_.clear();
-        hiddenWanted_ = false;
     }
 
     const ULONGLONG elapsed = GetTickCount64() - start;
@@ -1405,7 +1389,7 @@ void TaskbarMirror::Impl::ActivateHiddenOnThread(size_t index, const std::wstrin
               matchedByName ? L"name" : L"index", ok ? L"ok" : L"failed");
 }
 
-void TaskbarMirror::Impl::OpenStartMenuOnThread() {
+void TaskbarMirror::Impl::OpenStartMenuOnThread(const RECT* dockBar) {
     const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (tray && EnsureUia()) {
         if (!root || rootTray != tray) {
@@ -1448,6 +1432,59 @@ void TaskbarMirror::Impl::OpenStartMenuOnThread() {
     // 菜单关闭（或 UIA 不可用）时发送 Win 键打开/切换开始菜单
     log::Line(L"Start: toggle via Win key");
     SendStartMenuKey();
+    if (dockBar) RepositionStartMenuAboveDock(*dockBar);
+}
+
+// 开始菜单默认贴在（隐藏的）任务栏上沿打开，而浮动 Dock 占着屏幕底边，菜单会盖住 Dock 图标。
+// 菜单窗口是 SearchHost 的 CoreWindow「搜索」，等待它出现后就把它上移到 Dock 条带上方（幂等：
+// 目标位置只由 监视器底边/任务栏高度/Dock 条带上沿 决定，重复调用不会继续上移）。
+void TaskbarMirror::Impl::RepositionStartMenuAboveDock(const RECT& dockBar) {
+    HWND win = nullptr;
+    const ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 900) {
+        const HWND fg = GetForegroundWindow();
+        if (fg) {
+            wchar_t cls[64]{};
+            if (GetClassNameW(fg, cls, 64) && wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+                RECT wr{};
+                if (GetWindowRect(fg, &wr) && wr.right - wr.left > 300 && wr.bottom - wr.top > 300) {
+                    win = fg;
+                    break;
+                }
+            }
+        }
+        Sleep(25);
+    }
+    if (!win) {
+        log::Line(L"Start: menu window not found, position unchanged");
+        return;
+    }
+    Sleep(140);  // 等展开动画完成再挪
+    RECT wr{};
+    if (!GetWindowRect(win, &wr)) return;
+    if (wr.right <= dockBar.left || wr.left >= dockBar.right) return;  // 与 Dock 不水平重叠
+    const HMONITOR mon = MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+    // 任务栏高度（菜单卡片默认就贴在任务栏上沿，窗口底部到卡片底部有等高留白）
+    int pad = 0;
+    if (const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        RECT tr{};
+        if (GetWindowRect(tray, &tr) && tr.bottom >= mi.rcMonitor.bottom - 2 && tr.bottom - tr.top > 0 &&
+            tr.top < mi.rcMonitor.bottom) {
+            pad = tr.bottom - tr.top;
+        }
+    }
+    const int gap = pad > 0 ? std::max(8, pad / 5) : 12;
+    const int cardBottom = mi.rcMonitor.bottom - pad;  // 默认菜单卡片底边
+    if (cardBottom <= dockBar.top) return;             // 默认位置本来就不盖 Dock
+    const int targetBottom = (dockBar.top - gap) + pad;
+    if (std::abs(wr.bottom - targetBottom) <= 2) return;
+    const int newTop = std::max<int>(mi.rcMonitor.top, targetBottom - (wr.bottom - wr.top));
+    SetWindowPos(win, nullptr, wr.left, newTop, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    log::Line(L"Start: moved menu above Dock (window bottom %ld -> %d, dock top %ld)", wr.bottom,
+              newTop + (wr.bottom - wr.top), dockBar.top);
 }
 
 LRESULT CALLBACK TaskbarMirror::Impl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1535,16 +1572,23 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             CloseOnThread(id);
             return 0;
         }
-        case kMsgStartMenu:
-            OpenStartMenuOnThread();
+        case kMsgStartMenu: {
+            RECT bar{};
+            bool hasBar = false;
+            {
+                std::lock_guard lk(mutex);
+                hasBar = hasStartMenuDockBar;
+                bar = startMenuDockBar;
+            }
+            OpenStartMenuOnThread(hasBar ? &bar : nullptr);
             return 0;
+        }
         case kMsgActivateHidden: {
             size_t index = 0;
             std::wstring name;
             {
                 std::lock_guard lk(mutex);
                 if (!hasPendingHidden) return 0;
-                hiddenWanted_ = false;  // 激活优先：不要先抓一遍再开浮层
                 index = pendingHiddenIndex;
                 name = std::move(pendingHiddenName);
                 pendingHiddenName.clear();
@@ -1553,16 +1597,6 @@ LRESULT TaskbarMirror::Impl::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ActivateHiddenOnThread(index, name);
             return 0;
         }
-        case kMsgHiddenRefresh:
-            // 控制中心收起后请求：缓存超过 60 秒（或托盘应用图标指纹变了）才在后台重抓一次
-            // （抓取会短暂弹出系统溢出浮层并抢占前台，所以只在面板关闭时做，且别太频繁）
-            hiddenWanted_ = true;
-            if (lastHiddenCapture_ == 0 || GetTickCount64() - lastHiddenCapture_ > 60000) {
-                hiddenTrayKey_ = L"\x01";  // 哨兵：与真实指纹必不相同，强制本次重抓
-            }
-            Scan(false);
-            hiddenWanted_ = false;  // 只在这一刻决定要不要抓，避免之后托盘变化时突然抓（可能面板正开着）
-            return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -1773,14 +1807,13 @@ void TaskbarMirror::ActivateHiddenTray(size_t index, const std::wstring& name) {
     if (w) PostMessageW(w, kMsgActivateHidden, 0, 0);
 }
 
-void TaskbarMirror::RequestHiddenIcons() {
+void TaskbarMirror::OpenStartMenu(const RECT* dockBar) {
     if (!impl_) return;
-    const HWND w = impl_->threadWndAtomic.load();
-    if (w && impl_->thread.joinable()) PostMessageW(w, kMsgHiddenRefresh, 0, 0);
-}
-
-void TaskbarMirror::OpenStartMenu() {
-    if (!impl_) return;
+    {
+        std::lock_guard lk(impl_->mutex);
+        impl_->hasStartMenuDockBar = dockBar != nullptr;
+        if (dockBar) impl_->startMenuDockBar = *dockBar;
+    }
     const HWND w = impl_->threadWndAtomic.load();
     if (w && impl_->thread.joinable()) {
         PostMessageW(w, kMsgStartMenu, 0, 0);
