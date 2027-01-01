@@ -31,7 +31,6 @@ namespace xs {
 struct PanelActions {
     std::function<void(bool visible)> setDockVisible;
     std::function<void(bool hide)> setHideTaskbar;
-    std::function<void(bool on)> setTaskbarTransparent;   // 任务栏透明化
     std::function<void(bool autoHide)> setTaskbarHideMode;  // 隐藏任务栏方式：true 自动隐藏 / false 完全隐藏
     std::function<void(int mode)> setDesktopIcons;        // 桌面图标：0 显示（关闭） / 1 双击隐藏 / 2 完全隐藏
     std::function<void(bool visible)> setDockTrayVisible;
@@ -106,7 +105,6 @@ private:
         ActBeautifyTab,   // 桌面美化：切换卡片（param = 卡片下标：0 Dock / 1 灵动岛 / 2 任务栏 / 3 桌面图标 / 4 桌面组件 / 5 系统设置）
         ActToggleDock,
         ActToggleHideTaskbar,
-        ActToggleTaskbarTransparent,
         ActSetTaskbarHideMode,  // param 0 = 自动隐藏 / 1 = 完全隐藏
         ActSetDesktopIcons,     // param 1 = 双击隐藏 / 2 = 完全隐藏（开关关闭即显示，不再单独提供「显示」档）
         ActToggleDesktopIcons,  // 桌面图标卡片右侧内联开关：隐藏图标（显示 <-> 隐藏）

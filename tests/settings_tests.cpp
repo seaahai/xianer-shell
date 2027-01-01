@@ -204,7 +204,6 @@ void TestSettingsDefaults() {
     CHECK(s.wallpaper.localList.empty());
     CHECK(s.wallpaper.rotate == false);
     CHECK(s.wallpaper.rotateMinutes == 30);
-    CHECK(s.taskbarTransparent == false);
     CHECK(s.taskbarHideMode == L"full");
     CHECK(s.desktopIcons == L"show");
     CHECK(xs::DefaultDockItems().size() == 5);
@@ -325,15 +324,21 @@ void TestSettingsRoundTrip() {
     CHECK(back.wallpaper.rotate == true);
     CHECK(back.wallpaper.rotateMinutes == 15);
 
-    // 任务栏透明化 / 隐藏方式 / 桌面图标隐藏方式
-    s.taskbarTransparent = true;
+    // 任务栏隐藏方式 / 桌面图标隐藏方式
     s.taskbarHideMode = L"auto";
     s.desktopIcons = L"doubleclick";
     Settings back2;
     CHECK(SettingsStore::FromJson(SettingsStore::ToJson(s), back2, nullptr));
-    CHECK(back2.taskbarTransparent == true);
     CHECK(back2.taskbarHideMode == L"auto");
     CHECK(back2.desktopIcons == L"doubleclick");
+    // 旧版 taskbar.transparent 字段已废弃：读取时忽略且不再写回
+    {
+        const std::string jsonLegacy = SettingsStore::ToJson(s);
+        CHECK(jsonLegacy.find("\"transparent\"") == std::string::npos);
+        Settings legacy;
+        CHECK(SettingsStore::FromJson("{\"taskbar\":{\"transparent\":true,\"hide_mode\":\"auto\"}}", legacy, nullptr));
+        CHECK(legacy.taskbarHideMode == L"auto");
+    }
     s.desktopIcons = L"hidden";
     Settings back3;
     CHECK(SettingsStore::FromJson(SettingsStore::ToJson(s), back3, nullptr));

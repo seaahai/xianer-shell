@@ -178,7 +178,6 @@ std::string SettingsStore::ToJson(const Settings& s) {
     root["island"] = std::move(island);
 
     JsonValue taskbar = JsonValue::MakeObject();
-    taskbar["transparent"] = JsonValue(s.taskbarTransparent);
     taskbar["hide_mode"] = JsonValue(Utf8FromWide(s.taskbarHideMode == L"auto" ? L"auto" : L"full"));
     root["taskbar"] = std::move(taskbar);
     root["desktop_icons"] = JsonValue(Utf8FromWide(
@@ -305,9 +304,7 @@ bool SettingsStore::FromJson(std::string_view text, Settings& out, std::string* 
     }
 
     if (const JsonValue* taskbar = root.Find("taskbar"); taskbar && taskbar->is_object()) {
-        if (const JsonValue* v = taskbar->Find("transparent"); v && v->is_bool()) {
-            s.taskbarTransparent = v->as_bool();
-        }
+        // 旧版本写入的 transparent 字段已废弃（Win11 任务栏透明化已移除），读取时忽略
         if (const JsonValue* v = taskbar->Find("hide_mode"); v && v->is_string()) {
             const std::wstring w = WideFromUtf8(v->as_string());
             if (w == L"auto" || w == L"full") s.taskbarHideMode = w;

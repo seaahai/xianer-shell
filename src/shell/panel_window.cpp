@@ -1628,9 +1628,6 @@ void PanelWindow::RenderBeautifyDetail(ID2D1DeviceContext* dc, float x0, float x
         y += 36.0f;
         renderOffsetRow(L2, y, R2 - L2, kSurfaceItemIsland, model_->islandSurface);
     } else if (tab == 2) {  // 任务栏
-        RenderToggle(dc, D2D1::RectF(L2, y, R2, y + 48.0f), L"任务栏透明化", model_->taskbarTransparent,
-                     ActToggleTaskbarTransparent);
-        y += 56.0f;
         const wchar_t* const kHideModes[2] = {L"自动隐藏", L"完全隐藏"};
         const int curMode = model_->taskbarHideMode == L"auto" ? 0 : 1;
         renderSegmentRow(L"隐藏方式", y, kHideModes, 2, curMode, ActSetTaskbarHideMode, 0);
@@ -1877,9 +1874,6 @@ void PanelWindow::Execute(int action, int param) {
             break;
         case ActToggleHideTaskbar:
             if (actions_.setHideTaskbar) actions_.setHideTaskbar(!model_->dockHideTaskbar);
-            break;
-        case ActToggleTaskbarTransparent:
-            if (actions_.setTaskbarTransparent) actions_.setTaskbarTransparent(!model_->taskbarTransparent);
             break;
         case ActSetTaskbarHideMode:
             if (actions_.setTaskbarHideMode) actions_.setTaskbarHideMode(param == 0);

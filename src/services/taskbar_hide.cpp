@@ -7,62 +7,6 @@
 #include "platform/log.h"
 
 namespace xs {
-namespace {
-
-// Windows 未公开的窗口合成属性接口（user32!SetWindowCompositionAttribute，Win10/11 均可用）。
-// 用于让任务栏半透明模糊（ACCENT_ENABLE_BLURBEHIND），不改变窗口位置、不影响图标清晰度。
-struct AccentPolicy {
-    DWORD accentState;
-    DWORD accentFlags;
-    DWORD gradientColor;
-    DWORD animationId;
-};
-struct WindowCompositionAttributeData {
-    DWORD attrib;
-    void* data;
-    SIZE_T size;
-};
-constexpr DWORD kAccentDisabled = 0;
-constexpr DWORD kAccentEnableBlurBehind = 3;
-constexpr DWORD kWindowCompositionAttributeAccentPolicy = 19;
-
-using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WindowCompositionAttributeData*);
-SetWindowCompositionAttributeFn GetSetWindowCompositionAttribute() {
-    static SetWindowCompositionAttributeFn fn = [] {
-        HMODULE user32 = GetModuleHandleW(L"user32.dll");
-        return user32 ? reinterpret_cast<SetWindowCompositionAttributeFn>(
-                            GetProcAddress(user32, "SetWindowCompositionAttribute"))
-                      : nullptr;
-    }();
-    return fn;
-}
-
-// 让单个任务栏窗口透明/恢复；返回是否成功。
-bool ApplyWindowTransparency(HWND hwnd, bool on) {
-    if (!IsWindow(hwnd)) return false;
-    if (const auto fn = GetSetWindowCompositionAttribute()) {
-        AccentPolicy policy{};
-        policy.accentState = on ? kAccentEnableBlurBehind : kAccentDisabled;
-        policy.accentFlags = on ? 2 : 0;  // 2 = 绘制所有边（让模糊铺满整个窗口）
-        policy.gradientColor = 0;
-        WindowCompositionAttributeData data{kWindowCompositionAttributeAccentPolicy, &policy, sizeof(policy)};
-        if (fn(hwnd, &data)) return true;
-    }
-    // 兜底：WS_EX_LAYERED 分层窗口整体半透明（图标也会一起变淡，仅在合成接口不可用时使用）
-    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (on) {
-        if ((style & WS_EX_LAYERED) == 0) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        return SetLayeredWindowAttributes(hwnd, 0, 190, LWA_ALPHA) != 0;
-    }
-    if ((style & WS_EX_LAYERED) != 0) {
-        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
-        return true;
-    }
-    return true;
-}
-
-}  // namespace
 
 bool TaskbarOffscreenShift(const RECT& taskbar, const RECT& monitor, LONG* dx, LONG* dy) {
     if (!dx || !dy) return false;
@@ -139,16 +83,6 @@ bool TaskbarHide::SetAutoHide(bool on) {
     return ok;
 }
 
-void TaskbarHide::ApplyTransparency() {
-    int ok = 0;
-    int total = 0;
-    for (const SavedWindow& w : FindTaskbarWindows()) {
-        ++total;
-        if (ApplyWindowTransparency(w.hwnd, wantTransparent_)) ++ok;
-    }
-    log::Line(L"Taskbar: transparent %ls (%d/%d)", wantTransparent_ ? L"on" : L"off", ok, total);
-}
-
 void TaskbarHide::Apply() {
     // 先撤销已应用的隐藏（切换模式或关闭时都要回到可见状态，再按新期望应用）
     if (appliedHidden_) {
@@ -169,7 +103,6 @@ void TaskbarHide::Apply() {
             appliedMode_ = TaskbarHideMode::Full;
         }
     }
-    ApplyTransparency();
 }
 
 bool TaskbarHide::SetHidden(bool hidden, TaskbarHideMode mode) {
@@ -179,15 +112,8 @@ bool TaskbarHide::SetHidden(bool hidden, TaskbarHideMode mode) {
     return appliedHidden_;
 }
 
-bool TaskbarHide::SetTransparent(bool on) {
-    if (wantTransparent_ == on) return true;
-    wantTransparent_ = on;
-    ApplyTransparency();
-    return true;
-}
-
 void TaskbarHide::OnTaskbarRecreated() {
-    // explorer 重启：旧窗口句柄作废，任务栏回到可见且不透明；按期望状态重新应用
+    // explorer 重启：旧窗口句柄作废，任务栏回到可见状态；按期望状态重新应用
     saved_.clear();
     explorerRestarted_ = true;
     appliedHidden_ = false;
@@ -230,7 +156,6 @@ void TaskbarHide::RecoverIfNeeded() {
 
 void TaskbarHide::RestoreAll() {
     wantHidden_ = false;
-    wantTransparent_ = false;
     Apply();
 }
 

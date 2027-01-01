@@ -139,3 +139,9 @@
 - [x] Dock / 灵动岛透明度由三档分段改为滑杆 0..100：可点击轨道或按住拖动实时预览（`ActOpacitySlider` + 面板 `WM_LBUTTONDOWN`/`WM_MOUSEMOVE`/`WM_LBUTTONUP` 拖拽与 `SetCapture`），右侧百分比数值框显示当前值；`SurfaceSettings::opacity` 改为整数 0..100，`settings.json` 写数字，旧值 `opaque/semi/clear` 读取时换算为 100/50/0；`SurfaceOpacityFactor(percent)` 连续换算（0 时不画背景）
 - [x] 桌面图标「隐藏方式」去掉「显示」档，只保留「双击隐藏 / 完全隐藏」；卡片右侧「隐藏图标」开关关闭 = 显示、开启 = 按所选隐藏方式生效（开启默认完全隐藏），内联开关与分段状态同步
 - [x] 本地实测：滑杆拖动/点击数值与 `settings.json` 一致（65/30/40/100）；桌面图标分段与开关切换后 `desktop_icons` 与桌面列表显隐一致；`settings_tests` 通过；测试后设置已还原
+
+## M19 — 移除任务栏透明化
+
+- [x] 实测 Windows 11 26H2（build 26300）系统任务栏由 XAML 渲染，外部进程的常规透明手段全部无效：`SetWindowCompositionAttribute`（blur/acrylic/hostbackdrop，作用于 `Shell_TrayWnd` 与 `Windows.UI.Composition.DesktopWindowContentBridge` 均返回成功但像素零变化）、桥接子窗口 `WS_EX_LAYERED` 分层透明、`DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`、DWM 背景属性均不改变任务栏背景（系统「透明效果」开关只把纯色 28 切到近乎不透明的 33..37）；真透明只能注入 explorer.exe 改 XAML 画刷，按用户决定不做该注入
+- [x] 移除「任务栏透明化」功能：删除面板任务栏卡片右侧的透明化开关与 `ActToggleTaskbarTransparent`、`App::SetTaskbarTransparent`、`TaskbarHide::SetTransparent/transparent()/ApplyTransparency` 及 `SetWindowCompositionAttribute` 相关代码；删除 `Settings::taskbarTransparent` 与 `taskbar.transparent` 写入（旧 `settings.json` 中的 `transparent` 读取时忽略）；任务栏卡片右侧只保留隐藏方式分段（自动隐藏 / 完全隐藏）
+- [x] `settings_tests` 移除透明化断言，新增「不再写出 `transparent` 且旧文件带 `transparent` 可正常读取」用例；本地实测面板任务栏卡片布局与隐藏方式切换正常

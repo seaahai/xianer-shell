@@ -71,7 +71,6 @@ private:
     void SetDockSurface(const SurfaceSettings& style);
     void SetIslandSurface(const SurfaceSettings& style);
     void SetHideTaskbar(bool hide);
-    void SetTaskbarTransparent(bool on);
     void SetTaskbarHideMode(TaskbarHideMode mode);
     void SetDesktopIconsMode(DesktopIconsMode mode);
     void UpdateTaskbarHide();
@@ -106,7 +105,7 @@ private:
     std::wstring applyingSource_;
     WallpaperFit applyingFit_ = WallpaperFit::Fill;
     std::wstring pendingRemoveFile_;  // 移除「当前壁纸」时等切换成功后要删掉的旧副本
-    TaskbarHide taskbarHide_;  // “Dock 代替任务栏”：自动隐藏 / 完全隐藏系统任务栏 + 任务栏透明化
+    TaskbarHide taskbarHide_;  // “Dock 代替任务栏”：自动隐藏 / 完全隐藏系统任务栏
     DesktopIcons desktopIcons_;  // 桌面图标：显示 / 双击隐藏 / 完全隐藏
 };
 

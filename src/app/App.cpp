@@ -195,7 +195,6 @@ int App::Run(int showCmd) {
         // “Dock 代替任务栏”：先修复上次异常退出遗留的屏幕外/隐藏任务栏，再按设置与 Dock 状态应用
         taskbarHide_.RecoverIfNeeded();
         UpdateTaskbarHide();
-        taskbarHide_.SetTransparent(settingsData_.taskbarTransparent);
         // 桌面图标：先恢复上次异常退出遗留的隐藏状态，再按设置应用
         desktopIcons_.RecoverIfNeeded();
         desktopIcons_.SetMode(DesktopIconsModeFromName(settingsData_.desktopIcons));
@@ -280,7 +279,6 @@ void App::InitPanel() {
     PanelActions actions;
     actions.setDockVisible = [this](bool visible) { SetDockVisible(visible); };
     actions.setHideTaskbar = [this](bool hide) { SetHideTaskbar(hide); };
-    actions.setTaskbarTransparent = [this](bool on) { SetTaskbarTransparent(on); };
     actions.setTaskbarHideMode = [this](bool autoHide) {
         SetTaskbarHideMode(autoHide ? TaskbarHideMode::Auto : TaskbarHideMode::Full);
     };
@@ -453,14 +451,6 @@ void App::UpdateTaskbarHide() {
     const bool want = settingsData_.dockHideTaskbar && dock_ && dock_->visible();
     const TaskbarHideMode mode = settingsData_.taskbarHideMode == L"auto" ? TaskbarHideMode::Auto : TaskbarHideMode::Full;
     taskbarHide_.SetHidden(want, mode);
-}
-
-void App::SetTaskbarTransparent(bool on) {
-    settingsData_.taskbarTransparent = on;
-    taskbarHide_.SetTransparent(on);
-    MarkSettingsDirty();
-    log::Line(L"Taskbar: transparent setting -> %ls", on ? L"on" : L"off");
-    if (panel_) panel_->Refresh();
 }
 
 void App::SetTaskbarHideMode(TaskbarHideMode mode) {
@@ -880,7 +870,7 @@ void App::ShowTrayMenu() {
 }
 
 void App::Shutdown() {
-    // 先把系统任务栏还回来（可见且不透明）、桌面图标恢复显示，再拆其它资源
+    // 先把系统任务栏还回来（可见）、桌面图标恢复显示，再拆其它资源
     taskbarHide_.RestoreAll();
     desktopIcons_.Shutdown();
     panel_.reset();
@@ -931,8 +921,8 @@ LRESULT App::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_DISPLAYCHANGE) {
-        // 分辨率/显示器变化会把任务栏窗口摆回新屏幕：重新应用隐藏与透明化
-        if (taskbarHide_.hidden() || taskbarHide_.transparent() || settingsData_.taskbarTransparent) {
+        // 分辨率/显示器变化会把任务栏窗口摆回新屏幕：重新应用隐藏
+        if (taskbarHide_.hidden() || settingsData_.dockHideTaskbar) {
             taskbarHide_.Reapply();
         }
         // 继续走 DefWindowProc，不吞掉消息

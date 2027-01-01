@@ -56,7 +56,6 @@ struct Settings {
     std::wstring islandMonitor;       // 灵动岛所在显示器设备名（空 = 主显示器）
     SurfaceSettings dockSurface;      // Dock 透明度与位置偏移
     SurfaceSettings islandSurface;    // 灵动岛透明度与位置偏移
-    bool taskbarTransparent = false;  // 任务栏透明化（半透明模糊）
     // 隐藏任务栏方式（dockHideTaskbar 开启时生效）：auto 自动隐藏 | full 完全隐藏（Dock 代替）
     std::wstring taskbarHideMode = L"full";
     // 桌面图标：show 显示 | doubleclick 双击隐藏（双击桌面空白处切换）| hidden 完全隐藏
