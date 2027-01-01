@@ -93,3 +93,10 @@
 - [x] The modal closes via its × button, Esc, or a click on the dimmed backdrop; switching views / paging / searching closes it; grid, sort, paging and search-clear hit targets are disabled while it is open
 - [x] Home carousel bottom gradient scrim removed (wallpaper runs edge to edge behind the small `#id-xianer.vip` caption)
 
+## M12 — No sort bar; 4K download goes through the website's quota link
+
+- [x] 热门 / 最新 / 收藏 sort pills removed from 在线壁纸; the grid moves up under the top bar (grid top 84, search summary row moves to y 54..78)
+- [x] 「下载 4K 原图」 no longer downloads/copies the attachment directly: `wall-api.php` now returns per item `dl4k` — the site's own signed `?xianer_vip=ID&k=...` link (empty when no 4K link is configured) — plus a top-level `quota { left, limit, msg, vip }`. The bearer token (device login) is sent with page requests so the quota matches the logged-in website account (IP otherwise)
+- [x] Clicking 下载 4K 原图 opens that link in the default browser: the site checks and consumes today's quota, records stats and 302s to the real 4K URL; the modal shows 今日 4K 原图剩余 N 次 (decremented locally after opening) and blocks with the site's quota message when 0; a wallpaper without a 4K link shows 这张壁纸没有配置 4K 原图下载链接
+- [x] Local `SaveOriginal` worker job / Downloads folder copy removed
+

@@ -10,6 +10,7 @@ struct OnlineWallpaper {
     std::wstring title;
     std::wstring thumbUrl;
     std::wstring fullUrl;
+    std::wstring dl4kUrl;  // 网站 4K 原图下载签名链接（?xianer_vip=ID&k=...，空 = 没配置 4K 原图）
     int width = 0;
     int height = 0;
 };
@@ -18,6 +19,11 @@ struct LibraryPage {
     int page = 0;
     int pages = 0;
     int total = 0;
+    // 今日 4K 原图 / 直链下载次数（网站同一张计数表）：left < 0 = 服务端未提供
+    int quotaLeft = -1;
+    int quotaLimit = 0;
+    std::wstring quotaMsg;
+    std::wstring quotaVipUrl;
     std::vector<OnlineWallpaper> items;
 };
 
@@ -29,7 +35,8 @@ std::wstring LibraryBaseUrl();
 std::wstring BuildLibraryUrl(const std::wstring& baseUrl, int page, int perPage, const std::wstring& sort,
                              const std::wstring& query = L"", bool featured = false);
 
-// 解析上面接口的 JSON：{ page, pages, total, items: [{ id, title, thumb, full, width, height }] }
+// 解析上面接口的 JSON：{ page, pages, total, quota: { left, limit, msg, vip },
+//   items: [{ id, title, thumb, full, width, height, dl4k }] }
 bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* error = nullptr);
 
 }  // namespace xs

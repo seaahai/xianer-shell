@@ -92,6 +92,13 @@ bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* e
     if (page.page < 1) page.page = 1;
     if (page.pages < 1) page.pages = 1;
 
+    if (const JsonValue* quota = root.Find("quota"); quota && quota->is_object()) {
+        if (const JsonValue* v = quota->Find("left"); v && v->is_number()) page.quotaLeft = static_cast<int>(v->as_number());
+        if (const JsonValue* v = quota->Find("limit"); v && v->is_number()) page.quotaLimit = static_cast<int>(v->as_number());
+        if (const JsonValue* v = quota->Find("msg"); v && v->is_string()) page.quotaMsg = WideFromUtf8(v->as_string());
+        if (const JsonValue* v = quota->Find("vip"); v && v->is_string()) page.quotaVipUrl = WideFromUtf8(v->as_string());
+    }
+
     if (const JsonValue* items = root.Find("items"); items && items->is_array()) {
         for (const JsonValue& entry : items->items()) {
             if (!entry.is_object()) continue;
@@ -109,6 +116,9 @@ bool ParseLibraryPage(const std::string& json, LibraryPage& out, std::wstring* e
                 w.thumbUrl = WideFromUtf8(thumb->as_string());
             } else {
                 w.thumbUrl = w.fullUrl;
+            }
+            if (const JsonValue* dl = entry.Find("dl4k"); dl && dl->is_string()) {
+                w.dl4kUrl = WideFromUtf8(dl->as_string());
             }
             if (const JsonValue* v = entry.Find("width"); v && v->is_number()) w.width = static_cast<int>(v->as_number());
             if (const JsonValue* v = entry.Find("height"); v && v->is_number()) w.height = static_cast<int>(v->as_number());

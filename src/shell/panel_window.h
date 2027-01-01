@@ -77,14 +77,13 @@ private:
         ActSearchSubmit,
         ActSearchClear,
         ActTopLogin,      // 顶栏登录入口：未登录发起登录 / 等待时取消 / 已登录跳到桌面美化
-        ActSetSort,
         ActPrevPage,
         ActNextPage,
         ActReload,
         ActPickCard,      // 在线壁纸卡片：打开壁纸详情弹层
         ActDetailClose,   // 详情弹层：关闭
         ActApplyDetail,   // 详情弹层：设为壁纸
-        ActDownloadDetail,// 详情弹层：下载 4K 原图 / 打开文件夹
+        ActDownloadDetail,// 详情弹层：打开网站 4K 原图下载链接（消耗网站每日次数）
         ActApplyHero,     // 轮播大图上的「设为壁纸」
         ActHeroPrev,
         ActHeroNext,
@@ -105,7 +104,7 @@ private:
         ActLogout,
     };
 
-    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchFile, SaveOriginal, StartLogin, PollLogin, FetchMe, RevokeLogin };
+    enum class JobKind { FetchPage, FetchThumb, DownloadFull, FetchHero, FetchFile, StartLogin, PollLogin, FetchMe, RevokeLogin };
 
     struct Hot {
         D2D1_RECT_F rect{};
@@ -199,7 +198,6 @@ private:
     void RenderOnline(ID2D1DeviceContext* dc);
     void RenderDetail(ID2D1DeviceContext* dc);
     void RenderHero(ID2D1DeviceContext* dc);
-    void RenderSortPills(ID2D1DeviceContext* dc, float y);
     void RenderLocal(ID2D1DeviceContext* dc);
     void RenderBeautify(ID2D1DeviceContext* dc);
     void RenderAccountBar(ID2D1DeviceContext* dc, float x0, float x1, float y);
@@ -241,8 +239,6 @@ private:
     WorkerResult DownloadJob(const WorkerJob& job) const;
     // 轮播大图：下载原图（与 DownloadJob 同一缓存文件）并解码为 ≤1600 边的像素
     WorkerResult FetchHeroJob(const WorkerJob& job) const;
-    // 「下载 4K 原图」：下载到缓存后复制到 下载\Xianer壁纸\ 下，r.path 返回最终文件路径
-    WorkerResult SaveOriginalJob(const WorkerJob& job) const;
     // 本地文件解码为预览像素（≤2048 边）
     WorkerResult FetchFileJob(const WorkerJob& job) const;
     // 把缩略图像素插入图集并记入缩略图 LRU（超出条数时移除最久未用的一项）
@@ -336,8 +332,8 @@ private:
     std::wstring detailFullUrl_;
     int detailW_ = 0;
     int detailH_ = 0;
-    int detailBusy_ = 0;            // 0 空闲 / 1 正在设为壁纸 / 2 正在保存原图
-    std::wstring detailSavedPath_;  // 「下载 4K 原图」保存后的文件路径（空 = 还没下载过）
+    std::wstring detailDl4k_;       // 该壁纸的网站 4K 原图下载链接（空 = 未配置）
+    int detailBusy_ = 0;            // 0 空闲 / 1 正在设为壁纸
     std::wstring detailNotice_;     // 弹层底部状态文字
     bool detailNoticeErr_ = false;
     std::wstring statusText_;

@@ -60,7 +60,6 @@ constexpr size_t kMaxThumbBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxDownloadBytes = 48 * 1024 * 1024;
 
 const wchar_t* const kSortIds[] = {L"yesterday", L"newest", L"favs"};
-const wchar_t* const kSortLabels[] = {L"热门", L"最新", L"收藏"};
 
 D2D1_COLOR_F Rgba(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
 D2D1_COLOR_F White(float a) { return D2D1::ColorF(1.0f, 1.0f, 1.0f, a); }
@@ -111,36 +110,6 @@ bool FileNonEmpty(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data{};
     return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) && data.nFileSizeHigh == 0 &&
            data.nFileSizeLow > 0;
-}
-
-// 「下载 4K 原图」的目标目录：下载\Xianer壁纸（不存在则创建）；失败返回空串
-std::wstring WallpaperSaveDir() {
-    PWSTR raw = nullptr;
-    std::wstring base;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &raw)) && raw) {
-        base = raw;
-        CoTaskMemFree(raw);
-    }
-    if (base.empty()) return {};
-    const std::wstring dir = base + L"\\Xianer壁纸";
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    return dir;
-}
-
-// 文件名里去掉 Windows 不允许的字符，裁剪长度，避免空名
-std::wstring SafeFileStem(const std::wstring& title, long long id) {
-    std::wstring out;
-    for (wchar_t ch : title) {
-        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' || ch == L'<' ||
-            ch == L'>' || ch == L'|' || ch < 0x20) {
-            continue;
-        }
-        out.push_back(ch);
-        if (out.size() >= 48) break;
-    }
-    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
-    if (out.empty()) out = L"xianer";
-    return out + L"_" + std::to_wstring(id);
 }
 
 long long NowUnixSec() {
@@ -420,7 +389,7 @@ void PanelWindow::ShowView(View view) {
         detailOpen_ = false;
         detailIndex_ = -1;
         detailId_ = 0;
-        detailSavedPath_.clear();
+        detailDl4k_.clear();
         detailNotice_.clear();
         detailNoticeErr_ = false;
         detailBusy_ = 0;
@@ -588,7 +557,7 @@ PanelWindow::GridMetrics PanelWindow::ComputeGrid() const {
     const float inner = uiW_ - g.gx * 2.0f;
     g.cw = (inner - g.gapX * static_cast<float>(g.cols - 1)) / static_cast<float>(g.cols);
     g.ch = g.cw * 10.0f / 16.0f;
-    const float gridTop = 104.0f;  // 排序胶囊行（60..92）之下
+    const float gridTop = 84.0f;   // 顶栏（16..52）之下（排序行已去掉）
     g.gy = gridTop;
     const float gridBottom = uiH_ - 96.0f;
     g.rows = std::clamp(static_cast<int>((gridBottom - gridTop + g.gapY) / (g.ch + g.gapY)), 1, 4);
@@ -772,20 +741,19 @@ void PanelWindow::RenderHome(ID2D1DeviceContext* dc) {
 }
 
 // ---------------------------------------------------------------------------
-// 在线壁纸视图：与 xianer.vip 网站同款的 4 列卡片网格（+ 排序 / 搜索 / 分页）
+// 在线壁纸视图：与 xianer.vip 网站同款的 4 列纯封面卡片网格（+ 搜索 / 分页）
 // ---------------------------------------------------------------------------
 
 void PanelWindow::RenderOnline(ID2D1DeviceContext* dc) {
     const GridMetrics g = ComputeGrid();
-    RenderSortPills(dc, 60.0f);
     if (searchActive_) {
         wchar_t buf[160]{};
         _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"搜索 “%ls” · 共 %d 张", searchQuery_.c_str(), page_.total);
-        Label(dc, buf, D2D1::RectF(g.gx + 292.0f, 60.0f, g.gx + 712.0f, 92.0f), 13.0f, 500, ColInk(),
+        Label(dc, buf, D2D1::RectF(g.gx, 54.0f, g.gx + 420.0f, 78.0f), 13.0f, 500, ColInk(),
               DWRITE_TEXT_ALIGNMENT_LEADING);
-        const D2D1_RECT_F clear = D2D1::RectF(g.gx + 724.0f, 62.0f, g.gx + 804.0f, 90.0f);
+        const D2D1_RECT_F clear = D2D1::RectF(g.gx + 432.0f, 52.0f, g.gx + 512.0f, 78.0f);
         const int h = detailOpen_ ? -1 : AddHot(clear, ActSearchClear, 0, true);
-        FillRound(dc, clear, 14.0f, h == hovered_ ? White(0.14f) : White(0.07f));
+        FillRound(dc, clear, 13.0f, h == hovered_ ? White(0.14f) : White(0.07f));
         Label(dc, L"清除", clear, 12.0f, 400, ColMuted(), DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
@@ -975,6 +943,9 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
     if (detailW_ > 0 && detailH_ > 0) {
         sub += L" · " + std::to_wstring(detailW_) + L" × " + std::to_wstring(detailH_);
     }
+    if (page_.quotaLeft >= 0) {
+        sub += L" · 今日 4K 原图剩余 " + std::to_wstring(page_.quotaLeft) + L" 次";
+    }
     const bool hasNotice = !detailNotice_.empty();
     if (hasNotice) sub += L" · " + detailNotice_;
     Label(dc, FitText(sub, infoW, 11.0f),
@@ -982,18 +953,16 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
           hasNotice ? (detailNoticeErr_ ? ColErr() : Rgba(0.62f, 0.82f, 0.68f, 1.0f)) : White(0.55f),
           DWRITE_TEXT_ALIGNMENT_LEADING);
 
-    // 按钮：设为壁纸 / 下载 4K 原图（保存过之后变成「打开文件夹」）
+    // 按钮：设为壁纸 / 下载 4K 原图（打开网站同款 4K 原图下载链接，由网站扣每日次数）
     const float by = my + mh - barH + (barH - 38.0f) * 0.5f;
     const D2D1_RECT_F dl = D2D1::RectF(mx + mw - 18.0f - 132.0f, by, mx + mw - 18.0f, by + 38.0f);
     const D2D1_RECT_F set = D2D1::RectF(dl.left - 10.0f - 108.0f, by, dl.left - 10.0f, by + 38.0f);
     {
-        const bool saved = !detailSavedPath_.empty() && FileNonEmpty(detailSavedPath_);
-        const std::wstring dlLabel =
-            detailBusy_ == 2 ? L"下载中…" : (saved ? L"打开文件夹" : L"下载 4K 原图");
         const int h1 = AddHot(dl, ActDownloadDetail, 0, detailBusy_ == 0);
         FillRound(dc, dl, 12.0f, h1 == hovered_ ? White(0.18f) : White(0.10f));
         StrokeRound(dc, dl, 12.0f, White(0.14f), 1.0f);
-        Label(dc, dlLabel, dl, 12.0f, 500, detailBusy_ == 2 ? White(0.55f) : White(0.92f),
+        const bool has4k = !detailDl4k_.empty();
+        Label(dc, L"下载 4K 原图", dl, 12.0f, 500, has4k ? White(0.92f) : White(0.45f),
               DWRITE_TEXT_ALIGNMENT_CENTER);
 
         const int h2 = AddHot(set, ActApplyDetail, 0, detailBusy_ == 0);
@@ -1006,19 +975,6 @@ void PanelWindow::RenderDetail(ID2D1DeviceContext* dc) {
     // 弹层本体吞掉点击（点在图/空白处不关闭），弹层外点遮罩关闭（顶栏区域除外）
     AddHot(modal, ActNone, 0, true);
     AddHot(D2D1::RectF(0.0f, kTopBar, uiW_, uiH_), ActDetailClose, 0, true);
-}
-
-void PanelWindow::RenderSortPills(ID2D1DeviceContext* dc, float y) {
-    const float gx = 24.0f;
-    for (int i = 0; i < 3; ++i) {
-        const float x = gx + static_cast<float>(i) * 92.0f;
-        const D2D1_RECT_F tab = D2D1::RectF(x, y, x + 84.0f, y + 32.0f);
-        const int h = detailOpen_ ? -1 : AddHot(tab, ActSetSort, i, true);
-        const bool sel = i == sortIndex_;
-        FillRound(dc, tab, 16.0f, sel ? White(0.14f) : (h == hovered_ ? White(0.10f) : White(0.06f)));
-        Label(dc, kSortLabels[i], tab, 13.0f, sel ? 600 : 400, sel ? White(0.95f) : ColInk(),
-              DWRITE_TEXT_ALIGNMENT_CENTER);
-    }
 }
 
 void PanelWindow::RenderHero(ID2D1DeviceContext* dc) {
@@ -1563,12 +1519,6 @@ void PanelWindow::Execute(int action, int param) {
                 StartLoginFlow();
             }
             break;
-        case ActSetSort:
-            if (param >= 0 && param < 3 && param != sortIndex_) {
-                sortIndex_ = param;
-                LoadPage(1);
-            }
-            break;
         case ActPrevPage:
             if (page_.page > 1 && !pageLoading_) LoadPage(page_.page - 1);
             break;
@@ -1923,7 +1873,7 @@ void PanelWindow::LoadPage(int page) {
         detailOpen_ = false;
         detailIndex_ = -1;
         detailId_ = 0;
-        detailSavedPath_.clear();
+        detailDl4k_.clear();
         detailNotice_.clear();
         detailNoticeErr_ = false;
         detailBusy_ = 0;
@@ -1941,8 +1891,7 @@ void PanelWindow::LoadPage(int page) {
         std::lock_guard lk(workerMutex_);
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
                                    [](const WorkerJob& j) {
-                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero &&
-                                              j.kind != JobKind::SaveOriginal;
+                                       return j.kind != JobKind::DownloadFull && j.kind != JobKind::FetchHero;
                                    }),
                     jobs_.end());
     }
@@ -1967,10 +1916,10 @@ void PanelWindow::PickCard(int index) {
     detailId_ = w.id;
     detailTitle_ = w.title;
     detailFullUrl_ = w.fullUrl;
+    detailDl4k_ = w.dl4kUrl;
     detailW_ = w.width;
     detailH_ = w.height;
     detailBusy_ = 0;
-    detailSavedPath_.clear();
     detailNotice_.clear();
     detailNoticeErr_ = false;
     statusText_.clear();
@@ -1982,7 +1931,7 @@ void PanelWindow::CloseDetail() {
     detailOpen_ = false;
     detailIndex_ = -1;
     detailId_ = 0;
-    detailSavedPath_.clear();
+    detailDl4k_.clear();
     detailNotice_.clear();
     detailNoticeErr_ = false;
     detailBusy_ = 0;
@@ -2020,23 +1969,25 @@ void PanelWindow::ApplyDetail() {
 
 void PanelWindow::DownloadDetail() {
     if (!detailOpen_ || detailBusy_ != 0 || detailId_ == 0) return;
-    if (!detailSavedPath_.empty() && FileNonEmpty(detailSavedPath_)) {
-        // 已经保存过：打开所在文件夹并选中该文件
-        const std::wstring args = L"/select,\"" + detailSavedPath_ + L"\"";
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    if (detailDl4k_.empty()) {
+        detailNotice_ = L"这张壁纸没有配置 4K 原图下载链接";
+        detailNoticeErr_ = true;
+        Render();
         return;
     }
-    detailBusy_ = 2;
-    detailNotice_ = L"正在下载 4K 原图…";
+    if (page_.quotaLeft == 0) {
+        detailNotice_ = page_.quotaMsg.empty() ? L"今天的下载次数已用完，明天再来。" : page_.quotaMsg;
+        detailNoticeErr_ = true;
+        Render();
+        return;
+    }
+    // 打开网站详情页「下载所有4K原图」用的同一条签名链接：由网站校验并扣今日次数，再 302 到真实 4K 地址
+    ShellExecuteW(nullptr, L"open", detailDl4k_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (page_.quotaLeft > 0) --page_.quotaLeft;
     detailNoticeErr_ = false;
-    WorkerJob job;
-    job.kind = JobKind::SaveOriginal;
-    job.gen = pageGen_;
-    job.index = -1;
-    job.id = detailId_;
-    job.title = detailTitle_;
-    job.url = detailFullUrl_;
-    PushJob(std::move(job));
+    detailNotice_ = L"已打开 4K 原图下载链接";
+    if (page_.quotaLeft >= 0) detailNotice_ += L"，今日剩余 " + std::to_wstring(page_.quotaLeft) + L" 次";
+    log::Line(L"Library: open 4k link id=%lld left=%d", detailId_, page_.quotaLeft);
     Render();
 }
 
@@ -2180,9 +2131,6 @@ void PanelWindow::WorkerMain() {
             case JobKind::FetchHero:
                 r = FetchHeroJob(job);
                 break;
-            case JobKind::SaveOriginal:
-                r = SaveOriginalJob(job);
-                break;
             case JobKind::FetchFile:
                 r = FetchFileJob(job);
                 break;
@@ -2239,7 +2187,10 @@ PanelWindow::WorkerResult PanelWindow::FetchPageJob(const WorkerJob& job) const 
     WorkerResult r;
     r.kind = job.kind;
     r.gen = job.gen;
-    const HttpResult http = HttpGet(job.url, kMaxPageBytes);
+    // 已登录时带 Bearer 令牌：接口按登录用户返回今日下载次数（与网站登录后的口径一致）
+    HttpOptions opts;
+    opts.bearer = LoadAccountToken();
+    const HttpResult http = HttpRequest(job.url, opts, kMaxPageBytes);
     if (!http.ok) {
         r.error = http.error.empty() ? L"网络请求失败" : http.error;
         return r;
@@ -2376,29 +2327,6 @@ PanelWindow::WorkerResult PanelWindow::FetchHeroJob(const WorkerJob& job) const 
         return r;
     }
     r.image = std::move(px);
-    return r;
-}
-
-PanelWindow::WorkerResult PanelWindow::SaveOriginalJob(const WorkerJob& job) const {
-    // 先下载到缓存（与设为壁纸/预览共用同一份原图），再复制到「下载 / Xianer壁纸」目录
-    WorkerResult r = DownloadJob(job);
-    if (!r.error.empty()) return r;
-    const std::wstring dir = WallpaperSaveDir();
-    if (dir.empty()) {
-        r.error = L"找不到下载目录";
-        return r;
-    }
-    std::wstring ext = L".jpg";
-    const size_t dot = r.path.find_last_of(L'.');
-    const size_t slash = r.path.find_last_of(L"\\/");
-    if (dot != std::wstring::npos && slash != std::wstring::npos && dot > slash) ext = r.path.substr(dot);
-    const std::wstring dest = dir + L"\\" + SafeFileStem(job.title, job.id) + ext;
-    if (!CopyFileW(r.path.c_str(), dest.c_str(), FALSE)) {
-        r.error = L"无法保存到下载目录";
-        return r;
-    }
-    r.path = dest;
-    log::Line(L"Library: saved original %lld -> '%ls'", job.id, dest.c_str());
     return r;
 }
 
@@ -2641,21 +2569,6 @@ void PanelWindow::OnWorkerResults() {
                                          .id == r.id;
                 if (current) needRender = true;
                 if (detailOpen_ && r.id == detailId_) needRender = true;
-                break;
-            }
-            case JobKind::SaveOriginal: {
-                if (detailOpen_ && detailBusy_ == 2 && r.id == detailId_) {
-                    detailBusy_ = 0;
-                    needRender = true;
-                    if (r.error.empty()) {
-                        detailSavedPath_ = r.path;
-                        detailNotice_ = L"已保存：" + r.path;
-                        detailNoticeErr_ = false;
-                    } else {
-                        detailNotice_ = r.error;
-                        detailNoticeErr_ = true;
-                    }
-                }
                 break;
             }
             case JobKind::FetchFile: {
