@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace xs {
 
@@ -19,6 +20,12 @@ HWND FindTopLevelWindowForExe(const std::wstring& exePath);
 
 // 按窗口标题精确查找顶层可见窗口（不区分大小写）；找不到返回 nullptr。
 HWND FindTopLevelWindowByTitle(const std::wstring& title);
+
+// 列出某个 Dock 项对应的全部应用顶层窗口（按 Z 序、去重；悬停预览用，多窗口全部返回）：
+// id 为镜像项 id（"hwnd:<hex>" 或 AUMID），iconSource 为图标解析名（shell:AppsFolder\<aumid> 或 exe 路径），
+// name 为显示名兜底（按 exe 名 / 窗口标题匹配）。找不到返回空。
+std::vector<HWND> FindPreviewWindows(const std::wstring& id, const std::wstring& iconSource,
+                                     const std::wstring& name);
 
 // 类似任务栏点击：最小化的窗口还原并置前；当前前台窗口最小化；其它窗口置前。
 // 返回是否确认切换/最小化成功。

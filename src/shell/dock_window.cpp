@@ -39,6 +39,8 @@ constexpr float kIconFill = 0.78f;  // 图标在方块内的占比（没有底�
 
 constexpr UINT_PTR kAnimTimerId = 1;
 constexpr UINT kAnimIntervalMs = 16;
+constexpr UINT_PTR kPreviewTimerId = 2;
+constexpr UINT kPreviewDelayMs = 450;  // 鼠标悬停多久后弹出窗口预览
 constexpr UINT kMsgIconReady = WM_APP + 100;
 constexpr UINT kMsgAppBar = WM_APP + 101;
 
@@ -80,6 +82,8 @@ DockWindow::~DockWindow() {
     StopIconLoader();
     if (animTimer_ && hwnd_) KillTimer(hwnd_, animTimer_);
     animTimer_ = 0;
+    if (previewTimer_ && hwnd_) KillTimer(hwnd_, previewTimer_);
+    previewTimer_ = 0;
 
     // 先拆视觉与图集纹理，再释放渲染器
     for (auto& it : items_) it.surface.Destroy();
@@ -213,9 +217,9 @@ void DockWindow::RebuildModel() {
         }
         return false;
     };
-    auto takeOldTray = [&oldItems](const std::wstring& id, Item& out) {
+    auto takeOldTrayToggle = [&oldItems](Item& out) {
         for (auto& old : oldItems) {
-            if (old.tray && old.id == id) {
+            if (old.trayToggle) {
                 out = std::move(old);
                 return true;
             }
@@ -290,30 +294,30 @@ void DockWindow::RebuildModel() {
     }
     if (!running.empty()) running.front().separatorBefore = true;
 
-    // 托盘区：列表顺序保持（应用图标在前、系统按钮在后），不参与固定项去重
-    std::vector<Item> tray;
-    tray.reserve(trayItems_.size());
-    for (const auto& spec : trayItems_) {
-        Item it;
-        takeOldTray(spec.id, it);
-        it.name = spec.name;
-        it.path = spec.iconSource;
-        it.id = spec.id;
-        it.glyph = spec.glyph;
-        it.running = false;
-        it.tray = true;
-        it.start = false;
-        it.showDesktop = false;
-        it.w = kTile;
-        it.separatorBefore = false;
-        tray.push_back(std::move(it));
+    // 托盘区不再平铺：整个托盘（表情/输入法/网络/音量…）收进 Dock 右侧一个「上拉框」按钮
+    bool hasTrayToggle = false;
+    Item trayToggle;
+    if (!trayItems_.empty()) {
+        hasTrayToggle = true;
+        takeOldTrayToggle(trayToggle);
+        trayToggle.name = L"托盘";
+        trayToggle.path.clear();
+        trayToggle.id.clear();
+        trayToggle.glyph.clear();
+        trayToggle.running = false;
+        trayToggle.tray = false;
+        trayToggle.start = false;
+        trayToggle.trayToggle = true;
+        trayToggle.showDesktop = false;
+        trayToggle.separatorBefore = true;
+        trayToggle.w = kTile;
     }
-    if (!tray.empty()) tray.front().separatorBefore = true;
 
-    // 「开始」磁贴（替代任务栏的开始按钮）：固定放最左，点击打开/关闭系统开始菜单
+    // 最左 9 宫格按钮（替代任务栏开始按钮）：点击打开/关闭启动台
     Item start;
-    start.name = L"开始";
+    start.name = L"启动台";
     start.start = true;
+    start.trayToggle = false;
     start.separatorBefore = false;
     start.w = kTile;
 
@@ -324,11 +328,11 @@ void DockWindow::RebuildModel() {
     peek.separatorBefore = false;
     peek.w = kShowDesktopW;
 
-    items_.reserve(pinned.size() + running.size() + tray.size() + 2);
+    items_.reserve(pinned.size() + running.size() + (hasTrayToggle ? 1 : 0) + 2);
     items_.push_back(std::move(start));
     for (auto& it : pinned) items_.push_back(std::move(it));
     for (auto& it : running) items_.push_back(std::move(it));
-    for (auto& it : tray) items_.push_back(std::move(it));
+    if (hasTrayToggle) items_.push_back(std::move(trayToggle));
     items_.push_back(std::move(peek));
 
     // 依次排位：开始 + 固定区 +（分隔线 + 镜像区）+ 托盘区 + 显示桌面
@@ -562,25 +566,52 @@ bool DockWindow::RenderItemTile(size_t index) {
         return it.surface.EndDraw();
     }
 
-    // 图标没有底块背景（只保留悬停放大）；「开始」磁贴同样是浮在背景上的 2×2 圆角方块
-    // 「开始」磁贴：2×2 圆角方块（矢量绘制，不需要图标提取）
+    // 图标没有底块背景（只保留悬停放大）；最左「启动台」按钮是 3×3 九宫格（矢量绘制，不需要图标提取）
     if (it.start) {
         const float H = static_cast<float>(it.surface.height());
-        const float unit = std::min(C, H) * 0.14f;
-        const float gapR = unit * 0.34f;
-        const float total = unit * 2.0f + gapR;
+        const float unit = std::min(C, H) * 0.118f;
+        const float gapR = unit * 0.30f;
+        const float total = unit * 3.0f + gapR * 2.0f;
         const float ox = (C - total) * 0.5f;
         const float oy = (H - total) * 0.5f;
-        brush->SetColor(D2D1::ColorF(0.42f, 0.62f, 1.0f, 0.95f));
-        for (int gy = 0; gy < 2; ++gy) {
-            for (int gx = 0; gx < 2; ++gx) {
-                const float r = unit * 0.28f;
+        const bool hot = static_cast<int>(index) == hovered_;
+        brush->SetColor(D2D1::ColorF(0.42f, 0.62f, 1.0f, hot ? 1.0f : 0.95f));
+        for (int gy = 0; gy < 3; ++gy) {
+            for (int gx = 0; gx < 3; ++gx) {
+                const float r = unit * 0.30f;
                 D2D1_ROUNDED_RECT q = D2D1::RoundedRect(
                     D2D1::RectF(ox + gx * (unit + gapR), oy + gy * (unit + gapR),
                                 ox + gx * (unit + gapR) + unit, oy + gy * (unit + gapR) + unit),
                     r, r);
                 dc->FillRoundedRectangle(&q, brush.Get());
             }
+        }
+        return it.surface.EndDraw();
+    }
+
+    // 托盘「上拉框」按钮：向上尖角（chevron-up），展开时高亮
+    if (it.trayToggle) {
+        const float H = static_cast<float>(it.surface.height());
+        const float w = C * 0.17f;
+        const float hh = C * 0.085f;
+        const bool hot = static_cast<int>(index) == hovered_ || trayPanelOpen_;
+        const float cx = C * 0.5f;
+        const float cy = H * 0.5f + hh * 0.5f;
+        brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.95f : 0.68f));
+        ComPtr<ID2D1StrokeStyle> strokeStyle;
+        ID2D1Factory1* factory = renderer_ ? renderer_->d2dFactory() : nullptr;
+        if (factory &&
+            SUCCEEDED(factory->CreateStrokeStyle(
+                D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                            D2D1_LINE_JOIN_ROUND, 10.0f),
+                nullptr, 0, strokeStyle.Put()))) {
+            dc->DrawLine(D2D1::Point2F(cx - w, cy + hh), D2D1::Point2F(cx, cy - hh), brush.Get(), C * 0.06f,
+                         strokeStyle.Get());
+            dc->DrawLine(D2D1::Point2F(cx, cy - hh), D2D1::Point2F(cx + w, cy + hh), brush.Get(), C * 0.06f,
+                         strokeStyle.Get());
+        } else {
+            dc->DrawLine(D2D1::Point2F(cx - w, cy + hh), D2D1::Point2F(cx, cy - hh), brush.Get(), C * 0.06f);
+            dc->DrawLine(D2D1::Point2F(cx, cy - hh), D2D1::Point2F(cx + w, cy + hh), brush.Get(), C * 0.06f);
         }
         return it.surface.EndDraw();
     }
@@ -678,13 +709,83 @@ void DockWindow::SetHover(int index) {
         }
         items_[static_cast<size_t>(i)].target = t;
     }
-    // 显示桌面窄条不放大，但悬停要加亮：状态变化时重绘这两块窄条表面（输入驱动，静止零重绘）
+    // 悬停预览：图标停留达延迟才弹出；换到别的项先收起旧预览，鼠标离开 Dock 交给预览窗口按光标自行收起
+    CancelPreviewTimer();
+    if (trayPanelOpen_) {
+        // 托盘上拉框开着时不弹窗口预览（两个浮层不叠在一起）
+        previewIdx_ = -1;
+    } else if (index >= 0 && index < static_cast<int>(items_.size())) {
+        const Item& it = items_[static_cast<size_t>(index)];
+        const bool previewable = it.running || (!it.tray && !it.start && !it.showDesktop && !it.trayToggle);
+        if (previewable) {
+            if (previewShownIdx_ != index) {
+                if (previewShownIdx_ != -1) HidePreviewNow();
+                previewIdx_ = index;
+                previewTimer_ = SetTimer(hwnd_, kPreviewTimerId, kPreviewDelayMs, nullptr);
+                if (previewTimer_ == 0) {
+                    previewIdx_ = -1;
+                    ShowPreviewFor(index);
+                }
+            }
+        } else if (previewShownIdx_ != -1) {
+            HidePreviewNow();
+        }
+    } else {
+        // index == -1：鼠标离开 Dock 窗口；已显示的预览保持，由预览窗口按光标位置决定何时收起
+        previewIdx_ = -1;
+    }
+    // 显示桌面窄条 / 托盘按钮不参与波浪放大，但悬停要加亮：状态变化时重绘这两块表面（输入驱动，静止零重绘）
     for (int i : {oldHovered, hovered_}) {
-        if (i >= 0 && i < static_cast<int>(items_.size()) && items_[static_cast<size_t>(i)].showDesktop) {
+        if (i >= 0 && i < static_cast<int>(items_.size()) &&
+            (items_[static_cast<size_t>(i)].showDesktop || items_[static_cast<size_t>(i)].trayToggle)) {
             RenderItemTile(static_cast<size_t>(i));
         }
     }
     StartAnimation();
+}
+
+void DockWindow::CancelPreviewTimer() {
+    if (previewTimer_ && hwnd_) KillTimer(hwnd_, kPreviewTimerId);
+    previewTimer_ = 0;
+}
+
+void DockWindow::HidePreviewNow() {
+    CancelPreviewTimer();
+    previewIdx_ = -1;
+    if (previewShownIdx_ == -1) return;
+    previewShownIdx_ = -1;
+    if (previewHide_) previewHide_();
+}
+
+void DockWindow::OnPreviewHidden() {
+    previewShownIdx_ = -1;
+    previewIdx_ = -1;
+}
+
+void DockWindow::ShowPreviewFor(int index) {
+    if (!hwnd_ || index < 0 || index >= static_cast<int>(items_.size())) return;
+    const Item& it = items_[static_cast<size_t>(index)];
+    RECT wr{};
+    if (!GetWindowRect(hwnd_, &wr)) return;
+    const float s = DpiScale();
+    RECT anchor{};
+    anchor.left = wr.left + static_cast<int>(std::lround(it.x * s));
+    anchor.right = wr.left + static_cast<int>(std::lround((it.x + it.w) * s));
+    anchor.top = wr.top + static_cast<int>(std::lround((LogicalHeight() - kBarHeight) * s));
+    anchor.bottom = wr.bottom;
+    DockPreviewTarget t;
+    t.running = it.running;
+    t.name = it.name;
+    if (it.running) {
+        t.id = it.id;
+        t.iconSource = it.path;
+    } else {
+        t.path = it.path;
+    }
+    previewShownIdx_ = index;
+    previewIdx_ = -1;
+    if (previewShow_) previewShow_(t, anchor);
+    else previewShownIdx_ = -1;
 }
 
 void DockWindow::StartAnimation() {
@@ -730,8 +831,9 @@ void DockWindow::StepAnimation() {
 void DockWindow::LaunchItem(size_t index) {
     if (index >= items_.size()) return;
     const Item& it = items_[index];
+    HidePreviewNow();
     if (it.start) {
-        log::Line(L"Dock: start button");
+        log::Line(L"Dock: launchpad button");
         if (startHandler_) startHandler_();
         return;
     }
@@ -740,9 +842,18 @@ void DockWindow::LaunchItem(size_t index) {
         if (showDesktopHandler_) showDesktopHandler_();
         return;
     }
-    if (it.tray) {
-        log::Line(L"Dock: activate tray '%ls' (%ls)", it.name.c_str(), it.id.c_str());
-        if (trayActivate_) trayActivate_(it.id);
+    if (it.trayToggle) {
+        RECT wr{};
+        RECT anchor{};
+        if (GetWindowRect(hwnd_, &wr)) {
+            const float s = DpiScale();
+            anchor.left = wr.left + static_cast<int>(std::lround(it.x * s));
+            anchor.right = wr.left + static_cast<int>(std::lround((it.x + it.w) * s));
+            anchor.top = wr.top + static_cast<int>(std::lround((LogicalHeight() - kBarHeight) * s));
+            anchor.bottom = wr.bottom;
+        }
+        log::Line(L"Dock: tray toggle");
+        if (trayToggleHandler_) trayToggleHandler_(anchor);
         return;
     }
     if (it.running) {
@@ -891,6 +1002,7 @@ void DockWindow::Show() {
 void DockWindow::Hide() {
     if (!hwnd_) return;
     StopAnimation();
+    HidePreviewNow();
     if (hovered_ != -1) SetHover(-1);
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
@@ -912,6 +1024,7 @@ void DockWindow::SetItems(std::vector<DockItem> items) {
         return;
     }
     StopAnimation();
+    HidePreviewNow();
     hovered_ = -1;
     configuredItems_ = std::move(items);
     RebuildModel();
@@ -929,6 +1042,7 @@ void DockWindow::SetRunningItems(std::vector<DockRunningItem> items) {
     if (!hwnd_ || !renderer_) return;
 
     StopAnimation();
+    HidePreviewNow();
     hovered_ = -1;
     RebuildModel();
     for (auto& it : items_) {
@@ -953,6 +1067,7 @@ void DockWindow::SetTrayItems(std::vector<DockTrayItem> items) {
     if (!hwnd_ || !renderer_) return;
 
     StopAnimation();
+    HidePreviewNow();
     hovered_ = -1;
     RebuildModel();
     for (auto& it : items_) {
@@ -963,8 +1078,26 @@ void DockWindow::SetTrayItems(std::vector<DockTrayItem> items) {
     log::Line(L"Dock: tray items %zu -> %zu dock items", trayItems_.size(), items_.size());
 }
 
-void DockWindow::SetTrayActivateHandler(std::function<void(const std::wstring&)> handler) {
-    trayActivate_ = std::move(handler);
+void DockWindow::SetPreviewHandlers(std::function<void(const DockPreviewTarget&, const RECT&)> show,
+                                    std::function<void()> hide) {
+    previewShow_ = std::move(show);
+    previewHide_ = std::move(hide);
+}
+
+void DockWindow::SetTrayToggleHandler(std::function<void(const RECT&)> handler) {
+    trayToggleHandler_ = std::move(handler);
+}
+
+void DockWindow::SetTrayPanelOpen(bool open) {
+    if (trayPanelOpen_ == open) return;
+    trayPanelOpen_ = open;
+    if (open) HidePreviewNow();
+    for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].trayToggle) {
+            RenderItemTile(i);
+            break;
+        }
+    }
 }
 
 void DockWindow::SetStartHandler(std::function<void()> handler) { startHandler_ = std::move(handler); }
@@ -1027,6 +1160,13 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 StepAnimation();
                 return 0;
             }
+            if (wp == kPreviewTimerId) {
+                CancelPreviewTimer();
+                const int idx = previewIdx_;
+                previewIdx_ = -1;
+                if (idx >= 0 && idx == hovered_) ShowPreviewFor(idx);
+                return 0;
+            }
             break;
         case WM_DROPFILES: {
             // 拖到 Dock 上松手：取出所有路径交给 App 固定（去重、上限、落盘都在 App 里）
@@ -1074,10 +1214,11 @@ LRESULT DockWindow::Dispatch(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_RBUTTONUP: {
             const int idx = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            HidePreviewNow();
             if (idx >= 0 && idx < static_cast<int>(items_.size())) {
                 const Item& it = items_[static_cast<size_t>(idx)];
-                if (it.start || it.showDesktop) {
-                    // 开始/显示桌面没有右键菜单
+                if (it.start || it.showDesktop || it.trayToggle) {
+                    // 启动台/托盘按钮/显示桌面没有右键菜单
                     return 0;
                 }
                 if (it.tray) {

@@ -155,3 +155,11 @@
 - [x] 点击左侧固定图标总是新开实例：`DockWindow` 新增 `SetPinnedActivateHandler`，`App::ActivateOrLaunchPinned` 由 `LaunchExePath`（解析 .lnk）得到 exe 后用 `FindTopLevelWindowForExe` 找已运行窗口，找到就转给镜像线程激活（切换/最小化/还原，与任务栏一致），找不到才 `ShellExecuteW` 启动；Win11 记事本这类商店包进程按 exe 文件名不区分大小写匹配
 - [x] 开始菜单：「开始」磁贴改调 `TaskbarMirror::OpenStartMenu`，通过 UIA 找到任务栏 `StartButton` 并 `IUIAutomationTogglePattern::Toggle()` 开关系统开始菜单（不可用时退回模拟 Win 键）；实测截屏确认开始菜单能打开/关闭，任务栏隐藏时同样有效
 - [x] 本地实测（Win11 26H2 build 26300，隐藏任务栏 + Dock 透明度 0）：隐藏后日志 `Mirror: UIA snapshot 6 items`、`Mirror: tray 5 items`，托盘网络图标点击弹出快速设置；快速设置打开时点 Dock 上 Edge → 关掉弹层并切到 Edge；固定资源管理器/记事本在已有窗口时切换、前台点击最小化、最小化后还原均不再新开实例；开始磁贴开/关系统开始菜单；`XianerSettingsTests` 通过
+
+## M21 — 九宫格启动台、悬停延迟窗口预览、托盘合并上拉框
+
+- [x] Dock 最左按钮改为矢量 3×3 九宫格（蓝色圆角点，悬停加亮），点击打开/关闭应用启动台（`App::ToggleLaunchpad`），不再走系统开始菜单
+- [x] 悬停图标延迟 450 ms 弹出窗口预览（`DockWindow` 的 `kPreviewTimerId` + `dock_preview.{h,cpp}` 独立弹窗 `XianerShell.Preview`）：每窗口一张卡片（标题单行省略），多窗口并排多张卡片（最多 4 列）；缩略图用 `DwmRegisterThumbnail` + `DWM_TNP_SOURCECLIENTAREAONLY=FALSE` 实时显示真实窗口内容（最小化窗口也显示最后画面）；点击卡片按 `hwnd:<hex>` 走镜像激活切到对应窗口（`Mirror: activate 'hwnd:...'`）；鼠标离开卡片与图标区域约 80 ms 内自动收起，Esc/切焦点/DPI 变化也会收起
+- [x] 多窗口发现 `window_focus::FindPreviewWindows`：`hwnd:` 直接命中；否则按 AUMID（`SHGetPropertyStoreForWindow` + `PKEY_AppUserModel_ID`）找同应用种子窗口并把同 exe 文件名的窗口并入（排除共享宿主 `applicationframehost.exe`/`runtimebroker.exe`）；覆盖商店应用路径匹配、Explorer、图标来源 `.exe` 与名字兜底；没有窗口的应用（如未运行的固定项）不弹预览
+- [x] 右侧系统托盘不再平铺：整个托盘收进 Dock 右侧一个向上尖角按钮（`trayToggle`，展开时高亮），点击在按钮上方弹出「上拉框」面板 `TrayPanelWindow`（`XianerShell.TrayPanel`，GDI 双缓冲绘制 + DWM 圆角，行高 44 逻辑 px）：行内容 = 应用图标 / Segoe Fluent Icons 字形 / 名字首字 + 名称；左键执行对应真实托盘按钮（`Mirror::ActivateTray`），右键先收起再弹真实托盘菜单（`Mirror::TrayContextMenu`，右键前临时去掉任务栏 `WS_EX_TRANSPARENT` 避免菜单被穿透）；打开时面板激活自己，失去激活（点面板外任意处 / 前台切走）、Esc、再点尖角按钮、托盘项变空或消失都会收起并把焦点还给原窗口；面板开着时不弹窗口预览
+- [x] `XianerShell.Preview` / `XianerShell.TrayPanel` 加入窗口枚举跳过表（镜像与窗口焦点）；`CMakeLists.txt` 加入 `dock_preview.cpp` / `tray_panel.cpp`；`XianerSettingsTests` 通过；本地实测：九宫格开/关启动台、悬停 0.3 s 不出 / 0.55 s 出预览、资源管理器 3 个最小化窗口 3 张卡片且缩略图正常显示、点第 2 张卡片切到对应窗口并收起、移开光标自动收起、上拉框 5 行显示与点击/收起

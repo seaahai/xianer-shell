@@ -477,7 +477,7 @@ void TaskbarMirror::Impl::ScanWindows(std::vector<MirrorItem>& out) {
             static const wchar_t* kSkip[] = {
                 L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Windows.UI.Core.CoreWindow",
                 L"ApplicationFrameWindow", L"XianerShell.Dock", L"XianerShell.Host", L"XianerShell.Panel",
-                L"XianerShell.Launchpad", L"XianerShell.Mirror",
+                L"XianerShell.Launchpad", L"XianerShell.Mirror", L"XianerShell.Preview", L"XianerShell.TrayPanel",
             };
             for (const wchar_t* s : kSkip) {
                 if (lstrcmpiW(cls, s) == 0) return TRUE;
@@ -1034,13 +1034,24 @@ void TaskbarMirror::Impl::TrayContextMenuOnThread(const std::wstring& id) {
     }
     const int cx = (rc.left + rc.right) / 2;
     const int cy = (rc.top + rc.bottom) / 2;
+    // 完全隐藏任务栏时 Shell_TrayWnd 带 WS_EX_TRANSPARENT（鼠标穿透），注入的右键会落到下层窗口：
+    // 发送前临时去掉该样式，点击发出后再恢复；弹出的托盘菜单是独立弹窗，不受影响。
+    const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const LONG_PTR trayEx = tray ? GetWindowLongPtrW(tray, GWL_EXSTYLE) : 0;
+    const bool restoreTransparent = tray && (trayEx & WS_EX_TRANSPARENT);
+    if (restoreTransparent) SetWindowLongPtrW(tray, GWL_EXSTYLE, trayEx & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
     SetCursorPos(cx, cy);
+    Sleep(20);
     INPUT in[2]{};
     in[0].type = INPUT_MOUSE;
     in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
     in[1].type = INPUT_MOUSE;
     in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
     const UINT sent = SendInput(2, in, sizeof(INPUT));
+    if (restoreTransparent) {
+        Sleep(180);
+        SetWindowLongPtrW(tray, GWL_EXSTYLE, trayEx);
+    }
     log::Line(L"Tray: context menu '%ls' at %d,%d -> %ls", label.c_str(), cx, cy, sent == 2 ? L"ok" : L"failed");
 }
 

@@ -15,9 +15,11 @@
 #include "services/taskbar_hide.h"
 #include "services/taskbar_mirror.h"
 #include "services/window_focus.h"
+#include "shell/dock_preview.h"
 #include "shell/island_window.h"
 #include "shell/launchpad_window.h"
 #include "shell/panel_window.h"
+#include "shell/tray_panel.h"
 
 namespace xs {
 namespace {
@@ -161,23 +163,43 @@ int App::Run(int showCmd) {
             dock_->SetSurfaceStyle(settingsData_.dockSurface);
             if (settingsData_.dockVisible) dock_->Show();
             mirror_ = std::make_unique<TaskbarMirror>();
+            preview_ = std::make_unique<DockPreviewWindow>(hinst_);
+            preview_->SetActivateHandler([this](HWND target) {
+                if (!target || !IsWindow(target)) return;
+                log::Line(L"Preview: activate hwnd %p", static_cast<void*>(target));
+                if (mirror_) {
+                    wchar_t id[32]{};
+                    swprintf_s(id, L"hwnd:%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target)));
+                    mirror_->Activate(id);
+                }
+            });
+            preview_->SetHiddenHandler([this]() {
+                if (dock_) dock_->OnPreviewHidden();
+            });
+            trayPanel_ = std::make_unique<TrayPanelWindow>(hinst_);
+            trayPanel_->SetActivateHandler([this](const std::wstring& id) {
+                if (mirror_) mirror_->ActivateTray(id);
+            });
+            trayPanel_->SetContextMenuHandler([this](const std::wstring& id) {
+                if (mirror_) mirror_->TrayContextMenu(id);
+            });
+            trayPanel_->SetHiddenHandler([this]() {
+                if (dock_) dock_->SetTrayPanelOpen(false);
+            });
             dock_->SetRunningActivateHandler([this](const std::wstring& id) {
                 if (mirror_) mirror_->Activate(id);
             });
             dock_->SetPinnedActivateHandler([this](const std::wstring& path) { ActivateOrLaunchPinned(path); });
-            dock_->SetTrayActivateHandler([this](const std::wstring& id) {
-                if (mirror_) mirror_->ActivateTray(id);
-            });
-            dock_->SetTrayContextMenuHandler([this](const std::wstring& id) {
-                log::Line(L"Dock: tray context menu '%ls'", id.c_str());
-                if (mirror_) mirror_->TrayContextMenu(id);
-            });
+            dock_->SetPreviewHandlers(
+                [this](const DockPreviewTarget& t, const RECT& anchor) { ShowDockPreview(t, anchor); },
+                [this]() {
+                    if (preview_) preview_->Hide();
+                });
+            dock_->SetTrayToggleHandler([this](const RECT& anchor) { ToggleTrayPanel(anchor); });
             dock_->SetContextMenuHandler([this](const DockContextTarget& t) { ShowDockContextMenu(t); });
             dock_->SetDropHandler([this](std::vector<std::wstring> paths) { AddPinnedPaths(paths); });
-            dock_->SetStartHandler([this]() {
-                // 最左「开始」磁贴 = 系统开始菜单（任务栏隐藏时也能用）；启动台仍在托盘菜单里
-                if (mirror_) mirror_->OpenStartMenu();
-            });
+            // 最左 9 宫格按钮：打开/关闭启动台
+            dock_->SetStartHandler([this]() { ToggleLaunchpad(); });
             dock_->SetShowDesktopHandler([this]() { ToggleShowDesktop(); });
             mirror_->SetTrayEnabled(settingsData_.dockTray);
             if (settingsData_.dockVisible) mirror_->Start(hwnd_, kMsgMirrorSnap);
@@ -344,6 +366,30 @@ void App::ActivateOrLaunchPinned(const std::wstring& path) {
     log::Line(L"Dock: pinned '%ls' -> launch (%lld)", path.c_str(), static_cast<long long>(reinterpret_cast<INT_PTR>(r)));
 }
 
+void App::ShowDockPreview(const DockPreviewTarget& target, const RECT& anchor) {
+    if (!preview_) return;
+    const std::wstring iconSource = target.running ? target.iconSource : LaunchExePath(target.path);
+    const std::vector<HWND> wins = FindPreviewWindows(target.running ? target.id : L"", iconSource, target.name);
+    if (wins.empty()) {
+        log::Line(L"Dock: preview '%ls' -> no windows", target.name.c_str());
+        if (dock_) dock_->OnPreviewHidden();
+        return;
+    }
+    log::Line(L"Dock: preview '%ls' -> %zu window(s)", target.name.c_str(), wins.size());
+    preview_->ShowFor(target.name, wins, anchor);
+    if (!preview_->visible() && dock_) dock_->OnPreviewHidden();
+}
+
+void App::ToggleTrayPanel(const RECT& anchor) {
+    if (!trayPanel_) return;
+    if (trayPanel_->visible()) {
+        trayPanel_->Hide();
+        return;
+    }
+    trayPanel_->ShowAnchored(anchor);
+    if (dock_) dock_->SetTrayPanelOpen(trayPanel_->visible());
+}
+
 void App::ToggleShowDesktop() {
     // 与任务栏右下角 peek 等价：Shell 的 Show Desktop 动词（explorer 处理，非阻塞，不注入输入）
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", L"shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}", nullptr,
@@ -380,6 +426,19 @@ void App::OnMirrorSnapshot() {
         tray.push_back(std::move(t));
     }
     dock_->SetTrayItems(std::move(tray));
+    if (trayPanel_) {
+        std::vector<TrayPanelItem> panelItems;
+        panelItems.reserve(snap.tray.size());
+        for (const auto& it : snap.tray) {
+            TrayPanelItem p;
+            p.id = it.id;
+            p.name = it.name;
+            p.glyph = it.glyph;
+            p.iconSource = it.iconSource;
+            panelItems.push_back(std::move(p));
+        }
+        trayPanel_->SetItems(std::move(panelItems));
+    }
     log::Line(L"Mirror: applied generation %llu (%ls, %zu items)", snap.generation,
               snap.fromUia ? L"UIA" : L"windows", snap.items.size());
 }
@@ -445,6 +504,9 @@ void App::SetDockVisible(bool visible) {
         settingsData_.dockVisible = dock_->visible();
     } else {
         settingsData_.dockVisible = visible;
+    }
+    if (!settingsData_.dockVisible) {
+        if (trayPanel_) trayPanel_->Hide();
     }
     // Dock 隐藏时停掉镜像线程：不占 UIA 线程、不扫描（静止即静止）
     if (mirror_) {
@@ -537,6 +599,7 @@ void App::SetDockTrayVisible(bool visible) {
     settingsData_.dockTray = visible;
     MarkSettingsDirty();
     if (mirror_) mirror_->SetTrayEnabled(visible);
+    if (!visible && trayPanel_) trayPanel_->Hide();
     log::Line(L"Dock: tray mirroring %ls", visible ? L"enabled" : L"disabled");
 }
 

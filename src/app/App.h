@@ -13,6 +13,7 @@
 #include "services/taskbar_hide.h"
 #include "services/wallpaper.h"
 #include "shell/dock_window.h"
+#include "shell/tray_panel.h"
 
 namespace xs {
 
@@ -20,6 +21,7 @@ class PanelWindow;
 class LaunchpadWindow;
 class TaskbarMirror;
 class IslandWindow;
+class DockPreviewWindow;
 
 // 应用外壳：单实例、隐藏宿主窗口、托盘图标与消息循环，持有设置存储、壁纸后台线程与面板窗口。
 class App {
@@ -66,6 +68,9 @@ private:
     void OnMirrorSnapshot();
     void ShowDockContextMenu(const DockContextTarget& target);
     void RemovePinnedItem(const DockContextTarget& target);
+    // Dock 悬停预览：找出该应用的全部窗口并弹出预览面板；托盘上拉框：展开/收起托盘功能列表
+    void ShowDockPreview(const DockPreviewTarget& target, const RECT& anchor);
+    void ToggleTrayPanel(const RECT& anchor);
     void SetDockVisible(bool visible);
     void SetIslandVisible(bool visible);
     void SetDockSurface(const SurfaceSettings& style);
@@ -95,6 +100,8 @@ private:
     UINT_PTR saveTimer_ = 0;
     UINT_PTR rotateTimer_ = 0;  // 本地壁纸轮播定时器
     std::unique_ptr<DockWindow> dock_;
+    std::unique_ptr<DockPreviewWindow> preview_;
+    std::unique_ptr<TrayPanelWindow> trayPanel_;
     std::unique_ptr<PanelWindow> panel_;
     std::unique_ptr<LaunchpadWindow> launchpad_;
     std::unique_ptr<TaskbarMirror> mirror_;

@@ -40,6 +40,15 @@ struct DockTrayItem {
     std::wstring iconSource;  // 仅应用图标
 };
 
+// 悬停预览：Dock 图标停够延迟后交给 App 的信息（App 负责找出该应用的全部窗口并弹出预览）。
+struct DockPreviewTarget {
+    bool running = false;
+    std::wstring name;
+    std::wstring id;          // 运行项 id（镜像项）
+    std::wstring path;        // 固定项目标路径
+    std::wstring iconSource;  // 运行项图标来源
+};
+
 // Dock 上右键点击某一项时交给 App 的上下文信息。
 struct DockContextTarget {
     bool running = false;
@@ -74,9 +83,16 @@ public:
     void SetRunningActivateHandler(std::function<void(const std::wstring&)> handler);
     // 点击左侧固定项时的回调（App 负责：应用已在运行就切换到窗口，否则启动新实例）。
     void SetPinnedActivateHandler(std::function<void(const std::wstring&)> handler);
-    // 点击托盘项时的回调（App 转发给 TaskbarMirror::ActivateTray）。
-    void SetTrayActivateHandler(std::function<void(const std::wstring&)> handler);
-    // 点击「开始」磁贴时的回调（App 打开/关闭系统开始菜单）。
+    // 悬停预览回调：延迟到点后 show(target, anchorScreenRect) 弹出；hide 收起当前预览。
+    void SetPreviewHandlers(std::function<void(const DockPreviewTarget&, const RECT&)> show,
+                            std::function<void()> hide);
+    // 预览窗口自行收起后调用，复位 Dock 的「已显示」状态。
+    void OnPreviewHidden();
+    // 点击托盘「上拉框」按钮时的回调（参数为按钮在屏幕上的矩形，App 用于定位上拉框）。
+    void SetTrayToggleHandler(std::function<void(const RECT&)> handler);
+    // 托盘上拉框当前是否展开（按钮高亮重绘）。
+    void SetTrayPanelOpen(bool open);
+    // 点击最左 9 宫格按钮时的回调（App 打开/关闭启动台）。
     void SetStartHandler(std::function<void()> handler);
     // 点击「显示桌面」热区时的回调（App 切换显示桌面）。
     void SetShowDesktopHandler(std::function<void()> handler);
@@ -108,7 +124,8 @@ private:
         std::wstring glyph; // 托盘字形按钮的单个字形字符（否则为空）
         bool running = false;
         bool tray = false;
-        bool start = false;        // 「开始」磁贴（打开/关闭系统开始菜单）
+        bool start = false;        // 最左 9 宫格按钮（打开/关闭启动台）
+        bool trayToggle = false;   // 托盘「上拉框」按钮
         bool showDesktop = false;  // 「显示桌面」窄条热区（Dock 最右端）
         bool separatorBefore = false;
         float x = 0.0f;   // 逻辑 x（左边缘）
@@ -151,6 +168,9 @@ private:
     void ResolveMonitor(bool logChange);
     bool WorkArea(RECT* out) const;
     void SetHover(int index);
+    void CancelPreviewTimer();
+    void HidePreviewNow();
+    void ShowPreviewFor(int index);
     void StartAnimation();
     void StopAnimation();
     void StepAnimation();
@@ -178,7 +198,9 @@ private:
     std::vector<DockTrayItem> trayItems_;
     std::function<void(const std::wstring&)> runningActivate_;
     std::function<void(const std::wstring&)> pinnedActivate_;
-    std::function<void(const std::wstring&)> trayActivate_;
+    std::function<void(const DockPreviewTarget&, const RECT&)> previewShow_;
+    std::function<void()> previewHide_;
+    std::function<void(const RECT&)> trayToggleHandler_;
     std::function<void(const std::wstring&)> trayContextMenu_;
     std::function<void(const DockContextTarget&)> contextMenu_;
     std::function<void(std::vector<std::wstring>)> dropHandler_;
@@ -201,6 +223,10 @@ private:
     bool trackingMouse_ = false;
     UINT_PTR animTimer_ = 0;
     ULONGLONG lastTick_ = 0;
+    bool trayPanelOpen_ = false;
+    UINT_PTR previewTimer_ = 0;   // 悬停预览延迟计时器
+    int previewIdx_ = -1;         // 等待延迟到点的项
+    int previewShownIdx_ = -1;    // 当前已弹出预览的项
 
     uint64_t nextIconToken_ = 1;
     std::thread iconThread_;

@@ -1,10 +1,16 @@
 #include "services/window_focus.h"
 
 #include <dwmapi.h>
+#include <oleauto.h>
+#include <propkey.h>
+#include <propsys.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 
+#include <algorithm>
 #include <cwctype>
 #include <string>
+#include <vector>
 
 namespace xs {
 namespace {
@@ -39,7 +45,7 @@ bool IsAppWindow(HWND hwnd) {
     static const wchar_t* kSkip[] = {
         L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Windows.UI.Core.CoreWindow",
         L"ApplicationFrameWindow", L"XianerShell.Dock", L"XianerShell.Host", L"XianerShell.Panel",
-        L"XianerShell.Launchpad", L"XianerShell.Mirror",
+        L"XianerShell.Launchpad", L"XianerShell.Mirror", L"XianerShell.Preview", L"XianerShell.TrayPanel",
     };
     for (const wchar_t* s : kSkip) {
         if (_wcsicmp(cls, s) == 0) return false;
@@ -301,6 +307,150 @@ bool ActivateTopLevelWindow(HWND hwnd) {
         return true;
     }
     return SwitchToTopLevelWindow(hwnd);
+}
+
+namespace {
+
+// 窗口自身的 AppUserModelID 属性是否等于 aumid
+bool WindowHasAumid(HWND hwnd, const std::wstring& aumid) {
+    IPropertyStore* store = nullptr;
+    if (FAILED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store))) || !store) return false;
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    bool match = false;
+    if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+        match = _wcsicmp(pv.pwszVal, aumid.c_str()) == 0;
+    }
+    PropVariantClear(&pv);
+    store->Release();
+    return match;
+}
+
+// AUMID 形如 "<PackageFamilyName>!<AppId>"：进程映像路径位于 WindowsApps\<Name>_..._<PublisherId>\...
+bool PackagedExeMatchesAumid(const std::wstring& exePathLower, const std::wstring& aumid) {
+    const size_t bang = aumid.find(L'!');
+    if (bang == std::wstring::npos) return false;
+    const std::wstring family = aumid.substr(0, bang);
+    const size_t us = family.find(L'_');
+    const size_t lastUs = family.rfind(L'_');
+    if (us == std::wstring::npos) return false;
+    std::wstring namePart = L"\\windowsapps\\" + family.substr(0, us) + L"_";
+    std::wstring pubPart = L"_" + family.substr(lastUs + 1);
+    for (auto& ch : namePart) ch = static_cast<wchar_t>(towlower(ch));
+    for (auto& ch : pubPart) ch = static_cast<wchar_t>(towlower(ch));
+    return exePathLower.find(namePart) != std::wstring::npos && exePathLower.find(pubPart) != std::wstring::npos;
+}
+
+}  // namespace
+
+std::vector<HWND> FindPreviewWindows(const std::wstring& id, const std::wstring& iconSource,
+                                     const std::wstring& name) {
+    std::vector<HWND> out;
+    if (id.rfind(L"hwnd:", 0) == 0) {
+        const HWND h = reinterpret_cast<HWND>(static_cast<uintptr_t>(wcstoull(id.c_str() + 5, nullptr, 16)));
+        if (h && IsWindow(h)) out.push_back(h);
+        return out;
+    }
+
+    struct Win {
+        HWND hwnd = nullptr;
+        std::wstring exe;  // 规范化后的完整路径（小写、长路径）
+        std::wstring base; // 小写文件名
+    };
+    std::vector<Win> wins;
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* list = reinterpret_cast<std::vector<Win>*>(lp);
+            if (!IsAppWindow(h)) return TRUE;
+            Win w;
+            w.hwnd = h;
+            w.exe = NormalizedPath(ProcessExePath(h));
+            w.base = BaseNameOf(w.exe);
+            list->push_back(std::move(w));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&wins));
+
+    auto addUnique = [&out](HWND h) {
+        if (std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+    };
+    // 按 AUMID 匹配种子窗口；找到后把同 exe 的其它窗口一并纳入（浏览器多窗口/多配置的 AUMID 可能不同），
+    // 但共享宿主（ApplicationFrameHost 等）承载的窗口只取种子自身，避免把别的 UWP 窗口混进来。
+    auto addByAumid = [&](const std::wstring& aumid) -> bool {
+        if (aumid.empty()) return false;
+        std::vector<HWND> seeds;
+        for (const Win& w : wins) {
+            if (WindowHasAumid(w.hwnd, aumid)) seeds.push_back(w.hwnd);
+        }
+        if (seeds.empty() && aumid.find(L'!') != std::wstring::npos) {
+            for (const Win& w : wins) {
+                if (PackagedExeMatchesAumid(w.exe, aumid)) seeds.push_back(w.hwnd);
+            }
+        }
+        if (seeds.empty()) return false;
+        std::wstring seedBase;
+        for (const Win& w : wins) {
+            if (w.hwnd == seeds.front()) {
+                seedBase = w.base;
+                break;
+            }
+        }
+        if (!seedBase.empty() && seedBase != L"applicationframehost.exe" && seedBase != L"runtimebroker.exe") {
+            for (const Win& w : wins) {
+                if (w.base == seedBase) addUnique(w.hwnd);
+            }
+        }
+        for (HWND h : seeds) addUnique(h);
+        return true;
+    };
+    // 按 exe 匹配：先完整路径（规范化小写），再退回文件名
+    auto addByExe = [&](const std::wstring& exePath) -> bool {
+        if (exePath.empty()) return false;
+        const std::wstring full = NormalizedPath(exePath);
+        const std::wstring base = BaseNameOf(full);
+        if (base.empty()) return false;
+        for (int pass = 0; pass < 2 && out.empty(); ++pass) {
+            for (const Win& w : wins) {
+                const bool match = pass == 0 ? (!full.empty() && w.exe == full) : (w.base == base);
+                if (match) addUnique(w.hwnd);
+            }
+        }
+        return !out.empty();
+    };
+
+    // 1) id 本身即 AUMID（Win11 任务栏镜像项）
+    if (addByAumid(id)) return out;
+    // 2) 图标来源里的 AUMID（shell:AppsFolder\<aumid>）
+    static const wchar_t kAppsFolder[] = L"shell:AppsFolder\\";
+    std::wstring iconAumid;
+    if (iconSource.size() > std::size(kAppsFolder) - 1 &&
+        _wcsnicmp(iconSource.c_str(), kAppsFolder, std::size(kAppsFolder) - 1) == 0) {
+        iconAumid = iconSource.substr(std::size(kAppsFolder) - 1);
+    }
+    if (!iconAumid.empty() && _wcsicmp(iconAumid.c_str(), id.c_str()) != 0 && addByAumid(iconAumid)) return out;
+    // 3) 资源管理器：AUMID 为 Microsoft.Windows.Explorer
+    if (_wcsicmp(id.c_str(), L"Microsoft.Windows.Explorer") == 0 ||
+        _wcsicmp(iconAumid.c_str(), L"Microsoft.Windows.Explorer") == 0) {
+        wchar_t windir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(windir, MAX_PATH) && addByExe(std::wstring(windir) + L"\\explorer.exe")) return out;
+    }
+    // 4) 图标来源是 exe 路径（EnumWindows 兜底模式 / 固定项）
+    if (iconSource.size() > 4 && EndsWithNoCase(iconSource, L".exe") && addByExe(iconSource)) return out;
+    // 5) 显示名兜底：exe 文件名（去扩展名）或窗口标题精确匹配
+    if (!name.empty()) {
+        for (const Win& w : wins) {
+            std::wstring stem = w.base;
+            const size_t dot = stem.rfind(L'.');
+            if (dot != std::wstring::npos) stem.resize(dot);
+            if (_wcsicmp(stem.c_str(), name.c_str()) == 0) addUnique(w.hwnd);
+        }
+        if (out.empty()) {
+            for (const Win& w : wins) {
+                if (_wcsicmp(WindowTitle(w.hwnd).c_str(), name.c_str()) == 0) addUnique(w.hwnd);
+            }
+        }
+    }
+    return out;
 }
 
 void SendStartMenuKey() {
